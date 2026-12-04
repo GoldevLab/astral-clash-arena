@@ -292,6 +292,8 @@ pub struct Fighter {
     pub sfx_jump: Option<bool>,
     pub sfx_dodge: bool,
     pub sfx_ledge: bool,
+    pub sfx_swing: Option<bool>,
+    pub sfx_tech: bool,
 }
 
 impl Fighter {
@@ -337,6 +339,8 @@ impl Fighter {
             sfx_jump: None,
             sfx_dodge: false,
             sfx_ledge: false,
+            sfx_swing: None,
+            sfx_tech: false,
         })
     }
 
@@ -376,6 +380,8 @@ impl Fighter {
         self.sfx_jump = None;
         self.sfx_dodge = false;
         self.sfx_ledge = false;
+        self.sfx_swing = None;
+        self.sfx_tech = false;
     }
 
     pub fn is_alive(&self) -> bool {
@@ -410,6 +416,8 @@ impl Fighter {
         self.sfx_jump = None;
         self.sfx_dodge = false;
         self.sfx_ledge = false;
+        self.sfx_swing = None;
+        self.sfx_tech = false;
 
         if self.invuln > 0.0 {
             self.invuln = (self.invuln - dt).max(0.0);
@@ -646,6 +654,10 @@ impl Fighter {
                 swing_id,
             };
             self.anim_time = 0.0;
+            self.sfx_swing = Some(matches!(
+                kind,
+                MoveKind::Smash | MoveKind::Dair | MoveKind::DownSweep
+            ));
         } else if can_act {
             // Horizontal steering.
             if wish != 0.0 {
@@ -765,7 +777,7 @@ impl Fighter {
                 landed = Some((main.y, false));
             }
             if landed.is_none() && self.body.drop_timer <= 0.0 && !input.down {
-                for plat in stage.platforms {
+                for plat in &stage.platforms {
                     if self.body.position.x >= plat.min_x - 0.15
                         && self.body.position.x <= plat.max_x + 0.15
                         && prev_pos.y >= plat.y - 0.06
@@ -785,9 +797,25 @@ impl Fighter {
                 self.body.air_jumps = 1;
                 self.body.air_dodges = 1;
                 if matches!(self.action, Action::Tumble { .. } | Action::Hitstun { .. }) {
-                    self.action = Action::Land { timer: 0.14 };
-                    self.anim_time = 0.0;
-                    self.burst_dust = Some((self.body.position, 0.0, 9));
+                    if input.dodge || self.buf_dodge > 0.0 {
+                        // Ukemi / Ground Tech: negate landing lag with an invulnerable roll!
+                        self.buf_dodge = 0.0;
+                        let tech_dir = if wish.abs() > 0.1 { wish.signum() } else { 0.0 };
+                        self.body.velocity.x = tech_dir * 6.8;
+                        self.invuln = self.invuln.max(0.24);
+                        self.action = Action::Dodge {
+                            timer: 0.0,
+                            air: false,
+                        };
+                        self.anim_time = 0.0;
+                        self.burst_ring = Some(self.body.position + Vec3::Y * 0.45);
+                        self.burst_dust = Some((self.body.position, -tech_dir, 10));
+                        self.sfx_tech = true;
+                    } else {
+                        self.action = Action::Land { timer: 0.14 };
+                        self.anim_time = 0.0;
+                        self.burst_dust = Some((self.body.position, 0.0, 9));
+                    }
                 } else if matches!(self.action, Action::Dodge { air: true, .. }) {
                     self.action = Action::Land { timer: 0.16 };
                     self.anim_time = 0.0;
@@ -1711,5 +1739,40 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, crate::combat::CombatEvent::Clash { .. })));
+    }
+
+    #[test]
+    fn tumble_landing_with_dodge_performs_tech() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Tech".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.body.grounded = false;
+        f.body.position.y = 0.08;
+        f.body.velocity = Vec3::new(1.0, -7.5, 0.0);
+        f.action = Action::Tumble { timer: 0.4 };
+
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                dodge: true,
+                move_x: 1.0,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(f.sfx_tech);
+        assert!(matches!(f.action, Action::Dodge { air: false, .. }));
+        assert!(f.invuln >= 0.20);
+        assert!(f.body.velocity.x > 5.0);
     }
 }

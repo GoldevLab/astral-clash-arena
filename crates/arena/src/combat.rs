@@ -157,6 +157,7 @@ pub fn resolve_combat(
         if fighters[def].is_dodging() {
             if fighters[def].last_evaded_swing != swing_id && first_overlap.is_some() {
                 fighters[def].last_evaded_swing = swing_id;
+                fighters[def].invuln = fighters[def].invuln.max(0.14);
                 let contact = fighters[def].body.position + Vec3::Y * 0.95;
                 bursts.push(Burst::spawn_ring(contact, Vec3::new(0.24, 0.94, 1.0)));
                 events.push(CombatEvent::Evade {

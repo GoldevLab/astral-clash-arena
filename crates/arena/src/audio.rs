@@ -147,6 +147,41 @@ mod imp {
             tone(ctx, OscillatorType::Triangle, 480.0, 720.0, t, 0.09, 0.08);
         }
 
+        pub fn play_swing(&mut self, heavy: bool) {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            if let Some(buf) = noise {
+                let (f0, f1, dur, vol) = if heavy {
+                    (950.0, 260.0, 0.15, 0.11)
+                } else {
+                    (1750.0, 620.0, 0.09, 0.075)
+                };
+                noise_burst(ctx, buf, BiquadFilterType::Bandpass, f0, f1, t, dur, vol);
+            }
+            if heavy {
+                tone(ctx, OscillatorType::Sine, 190.0, 95.0, t, 0.11, 0.05);
+            }
+        }
+
+        pub fn play_tech(&mut self) {
+            let Some((ctx, _)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            tone(ctx, OscillatorType::Triangle, 660.0, 1180.0, t, 0.11, 0.10);
+            tone(
+                ctx,
+                OscillatorType::Sine,
+                990.0,
+                1480.0,
+                t + 0.03,
+                0.10,
+                0.07,
+            );
+        }
+
         pub fn play_clash(&mut self) {
             let Some((ctx, noise)) = self.ensure_ctx() else {
                 return;
@@ -402,6 +437,8 @@ mod imp {
         pub fn play_jump(&mut self, _double_jump: bool) {}
         pub fn play_dodge(&mut self) {}
         pub fn play_ledge(&mut self) {}
+        pub fn play_swing(&mut self, _heavy: bool) {}
+        pub fn play_tech(&mut self) {}
         pub fn play_clash(&mut self) {}
         pub fn play_sudden_death(&mut self) {}
         pub fn play_hit(&mut self, _heavy: bool, _meteor: bool) {}

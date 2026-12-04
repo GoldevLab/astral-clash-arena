@@ -36,7 +36,8 @@ use crate::gamepad::{GamepadManager, PadActions};
 use crate::session::Session;
 use crate::stage::{build_epic_stage, StageGeometry};
 use crate::ui_screens::{
-    build_ui, FloatingPopup, HitRegion, Screen, TouchButton, TouchControl, UiAction, UiModel,
+    build_ui, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton, TouchControl, UiAction,
+    UiModel,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -117,10 +118,12 @@ pub struct ArenaWorld {
     pub p1_pick: usize,
     pub p2_pick: usize,
     pub active_slot: usize,
-    pub p2_is_cpu: bool,
+    pub mode: MatchMode,
     pub difficulty: Difficulty,
     pub stock_count: u8,
     pub sudden_death: bool,
+    pub training_last_hit: f32,
+    pub training_max_combo: u32,
 
     pub fighters: [Fighter; 2],
     pub cpu: CpuBrain,
@@ -231,10 +234,12 @@ impl ArenaWorld {
             p1_pick,
             p2_pick,
             active_slot: 0,
-            p2_is_cpu: true,
+            mode: MatchMode::VsCpu,
             difficulty: Difficulty::Normal,
             stock_count: 3,
             sudden_death: false,
+            training_last_hit: 0.0,
+            training_max_combo: 0,
             fighters: [f0, f1],
             cpu: CpuBrain::new(),
             screen: Screen::Title,
@@ -435,11 +440,14 @@ impl ArenaWorld {
         self.fighters[0].reset_for_match_stocks(-3.0, true, self.stock_count);
         self.fighters[1].reset_for_match_stocks(3.0, false, self.stock_count);
         self.sudden_death = false;
+        self.training_last_hit = 0.0;
+        self.training_max_combo = 0;
         self.intro_elapsed = if skip_intro { 3.4 } else { 0.0 };
         self.match_clock = 180.0;
         self.ko_banner_timer = 0.0;
         self.ko_banner_text.clear();
         self.popups.clear();
+        self.status_toast = None;
         self.winner = None;
         self.screen = if skip_intro {
             Screen::Fight
@@ -459,7 +467,7 @@ impl ArenaWorld {
     }
 
     fn read_human_inputs(&mut self) -> (Input, Input) {
-        let p1_alt = self.p2_is_cpu;
+        let p1_alt = self.mode != MatchMode::Local2P;
         let pad0 = self.pad_actions[0];
         let pad1 = self.pad_actions[1];
         let merge = |kbd: Input, pad: PadActions| -> Input {
@@ -516,7 +524,7 @@ impl ArenaWorld {
         };
         let i1 = merge(k1, pad0);
 
-        let i2 = if self.p2_is_cpu {
+        let i2 = if self.mode != MatchMode::Local2P {
             Input::default()
         } else {
             let left2 = self.held_keys.contains(&KeyCode::ArrowLeft);
@@ -670,21 +678,29 @@ impl ArenaWorld {
             }
             Screen::Fight => {
                 let (mut p1_in, mut p2_in) = self.read_human_inputs();
-                if !self.sudden_death {
+                if self.mode != MatchMode::Training && !self.sudden_death {
                     self.match_clock = (self.match_clock - dt).max(0.0);
                 }
                 self.accum += dt;
                 let mut first_substep = true;
                 while self.accum >= STEP {
                     self.accum -= STEP;
-                    if self.p2_is_cpu {
-                        p2_in = self.cpu.decide(
-                            &self.fighters[1],
-                            &self.fighters[0],
-                            &self.stage,
-                            self.difficulty,
-                            STEP,
-                        );
+                    match self.mode {
+                        MatchMode::VsCpu => {
+                            p2_in = self.cpu.decide(
+                                &self.fighters[1],
+                                &self.fighters[0],
+                                &self.stage,
+                                self.difficulty,
+                                STEP,
+                            );
+                        }
+                        MatchMode::Training => {
+                            p2_in = self
+                                .cpu
+                                .decide_training(&self.fighters[1], &self.stage, STEP);
+                        }
+                        MatchMode::Local2P => {}
                     }
                     let av0 = &self.avatars[self.p1_pick];
                     let av1 = &self.avatars[self.p2_pick];
@@ -697,6 +713,9 @@ impl ArenaWorld {
                         if f.sfx_dodge {
                             self.sound.play_dodge();
                         }
+                        if let Some(heavy) = f.sfx_swing {
+                            self.sound.play_swing(heavy);
+                        }
                         if f.sfx_ledge {
                             self.sound.play_ledge();
                             self.popups.push(FloatingPopup {
@@ -705,6 +724,17 @@ impl ArenaWorld {
                                 color: [0.42, 0.92, 1.0, 1.0],
                                 age: 0.0,
                                 ttl: 0.55,
+                                big: false,
+                            });
+                        }
+                        if f.sfx_tech {
+                            self.sound.play_tech();
+                            self.popups.push(FloatingPopup {
+                                pos: f.body.position + Vec3::Y * 1.4,
+                                text: "TECH!".into(),
+                                color: [0.35, 0.96, 0.72, 1.0],
+                                age: 0.0,
+                                ttl: 0.65,
                                 big: false,
                             });
                         }
@@ -736,12 +766,18 @@ impl ArenaWorld {
                     for ev in &self.events {
                         match ev {
                             CombatEvent::Hit {
+                                attacker,
                                 contact,
                                 damage,
                                 heavy,
                                 meteor,
                                 ..
                             } => {
+                                if *attacker == 0 {
+                                    self.training_last_hit = *damage;
+                                    self.training_max_combo =
+                                        self.training_max_combo.max(self.fighters[0].combo_hits);
+                                }
                                 self.camera.add_trauma(if *heavy { 0.42 } else { 0.16 });
                                 self.sound.play_hit(*heavy, *meteor);
                                 let (text, color, big) = if *meteor {
@@ -791,23 +827,35 @@ impl ArenaWorld {
                                     big: true,
                                 });
                             }
-                            CombatEvent::Ko { killer, .. } => {
+                            CombatEvent::Ko { victim, killer, .. } => {
                                 self.camera.add_trauma(0.85);
-                                self.ko_banner_timer = 1.45;
-                                self.ko_banner_text =
-                                    format!("K.O.!  {}", self.fighters[*killer].spec.name);
                                 self.sound.play_ko();
+                                if self.mode == MatchMode::Training {
+                                    self.fighters[*victim].stocks = self.stock_count.max(1);
+                                    self.fighters[*victim].action =
+                                        Action::RespawnWait { timer: 0.40 };
+                                } else {
+                                    self.ko_banner_timer = 1.45;
+                                    self.ko_banner_text =
+                                        format!("K.O.!  {}", self.fighters[*killer].spec.name);
+                                }
                             }
                         }
                     }
 
-                    if self.fighters[0].stocks == 0 || self.fighters[1].stocks == 0 {
+                    if self.mode != MatchMode::Training
+                        && (self.fighters[0].stocks == 0 || self.fighters[1].stocks == 0)
+                    {
                         let win = if self.fighters[0].stocks > 0 { 0 } else { 1 };
                         self.finish_match(win);
                         break;
                     }
                 }
-                if !self.sudden_death && self.match_clock <= 0.0 && self.screen == Screen::Fight {
+                if self.mode != MatchMode::Training
+                    && !self.sudden_death
+                    && self.match_clock <= 0.0
+                    && self.screen == Screen::Fight
+                {
                     if self.fighters[0].stocks != self.fighters[1].stocks {
                         let win = if self.fighters[0].stocks > self.fighters[1].stocks {
                             0
@@ -890,10 +938,12 @@ impl ArenaWorld {
             p1_pick: self.p1_pick,
             p2_pick: self.p2_pick,
             active_slot: self.active_slot,
-            p2_is_cpu: self.p2_is_cpu,
+            mode: self.mode,
             difficulty: self.difficulty,
             stock_count: self.stock_count,
             sudden_death: self.sudden_death,
+            training_last_hit: self.training_last_hit,
+            training_max_combo: self.training_max_combo,
             intro_elapsed: self.intro_elapsed,
             match_clock: self.match_clock,
             ko_banner_timer: self.ko_banner_timer,
@@ -1074,6 +1124,8 @@ impl ArenaWorld {
                         device,
                         queue,
                     );
+                } else if self.just_pressed_keys.contains(&KeyCode::KeyG) {
+                    self.apply_action(UiAction::CycleStage, engine, device, queue);
                 } else if self.just_pressed_keys.contains(&KeyCode::Tab) {
                     self.active_slot = 1 - self.active_slot;
                 } else if confirm {
@@ -1155,12 +1207,12 @@ impl ArenaWorld {
         ));
         match action {
             UiAction::PlayVsCpu => {
-                self.p2_is_cpu = true;
+                self.mode = MatchMode::VsCpu;
                 self.active_slot = 0;
                 self.screen = Screen::Select;
             }
             UiAction::Play2P => {
-                self.p2_is_cpu = false;
+                self.mode = MatchMode::Local2P;
                 self.active_slot = 0;
                 self.screen = Screen::Select;
             }
@@ -1175,8 +1227,19 @@ impl ArenaWorld {
             UiAction::ToggleDifficulty => {
                 self.difficulty = self.difficulty.next();
             }
-            UiAction::ToggleP2Kind => {
-                self.p2_is_cpu = !self.p2_is_cpu;
+            UiAction::CycleMode => {
+                self.mode = self.mode.next();
+            }
+            UiAction::CycleStage => {
+                let next_kind = self.stage.kind.next();
+                self.stage = StageGeometry::for_kind(next_kind);
+                let scene = build_epic_stage(&self.stage);
+                engine.set_scene(device, &scene);
+                self.set_toast(
+                    format!("STAGE: {}", next_kind.name().to_uppercase()),
+                    [0.68, 0.58, 1.0, 1.0],
+                    2.0,
+                );
             }
             UiAction::CycleStocks => {
                 self.stock_count = match self.stock_count {
@@ -1192,7 +1255,7 @@ impl ArenaWorld {
                 if idx < self.specs.len() {
                     if self.active_slot == 0 {
                         self.p1_pick = idx;
-                        if !self.p2_is_cpu {
+                        if self.mode == MatchMode::Local2P {
                             self.active_slot = 1;
                         }
                     } else {

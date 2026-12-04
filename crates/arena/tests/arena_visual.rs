@@ -5,8 +5,8 @@ use std::path::Path;
 
 use arena::assets_io::load_all_assets;
 use arena::fighter::STEP;
-use arena::stage::{build_epic_stage, StageGeometry};
-use arena::ui_screens::{FloatingPopup, Screen, UiAction};
+use arena::stage::{build_epic_stage, StageGeometry, StageKind};
+use arena::ui_screens::{FloatingPopup, MatchMode, Screen, UiAction};
 use arena::ArenaWorld;
 use glam::Vec3;
 use motor_core::Burst;
@@ -131,7 +131,7 @@ fn render_all_arena_screens() {
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_title.png"));
 
-    // 2. Fighter Select screen (shows all 4 VRM portraits + stats).
+    // 2. Fighter Select screen (shows all 4 VRM portraits + stats + stage rule).
     world.apply_action(UiAction::OpenSelect, &mut engine, &device, &queue);
     assert_eq!(world.screen, Screen::Select);
     for _ in 0..6 {
@@ -139,6 +139,34 @@ fn render_all_arena_screens() {
         engine.render(&device, &queue, &frame, &view);
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_select.png"));
+
+    // 2b. Switch live to Sky Sanctum (3-platform aurora stage) & render a Training preview.
+    world.apply_action(UiAction::CycleStage, &mut engine, &device, &queue);
+    assert_eq!(world.stage.kind, StageKind::Sanctum);
+    assert_eq!(world.stage.platforms.len(), 3);
+    world.mode = MatchMode::Training;
+    world.begin_match(&mut engine, &device, &queue, true);
+    world.training_last_hit = 17.5;
+    world.training_max_combo = 4;
+    for _ in 0..24 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_sanctum.png"));
+
+    // 2c. Switch live to Solar Forge (0-platform duel stage) & return to Colosseum for Fight HUD.
+    world.apply_action(UiAction::CycleStage, &mut engine, &device, &queue);
+    assert_eq!(world.stage.kind, StageKind::Forge);
+    assert!(world.stage.platforms.is_empty());
+    for _ in 0..24 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_forge.png"));
+
+    world.apply_action(UiAction::CycleStage, &mut engine, &device, &queue);
+    assert_eq!(world.stage.kind, StageKind::Colosseum);
+    world.mode = MatchMode::VsCpu;
 
     // 3. Fight screen with combat clash & sparks + HUD!
     world.begin_match(&mut engine, &device, &queue, true);

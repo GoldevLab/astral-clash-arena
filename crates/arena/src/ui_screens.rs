@@ -19,6 +19,24 @@ pub enum Screen {
     Victory,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MatchMode {
+    #[default]
+    VsCpu,
+    Local2P,
+    Training,
+}
+
+impl MatchMode {
+    pub fn next(self) -> Self {
+        match self {
+            MatchMode::VsCpu => MatchMode::Local2P,
+            MatchMode::Local2P => MatchMode::Training,
+            MatchMode::Training => MatchMode::VsCpu,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiAction {
     PlayVsCpu,
@@ -26,7 +44,8 @@ pub enum UiAction {
     OpenSelect,
     ToggleControls,
     ToggleDifficulty,
-    ToggleP2Kind,
+    CycleMode,
+    CycleStage,
     CycleStocks,
     SelectSlot(usize), // 0 = P1, 1 = P2
     PickFighter(usize),
@@ -92,10 +111,12 @@ pub struct UiModel<'a> {
     pub p1_pick: usize,
     pub p2_pick: usize,
     pub active_slot: usize,
-    pub p2_is_cpu: bool,
+    pub mode: MatchMode,
     pub difficulty: Difficulty,
     pub stock_count: u8,
     pub sudden_death: bool,
+    pub training_last_hit: f32,
+    pub training_max_combo: u32,
 
     pub intro_elapsed: f32,
     pub match_clock: f32,
@@ -108,6 +129,12 @@ pub struct UiModel<'a> {
     pub status_toast: Option<(&'a str, [f32; 4], f32)>,
     pub frame: &'a FrameView,
     pub stage: &'a StageGeometry,
+}
+
+impl UiModel<'_> {
+    pub fn p2_is_cpu(&self) -> bool {
+        self.mode == MatchMode::VsCpu
+    }
 }
 
 const P1_COL: [f32; 4] = [0.22, 0.85, 1.0, 1.0];
@@ -244,7 +271,11 @@ pub fn build_ui(
         let tw = (measure(14.5 * s, msg) + 42.0 * s).clamp(240.0 * s, model.width - 28.0);
         let tx = (model.width - tw) * 0.5;
         let ty = if model.screen == Screen::Fight {
-            60.0 * s
+            if model.mode == MatchMode::Training {
+                88.0 * s
+            } else {
+                60.0 * s
+            }
         } else {
             16.0 * s
         };
@@ -334,13 +365,18 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         Align::Left,
         "CLASH",
     );
+    let title_sub = format!(
+        "{}  |  {} Stocks  |  3 Arenas",
+        model.stage.kind.name(),
+        model.stock_count
+    );
     list.text(
         pad_x,
         top_y + 166.0 * s,
         17.0 * s,
         MUTED,
         Align::Left,
-        "Astral Colosseum  |  3 Stocks  |  Real-Time Spring VRM",
+        &title_sub,
     );
 
     let bx = pad_x;
@@ -498,33 +534,66 @@ fn draw_select(
         "SELECT  FIGHTER",
     );
 
-    let mode_label = if model.p2_is_cpu {
-        if narrow {
-            "1P VS CPU"
-        } else {
-            "MODE: 1P VS CPU"
+    let mode_label = match model.mode {
+        MatchMode::VsCpu => {
+            if narrow {
+                "1P VS CPU"
+            } else {
+                "MODE: 1P VS CPU"
+            }
         }
-    } else if narrow {
-        "2P LOCAL"
-    } else {
-        "MODE: 2P LOCAL"
+        MatchMode::Local2P => {
+            if narrow {
+                "2P LOCAL"
+            } else {
+                "MODE: 2P LOCAL"
+            }
+        }
+        MatchMode::Training => {
+            if narrow {
+                "TRAINING"
+            } else {
+                "MODE: TRAINING"
+            }
+        }
     };
-    let stocks_label = format!("STOCKS: {}", model.stock_count);
+    let stage_label = if narrow {
+        model.stage.kind.short_label().to_string()
+    } else {
+        format!("STAGE: {}", model.stage.kind.short_label())
+    };
+    let stocks_label = if narrow {
+        format!("STK: {}", model.stock_count)
+    } else {
+        format!("STOCKS: {}", model.stock_count)
+    };
     let mode_y = if narrow { 58.0 * s } else { 16.0 * s };
     if narrow {
-        let gap_top = 8.0 * s;
+        let gap_top = 6.0 * s;
         let usable = w - m * 2.0;
-        if model.p2_is_cpu {
-            let sw = usable * 0.28;
-            let mw = usable * 0.37;
-            let dw = usable - sw - mw - gap_top * 2.0;
+        if model.p2_is_cpu() {
+            let stw = usable * 0.28;
+            let sw = usable * 0.20;
+            let mw = usable * 0.26;
+            let dw = usable - stw - sw - mw - gap_top * 3.0;
             button(
                 list,
                 regions,
                 model.cursor,
-                UiRect::new(m, mode_y, sw, 38.0 * s),
+                UiRect::new(m, mode_y, stw, 38.0 * s),
+                &stage_label,
+                11.5 * s,
+                false,
+                [0.65, 0.55, 1.0, 1.0],
+                UiAction::CycleStage,
+            );
+            button(
+                list,
+                regions,
+                model.cursor,
+                UiRect::new(m + stw + gap_top, mode_y, sw, 38.0 * s),
                 &stocks_label,
-                13.0 * s,
+                11.5 * s,
                 false,
                 [0.45, 0.90, 0.72, 1.0],
                 UiAction::CycleStocks,
@@ -533,35 +602,47 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
-                UiRect::new(m + sw + gap_top, mode_y, mw, 38.0 * s),
+                UiRect::new(m + stw + sw + gap_top * 2.0, mode_y, mw, 38.0 * s),
                 mode_label,
-                13.0 * s,
+                11.5 * s,
                 false,
                 P2_COL,
-                UiAction::ToggleP2Kind,
+                UiAction::CycleMode,
             );
             let diff_label = format!("CPU: {}", model.difficulty.label());
             button(
                 list,
                 regions,
                 model.cursor,
-                UiRect::new(m + sw + mw + gap_top * 2.0, mode_y, dw, 38.0 * s),
+                UiRect::new(m + stw + sw + mw + gap_top * 3.0, mode_y, dw, 38.0 * s),
                 &diff_label,
-                13.0 * s,
+                11.5 * s,
                 false,
                 GOLD,
                 UiAction::ToggleDifficulty,
             );
         } else {
-            let sw = (usable - gap_top) * 0.42;
-            let mw = usable - gap_top - sw;
+            let stw = usable * 0.36;
+            let sw = usable * 0.27;
+            let mw = usable - stw - sw - gap_top * 2.0;
             button(
                 list,
                 regions,
                 model.cursor,
-                UiRect::new(m, mode_y, sw, 38.0 * s),
+                UiRect::new(m, mode_y, stw, 38.0 * s),
+                &stage_label,
+                12.5 * s,
+                false,
+                [0.65, 0.55, 1.0, 1.0],
+                UiAction::CycleStage,
+            );
+            button(
+                list,
+                regions,
+                model.cursor,
+                UiRect::new(m + stw + gap_top, mode_y, sw, 38.0 * s),
                 &stocks_label,
-                13.5 * s,
+                12.5 * s,
                 false,
                 [0.45, 0.90, 0.72, 1.0],
                 UiAction::CycleStocks,
@@ -570,26 +651,39 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
-                UiRect::new(m + sw + gap_top, mode_y, mw, 38.0 * s),
+                UiRect::new(m + stw + sw + gap_top * 2.0, mode_y, mw, 38.0 * s),
                 mode_label,
-                13.5 * s,
+                12.5 * s,
                 false,
                 P2_COL,
-                UiAction::ToggleP2Kind,
+                UiAction::CycleMode,
             );
         }
     } else {
-        let stocks_w = 132.0 * s;
-        let mode_w = 186.0 * s;
-        let diff_w = 172.0 * s;
+        let stage_w = 178.0 * s;
+        let stocks_w = 128.0 * s;
+        let mode_w = 182.0 * s;
+        let diff_w = 164.0 * s;
         let gap_top = 10.0 * s;
         let right_edge = w - m;
-        let mode_x = if model.p2_is_cpu {
+        let mode_x = if model.p2_is_cpu() {
             right_edge - diff_w - gap_top - mode_w
         } else {
             right_edge - mode_w
         };
         let stocks_x = mode_x - gap_top - stocks_w;
+        let stage_x = stocks_x - gap_top - stage_w;
+        button(
+            list,
+            regions,
+            model.cursor,
+            UiRect::new(stage_x, mode_y, stage_w, 38.0 * s),
+            &stage_label,
+            13.5 * s,
+            false,
+            [0.65, 0.55, 1.0, 1.0],
+            UiAction::CycleStage,
+        );
         button(
             list,
             regions,
@@ -610,9 +704,9 @@ fn draw_select(
             13.5 * s,
             false,
             P2_COL,
-            UiAction::ToggleP2Kind,
+            UiAction::CycleMode,
         );
-        if model.p2_is_cpu {
+        if model.p2_is_cpu() {
             let diff_label = format!("CPU: {}", model.difficulty.label());
             button(
                 list,
@@ -723,8 +817,42 @@ fn draw_select(
                 "P1",
             );
         }
-        if is_p2 {
-            let bx = if is_p1 { cx + 42.0 * s } else { cx + 6.0 * s };
+        let (tag, col) = if is_p1 && is_p2 {
+            ("P1+2", GOLD)
+        } else if is_p2 {
+            (
+                match model.mode {
+                    MatchMode::VsCpu => "CPU",
+                    MatchMode::Local2P => "P2",
+                    MatchMode::Training => "BOT",
+                },
+                P2_COL,
+            )
+        } else {
+            ("", P2_COL)
+        };
+        if is_p2 && !is_p1 {
+            let bx = cx + 6.0 * s;
+            list.rounded_rect(
+                bx,
+                grid_y + 6.0 * s,
+                38.0 * s,
+                20.0 * s,
+                6.0,
+                col,
+                0.0,
+                [0.0; 4],
+            );
+            list.text(
+                bx + 19.0 * s,
+                grid_y + 8.0 * s,
+                12.0 * s,
+                WHITE,
+                Align::Center,
+                tag,
+            );
+        } else if is_p2 && is_p1 {
+            let bx = cx + 42.0 * s;
             list.rounded_rect(
                 bx,
                 grid_y + 6.0 * s,
@@ -735,16 +863,20 @@ fn draw_select(
                 0.0,
                 [0.0; 4],
             );
-            let tag = if model.p2_is_cpu { "CPU" } else { "P2" };
             list.text(
                 bx + 19.0 * s,
                 grid_y + 8.0 * s,
                 12.0 * s,
                 WHITE,
                 Align::Center,
-                tag,
+                match model.mode {
+                    MatchMode::VsCpu => "CPU",
+                    MatchMode::Local2P => "P2",
+                    MatchMode::Training => "BOT",
+                },
             );
         }
+        let _ = tag;
         regions.push(HitRegion {
             rect,
             action: UiAction::PickFighter(i),
@@ -816,17 +948,21 @@ fn draw_select(
         let info_x = px + psize + 18.0 * s;
         let tag = if slot == 0 {
             "P1"
-        } else if model.p2_is_cpu {
-            "CPU"
         } else {
-            "P2"
+            match model.mode {
+                MatchMode::VsCpu => "CPU",
+                MatchMode::Local2P => "P2",
+                MatchMode::Training => "DUMMY",
+            }
         };
         let full_tag = if slot == 0 {
             "PLAYER 1"
-        } else if model.p2_is_cpu {
-            "PLAYER 2 (CPU)"
         } else {
-            "PLAYER 2"
+            match model.mode {
+                MatchMode::VsCpu => "PLAYER 2 (CPU)",
+                MatchMode::Local2P => "PLAYER 2",
+                MatchMode::Training => "TRAINING DUMMY",
+            }
         };
         let shown_tag = if narrow { tag } else { full_tag };
         list.text(
@@ -1011,10 +1147,12 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
             }
             let tag = if slot == 0 {
                 "CHALLENGER 1"
-            } else if model.p2_is_cpu {
-                "CPU CHALLENGER"
             } else {
-                "CHALLENGER 2"
+                match model.mode {
+                    MatchMode::VsCpu => "CPU CHALLENGER",
+                    MatchMode::Local2P => "CHALLENGER 2",
+                    MatchMode::Training => "TRAINING DUMMY",
+                }
             };
             list.text(x + 98.0 * s, y + 16.0 * s, 13.0 * s, col, Align::Left, tag);
             list.text_shadow(
@@ -1073,7 +1211,9 @@ fn draw_fight(
     let h = model.height;
 
     // 1. Top center match timer + Pause + Touch toggle.
-    let (clock_str, clock_col) = if model.sudden_death {
+    let (clock_str, clock_col) = if model.mode == MatchMode::Training {
+        ("TRAINING".to_string(), [0.35, 0.94, 1.0, 1.0])
+    } else if model.sudden_death {
         ("SD 300%".to_string(), [1.0, 0.25, 0.28, 1.0])
     } else {
         let mins = (model.match_clock.max(0.0) as u32) / 60;
@@ -1095,6 +1235,8 @@ fn draw_fight(
         1.5,
         if model.sudden_death {
             [1.0, 0.28, 0.30, 0.85]
+        } else if model.mode == MatchMode::Training {
+            [0.32, 0.88, 1.0, 0.70]
         } else {
             [0.42, 0.58, 0.88, 0.45]
         },
@@ -1102,8 +1244,8 @@ fn draw_fight(
     list.text_shadow(
         w * 0.5,
         21.0 * s,
-        if model.sudden_death {
-            19.0 * s
+        if model.sudden_death || model.mode == MatchMode::Training {
+            18.5 * s
         } else {
             22.0 * s
         },
@@ -1112,6 +1254,36 @@ fn draw_fight(
         Align::Center,
         &clock_str,
     );
+
+    if model.mode == MatchMode::Training {
+        let info = if model.training_max_combo > 0 || model.training_last_hit > 0.0 {
+            format!(
+                "LAST: {:.1}%  ·  BEST COMBO: {} HITS",
+                model.training_last_hit, model.training_max_combo
+            )
+        } else {
+            "PRACTICE  ·  AUTO-RESPAWN  ·  TECH WITH DODGE".to_string()
+        };
+        let pill_w = (measure(12.0 * s, &info) + 28.0 * s).min(w - 140.0 * s);
+        list.rounded_rect(
+            w * 0.5 - pill_w * 0.5,
+            58.0 * s,
+            pill_w,
+            24.0 * s,
+            12.0,
+            [0.03, 0.045, 0.09, 0.84],
+            1.0,
+            [0.32, 0.85, 1.0, 0.45],
+        );
+        list.text(
+            w * 0.5,
+            64.0 * s,
+            11.5 * s,
+            [0.78, 0.94, 1.0, 1.0],
+            Align::Center,
+            &info,
+        );
+    }
 
     button(
         list,
@@ -1275,10 +1447,12 @@ fn draw_fight(
         let name_x = rx + 90.0 * s;
         let role = if idx == 0 {
             "P1"
-        } else if model.p2_is_cpu {
-            "CPU"
         } else {
-            "P2"
+            match model.mode {
+                MatchMode::VsCpu => "CPU",
+                MatchMode::Local2P => "P2",
+                MatchMode::Training => "DUMMY",
+            }
         };
         list.text_shadow(
             name_x,
@@ -1290,30 +1464,41 @@ fn draw_fight(
             &format!("{role}  ·  {}", f.spec.name),
         );
 
-        // Stock orbs (1..=5 depending on match rules / Sudden Death)
-        let max_orbs = if model.sudden_death {
-            1
+        // Stock orbs (1..=5 depending on match rules / Sudden Death, or FREE in Training)
+        if model.mode == MatchMode::Training {
+            list.text(
+                name_x,
+                ry + 36.0 * s,
+                12.5 * s,
+                MUTED,
+                Align::Left,
+                "FREE PRACTICE",
+            );
         } else {
-            model.stock_count.max(f.stocks).max(1)
-        };
-        let orb_step = if max_orbs > 3 { 16.5 * s } else { 22.0 * s };
-        let orb_sz = if max_orbs > 3 { 12.5 * s } else { 15.0 * s };
-        for orb in 0..max_orbs {
-            let ox = name_x + orb as f32 * orb_step;
-            let oy = ry + 34.0 * s;
-            if orb < f.stocks {
-                list.rounded_rect(ox, oy, orb_sz, orb_sz, orb_sz * 0.5, col, 1.5, WHITE);
+            let max_orbs = if model.sudden_death {
+                1
             } else {
-                list.rounded_rect(
-                    ox,
-                    oy,
-                    orb_sz,
-                    orb_sz,
-                    orb_sz * 0.5,
-                    [0.12, 0.14, 0.2, 0.6],
-                    1.0,
-                    [0.35, 0.4, 0.5, 0.5],
-                );
+                model.stock_count.max(f.stocks).max(1)
+            };
+            let orb_step = if max_orbs > 3 { 16.5 * s } else { 22.0 * s };
+            let orb_sz = if max_orbs > 3 { 12.5 * s } else { 15.0 * s };
+            for orb in 0..max_orbs {
+                let ox = name_x + orb as f32 * orb_step;
+                let oy = ry + 34.0 * s;
+                if orb < f.stocks {
+                    list.rounded_rect(ox, oy, orb_sz, orb_sz, orb_sz * 0.5, col, 1.5, WHITE);
+                } else {
+                    list.rounded_rect(
+                        ox,
+                        oy,
+                        orb_sz,
+                        orb_sz,
+                        orb_sz * 0.5,
+                        [0.12, 0.14, 0.2, 0.6],
+                        1.0,
+                        [0.35, 0.4, 0.5, 0.5],
+                    );
+                }
             }
         }
 
@@ -1383,7 +1568,7 @@ fn draw_fight(
         let hud_right_edge = w * 0.70 + card_w * 0.5;
         let pad_left_edge = w - pad - bsize * 2.0 - 14.0 * s;
         let bottom = if pad_left_edge < hud_right_edge + 12.0 * s {
-            bot_y - bsize - 18.0 * s
+            bot_y - bsize - 40.0 * s
         } else {
             h - 122.0 * s
         };
@@ -1534,7 +1719,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         Align::Center,
         if winner_idx == 0 {
             "PLAYER 1 VICTORY"
-        } else if model.p2_is_cpu {
+        } else if model.p2_is_cpu() {
             "CPU VICTORY"
         } else {
             "PLAYER 2 VICTORY"
@@ -1610,7 +1795,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
                 "{} {}",
                 if idx == 0 {
                     "P1"
-                } else if model.p2_is_cpu {
+                } else if model.p2_is_cpu() {
                     "CPU"
                 } else {
                     "P2"
@@ -1772,7 +1957,7 @@ fn draw_controls_modal(
             12.5 * s,
             MUTED,
             Align::Left,
-            "W+Atk: Up-Kick/Up-Air  |  S+Atk: Sweep/Spike",
+            "W+Atk: Up-Air  |  S+Atk: Spike  |  Land+Dodge: Tech",
         );
         list.text(
             c1,
@@ -1780,7 +1965,7 @@ fn draw_controls_modal(
             12.0 * s,
             MUTED,
             Align::Left,
-            "Gamepad: A/Y Jump · X/B Atk · LB/RB Dodge · R: Rnd",
+            "Gamepad: A/Y Jump · X/B Atk · LB/RB Dodge · G Stage",
         );
     } else {
         let c2 = mx + mw * 0.52;
@@ -1833,10 +2018,10 @@ fn draw_controls_modal(
         list.text(
             c1,
             my + 286.0 * s,
-            13.5 * s,
+            13.0 * s,
             MUTED,
             Align::Left,
-            "W+Atk: Up-Kick / Up-Air  |  S+Atk: Sweep / Air Spike  |  R: Random Fighter",
+            "W+Atk: Up-Air · S+Atk: Spike · Land+Dodge: Tech · R: Random · G: Stage",
         );
         list.text(
             c1,
@@ -1929,53 +2114,57 @@ mod tests {
         let mut list = UiList::new();
 
         for (w, h) in [(360.0_f32, 640.0_f32), (428.0, 674.0), (1280.0, 720.0)] {
-            for screen in [
-                Screen::Title,
-                Screen::Select,
-                Screen::Fight,
-                Screen::Pause,
-                Screen::Victory,
-            ] {
-                let model = UiModel {
-                    screen,
-                    show_controls: false,
-                    show_touch_pad: screen == Screen::Fight,
-                    muted: false,
-                    width: w,
-                    height: h,
-                    cursor: [0.0, 0.0],
-                    time: 1.0,
-                    specs: &specs,
-                    portraits: &portraits,
-                    p1_pick: 0,
-                    p2_pick: 1,
-                    active_slot: 0,
-                    p2_is_cpu: true,
-                    difficulty: Difficulty::Normal,
-                    stock_count: 3,
-                    sudden_death: false,
-                    intro_elapsed: 0.0,
-                    match_clock: 180.0,
-                    ko_banner_timer: 0.0,
-                    ko_banner_text: "",
-                    winner: Some(0),
-                    scores: [1, 0],
-                    fighters: &fighters,
-                    popups: &[],
-                    status_toast: Some(("LOADED CUSTOM VRM", GOLD, 2.0)),
-                    frame: &frame,
-                    stage: &stage,
-                };
-                let out = build_ui(&model, &|px, txt| txt.len() as f32 * px * 0.55, &mut list);
-                for r in out.regions {
-                    assert!(
-                        r.rect.x >= 0.0
-                            && r.rect.y >= 0.0
-                            && r.rect.x + r.rect.w <= w + 0.5
-                            && r.rect.y + r.rect.h <= h + 0.5,
-                        "hit region out of viewport {w}x{h} on {screen:?}: {:?}",
-                        r.rect
-                    );
+            for mode in [MatchMode::VsCpu, MatchMode::Local2P, MatchMode::Training] {
+                for screen in [
+                    Screen::Title,
+                    Screen::Select,
+                    Screen::Fight,
+                    Screen::Pause,
+                    Screen::Victory,
+                ] {
+                    let model = UiModel {
+                        screen,
+                        show_controls: false,
+                        show_touch_pad: screen == Screen::Fight,
+                        muted: false,
+                        width: w,
+                        height: h,
+                        cursor: [0.0, 0.0],
+                        time: 1.0,
+                        specs: &specs,
+                        portraits: &portraits,
+                        p1_pick: 0,
+                        p2_pick: 1,
+                        active_slot: 0,
+                        mode,
+                        difficulty: Difficulty::Normal,
+                        stock_count: 3,
+                        sudden_death: false,
+                        training_last_hit: 17.5,
+                        training_max_combo: 3,
+                        intro_elapsed: 0.0,
+                        match_clock: 180.0,
+                        ko_banner_timer: 0.0,
+                        ko_banner_text: "",
+                        winner: Some(0),
+                        scores: [1, 0],
+                        fighters: &fighters,
+                        popups: &[],
+                        status_toast: Some(("LOADED CUSTOM VRM", GOLD, 2.0)),
+                        frame: &frame,
+                        stage: &stage,
+                    };
+                    let out = build_ui(&model, &|px, txt| txt.len() as f32 * px * 0.55, &mut list);
+                    for r in out.regions {
+                        assert!(
+                            r.rect.x >= 0.0
+                                && r.rect.y >= 0.0
+                                && r.rect.x + r.rect.w <= w + 0.5
+                                && r.rect.y + r.rect.h <= h + 0.5,
+                            "hit region out of viewport {w}x{h} ({mode:?}) on {screen:?}: {:?}",
+                            r.rect
+                        );
+                    }
                 }
             }
         }

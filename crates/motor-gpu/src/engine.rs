@@ -88,7 +88,9 @@ pub struct Engine {
     portrait_textures: Vec<wgpu::Texture>,
 
     frame_bind: wgpu::BindGroup,
+    frame_layout: wgpu::BindGroupLayout,
     shadow_bind: wgpu::BindGroup,
+    cull_layout: wgpu::BindGroupLayout,
     tonemap_layout: wgpu::BindGroupLayout,
     tonemap_bind: wgpu::BindGroup,
 
@@ -136,27 +138,7 @@ impl Engine {
         let frame_buf = uniform_buffer("frame", std::mem::size_of::<FrameGpu>() as u64);
         let post_buf = uniform_buffer("post", std::mem::size_of::<PostGpu>() as u64);
 
-        let (ground_vb, ground_ib) = if scene.ground.indices.is_empty() {
-            let empty_v = [Vertex {
-                position: [0.0; 3],
-                normal: [0.0, 1.0, 0.0],
-                uv: [0.0; 2],
-            }];
-            let empty_i = [0u32; 3];
-            let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ground empty"),
-                contents: bytemuck::cast_slice(&empty_v),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ground empty"),
-                contents: bytemuck::cast_slice(&empty_i),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            (vb, ib)
-        } else {
-            upload_mesh(device, "ground", &scene.ground)
-        };
+        let (ground_vb, ground_ib) = build_ground_buffers(device, &scene.ground);
 
         // Targets.
         let targets = SceneTargets::new(device, width, height);
@@ -222,33 +204,8 @@ impl Engine {
             ],
         });
 
-        let mut batches = Vec::with_capacity(1 + scene.batches.len());
-        let mut total_instances = 0u32;
-        if !scene.instances.is_empty() && !scene.cube.indices.is_empty() {
-            total_instances += scene.instances.len() as u32;
-            batches.push(build_cull_batch(
-                device,
-                "cube",
-                &cull_layout,
-                &frame_buf,
-                &scene.cube,
-                &scene.instances,
-            ));
-        }
-        for (i, batch) in scene.batches.iter().enumerate() {
-            if batch.instances.is_empty() || batch.mesh.indices.is_empty() {
-                continue;
-            }
-            total_instances += batch.instances.len() as u32;
-            batches.push(build_cull_batch(
-                device,
-                &format!("batch {i}"),
-                &cull_layout,
-                &frame_buf,
-                &batch.mesh,
-                &batch.instances,
-            ));
-        }
+        let (batches, total_instances) =
+            build_scene_batches(device, &cull_layout, &frame_buf, scene);
 
         // Effects.
         let particles = Particles::new(
@@ -479,7 +436,9 @@ impl Engine {
             ui,
             portrait_textures: Vec::new(),
             frame_bind,
+            frame_layout,
             shadow_bind,
+            cull_layout,
             tonemap_layout,
             tonemap_bind,
             cull_pipe,
@@ -489,6 +448,29 @@ impl Engine {
             sky_pipe,
             tonemap_pipe,
         }
+    }
+
+    /// Replace the static stage geometry, lighting, sky, and particle emitters in place
+    /// while preserving uploaded characters, portraits, UI state, and GPU pipelines.
+    pub fn set_scene(&mut self, device: &wgpu::Device, scene: &Scene) {
+        let (ground_vb, ground_ib) = build_ground_buffers(device, &scene.ground);
+        let (batches, total_instances) =
+            build_scene_batches(device, &self.cull_layout, &self.frame_buf, scene);
+        self.sun = scene.sun;
+        self.sky = scene.sky;
+        self.bounds = scene.bounds();
+        self.ground_index_count = scene.ground.indices.len() as u32;
+        self.ground_vb = ground_vb;
+        self.ground_ib = ground_ib;
+        self.batches = batches;
+        self.total_instances = total_instances;
+        self.particles = Particles::new(
+            device,
+            &scene.emitters,
+            &self.frame_buf,
+            &self.frame_layout,
+            &self.targets.depth,
+        );
     }
 
     pub fn instance_count(&self) -> u32 {
@@ -932,6 +914,66 @@ struct ScenePipe<'a> {
     depth_write: bool,
     depth_compare: wgpu::CompareFunction,
     depth_bias: wgpu::DepthBiasState,
+}
+
+fn build_ground_buffers(device: &wgpu::Device, ground: &Mesh) -> (wgpu::Buffer, wgpu::Buffer) {
+    if ground.indices.is_empty() {
+        let empty_v = [Vertex {
+            position: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0; 2],
+        }];
+        let empty_i = [0u32; 3];
+        let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ground empty"),
+            contents: bytemuck::cast_slice(&empty_v),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ground empty"),
+            contents: bytemuck::cast_slice(&empty_i),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        (vb, ib)
+    } else {
+        upload_mesh(device, "ground", ground)
+    }
+}
+
+fn build_scene_batches(
+    device: &wgpu::Device,
+    cull_layout: &wgpu::BindGroupLayout,
+    frame_buf: &wgpu::Buffer,
+    scene: &Scene,
+) -> (Vec<CullBatch>, u32) {
+    let mut batches = Vec::with_capacity(1 + scene.batches.len());
+    let mut total_instances = 0u32;
+    if !scene.instances.is_empty() && !scene.cube.indices.is_empty() {
+        total_instances += scene.instances.len() as u32;
+        batches.push(build_cull_batch(
+            device,
+            "cube",
+            cull_layout,
+            frame_buf,
+            &scene.cube,
+            &scene.instances,
+        ));
+    }
+    for (i, batch) in scene.batches.iter().enumerate() {
+        if batch.instances.is_empty() || batch.mesh.indices.is_empty() {
+            continue;
+        }
+        total_instances += batch.instances.len() as u32;
+        batches.push(build_cull_batch(
+            device,
+            &format!("batch {i}"),
+            cull_layout,
+            frame_buf,
+            &batch.mesh,
+            &batch.instances,
+        ));
+    }
+    (batches, total_instances)
 }
 
 fn upload_mesh(device: &wgpu::Device, label: &str, mesh: &Mesh) -> (wgpu::Buffer, wgpu::Buffer) {

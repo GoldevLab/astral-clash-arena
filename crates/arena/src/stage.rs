@@ -1,11 +1,45 @@
-//! Epic 3D fighting stage ("Astral Colosseum") + 2D collision geometry (main deck,
-//! two drop-through platforms, four blast zones).
+//! Three distinct 3D fighting stages ("Astral Colosseum", "Sky Sanctum", "Solar Forge")
+//! with matching 2D platform collision geometry (main deck, 0/2/3 drop-through platforms, blast zones).
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 use motor_core::{
     beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, prism_mesh, Emitter,
     Instance, MeshBatch, Scene, SkyStyle, Sun,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum StageKind {
+    #[default]
+    Colosseum,
+    Sanctum,
+    Forge,
+}
+
+impl StageKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            StageKind::Colosseum => "Astral Colosseum",
+            StageKind::Sanctum => "Sky Sanctum",
+            StageKind::Forge => "Solar Forge",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            StageKind::Colosseum => "COLOSSEUM",
+            StageKind::Sanctum => "SANCTUM",
+            StageKind::Forge => "FORGE",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            StageKind::Colosseum => StageKind::Sanctum,
+            StageKind::Sanctum => StageKind::Forge,
+            StageKind::Forge => StageKind::Colosseum,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Platform {
@@ -24,43 +58,99 @@ pub struct BlastZones {
 
 #[derive(Clone, Debug)]
 pub struct StageGeometry {
+    pub kind: StageKind,
     pub main_floor: Platform,
-    pub platforms: [Platform; 2],
+    pub platforms: Vec<Platform>,
     pub blast: BlastZones,
 }
 
 impl Default for StageGeometry {
     fn default() -> Self {
-        Self {
-            main_floor: Platform {
-                min_x: -7.6,
-                max_x: 7.6,
-                y: 0.0,
+        Self::for_kind(StageKind::Colosseum)
+    }
+}
+
+impl StageGeometry {
+    pub fn for_kind(kind: StageKind) -> Self {
+        match kind {
+            StageKind::Colosseum => Self {
+                kind,
+                main_floor: Platform {
+                    min_x: -7.6,
+                    max_x: 7.6,
+                    y: 0.0,
+                },
+                platforms: vec![
+                    Platform {
+                        min_x: -5.6,
+                        max_x: -2.0,
+                        y: 2.15,
+                    },
+                    Platform {
+                        min_x: 2.0,
+                        max_x: 5.6,
+                        y: 2.15,
+                    },
+                ],
+                blast: BlastZones {
+                    left: -14.8,
+                    right: 14.8,
+                    bottom: -8.6,
+                    top: 11.8,
+                },
             },
-            platforms: [
-                Platform {
-                    min_x: -5.6,
-                    max_x: -2.0,
-                    y: 2.15,
+            StageKind::Sanctum => Self {
+                kind,
+                main_floor: Platform {
+                    min_x: -7.2,
+                    max_x: 7.2,
+                    y: 0.0,
                 },
-                Platform {
-                    min_x: 2.0,
-                    max_x: 5.6,
-                    y: 2.15,
+                platforms: vec![
+                    Platform {
+                        min_x: -5.5,
+                        max_x: -2.1,
+                        y: 1.90,
+                    },
+                    Platform {
+                        min_x: 2.1,
+                        max_x: 5.5,
+                        y: 1.90,
+                    },
+                    Platform {
+                        min_x: -1.85,
+                        max_x: 1.85,
+                        y: 3.70,
+                    },
+                ],
+                blast: BlastZones {
+                    left: -14.8,
+                    right: 14.8,
+                    bottom: -8.6,
+                    top: 12.4,
                 },
-            ],
-            blast: BlastZones {
-                left: -14.8,
-                right: 14.8,
-                bottom: -8.6,
-                top: 11.8,
+            },
+            StageKind::Forge => Self {
+                kind,
+                main_floor: Platform {
+                    min_x: -8.2,
+                    max_x: 8.2,
+                    y: 0.0,
+                },
+                platforms: Vec::new(),
+                blast: BlastZones {
+                    left: -15.2,
+                    right: 15.2,
+                    bottom: -8.6,
+                    top: 11.8,
+                },
             },
         }
     }
 }
 
-/// Builds the Astral Colosseum: sculpted obsidian main deck, two floating rune platforms,
-/// corner flame braziers, colossal temple arches, floating crystals, and twilight atmosphere.
+/// Builds the selected 3D arena with distinct deck silhouette, platforms, monument backdrop,
+/// fire braziers, crystals, lighting, and starry sky atmosphere.
 pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
     let slab_mesh = beveled_slab_mesh(0.06, 0.16);
     let pillar_mesh = prism_mesh(8, 0.84);
@@ -79,36 +169,126 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
         out.push(mesh_instance(&slab_mesh, model, color));
     };
 
+    let (
+        deck_top,
+        deck_mid,
+        deck_low,
+        edge_trim,
+        primary_glow,
+        secondary_glow,
+        tertiary_glow,
+        stone_dark,
+        stone_warm,
+        flame_inner,
+        flame_outer,
+        mote_col_a,
+        mote_col_b,
+        sun,
+        sky,
+    ) = match geom.kind {
+        StageKind::Colosseum => (
+            Vec4::new(0.11, 0.12, 0.16, 1.0),
+            Vec4::new(0.075, 0.08, 0.11, 1.0),
+            Vec4::new(0.055, 0.06, 0.085, 1.0),
+            Vec4::new(0.85, 0.62, 0.22, 1.0),
+            Vec4::new(0.16, 0.82, 1.0, 3.6),
+            Vec4::new(1.0, 0.68, 0.18, 3.4),
+            Vec4::new(0.62, 0.34, 1.0, 3.5),
+            Vec4::new(0.09, 0.10, 0.14, 1.0),
+            Vec4::new(0.14, 0.13, 0.18, 1.0),
+            Vec3::new(0.30, 0.85, 1.0),
+            Vec3::new(0.45, 0.18, 0.95),
+            Vec3::new(0.35, 0.85, 1.0),
+            Vec3::new(1.0, 0.65, 0.25),
+            Sun {
+                direction: Vec3::new(0.38, 0.76, 0.52).normalize(),
+                color: Vec3::new(1.0, 0.88, 0.76),
+                intensity: 3.1,
+            },
+            SkyStyle {
+                horizon: Vec3::new(0.46, 0.22, 0.34),
+                zenith: Vec3::new(0.04, 0.08, 0.22),
+                abyss: Vec3::new(0.018, 0.020, 0.045),
+                sun_glow: 0.75,
+                floor_fog: false,
+            },
+        ),
+        StageKind::Sanctum => (
+            Vec4::new(0.13, 0.17, 0.23, 1.0),
+            Vec4::new(0.09, 0.12, 0.18, 1.0),
+            Vec4::new(0.06, 0.085, 0.13, 1.0),
+            Vec4::new(0.58, 0.84, 0.96, 1.0),
+            Vec4::new(0.28, 0.94, 1.0, 3.8),
+            Vec4::new(0.75, 0.92, 1.0, 3.4),
+            Vec4::new(0.24, 0.55, 1.0, 3.6),
+            Vec4::new(0.10, 0.14, 0.21, 1.0),
+            Vec4::new(0.16, 0.21, 0.29, 1.0),
+            Vec3::new(0.55, 0.96, 1.0),
+            Vec3::new(0.15, 0.52, 1.0),
+            Vec3::new(0.45, 0.94, 1.0),
+            Vec3::new(0.75, 0.60, 1.0),
+            Sun {
+                direction: Vec3::new(-0.32, 0.80, 0.50).normalize(),
+                color: Vec3::new(0.84, 0.94, 1.0),
+                intensity: 3.25,
+            },
+            SkyStyle {
+                horizon: Vec3::new(0.18, 0.34, 0.52),
+                zenith: Vec3::new(0.03, 0.08, 0.24),
+                abyss: Vec3::new(0.014, 0.024, 0.060),
+                sun_glow: 0.68,
+                floor_fog: false,
+            },
+        ),
+        StageKind::Forge => (
+            Vec4::new(0.12, 0.10, 0.11, 1.0),
+            Vec4::new(0.085, 0.065, 0.070, 1.0),
+            Vec4::new(0.055, 0.040, 0.045, 1.0),
+            Vec4::new(0.95, 0.56, 0.18, 1.0),
+            Vec4::new(1.0, 0.44, 0.12, 3.8),
+            Vec4::new(1.0, 0.78, 0.24, 3.6),
+            Vec4::new(1.0, 0.22, 0.18, 3.7),
+            Vec4::new(0.10, 0.075, 0.08, 1.0),
+            Vec4::new(0.17, 0.12, 0.11, 1.0),
+            Vec3::new(1.0, 0.76, 0.24),
+            Vec3::new(1.0, 0.24, 0.08),
+            Vec3::new(1.0, 0.62, 0.18),
+            Vec3::new(1.0, 0.30, 0.14),
+            Sun {
+                direction: Vec3::new(0.42, 0.72, 0.55).normalize(),
+                color: Vec3::new(1.0, 0.80, 0.62),
+                intensity: 3.3,
+            },
+            SkyStyle {
+                horizon: Vec3::new(0.56, 0.20, 0.14),
+                zenith: Vec3::new(0.07, 0.04, 0.12),
+                abyss: Vec3::new(0.030, 0.014, 0.018),
+                sun_glow: 0.88,
+                floor_fog: false,
+            },
+        ),
+    };
+
     // --- 1. Main Battle Deck (top surface sits cleanly at y = 0.0) ---
     let deck_w = geom.main_floor.max_x - geom.main_floor.min_x;
-    let obsidian_top = Vec4::new(0.11, 0.12, 0.16, 1.0);
-    let basalt_mid = Vec4::new(0.075, 0.08, 0.11, 1.0);
-    let gold_trim = Vec4::new(0.85, 0.62, 0.22, 1.0);
-    let cyan_glow = Vec4::new(0.16, 0.82, 1.0, 3.6);
-    let gold_glow = Vec4::new(1.0, 0.68, 0.18, 3.4);
-    let violet_glow = Vec4::new(0.62, 0.34, 1.0, 3.5);
-
-    // Main solid platform deck
     add_slab(
         &mut slab_instances,
         Vec3::new(0.0, -0.34, 0.0),
         Vec3::new(deck_w + 0.2, 0.68, 5.2),
-        obsidian_top,
+        deck_top,
     );
-    // Stepped lower hull
     add_slab(
         &mut slab_instances,
         Vec3::new(0.0, -1.02, 0.0),
         Vec3::new(deck_w - 2.4, 0.72, 4.1),
-        basalt_mid,
+        deck_mid,
     );
     add_slab(
         &mut slab_instances,
         Vec3::new(0.0, -1.72, 0.0),
         Vec3::new(deck_w - 6.8, 0.72, 2.8),
-        Vec4::new(0.055, 0.06, 0.085, 1.0),
+        deck_low,
     );
-    // Glowing rune inlays & center arena divider
     for &z in &[-2.42, 2.42] {
         cube_instances.push(mesh_instance(
             &cube,
@@ -117,10 +297,10 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 Quat::IDENTITY,
                 Vec3::new(0.0, -0.10, z),
             ),
-            cyan_glow,
+            primary_glow,
         ));
     }
-    // Center duel line & arena edge markers (help players gauge ledge distance)
+    // Center duel line & arena edge markers
     cube_instances.push(mesh_instance(
         &cube,
         Mat4::from_scale_rotation_translation(
@@ -128,7 +308,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
             Quat::IDENTITY,
             Vec3::new(0.0, 0.002, 0.0),
         ),
-        gold_glow,
+        secondary_glow,
     ));
     for &edge_x in &[geom.main_floor.min_x + 0.12, geom.main_floor.max_x - 0.12] {
         cube_instances.push(mesh_instance(
@@ -138,7 +318,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 Quat::IDENTITY,
                 Vec3::new(edge_x, -0.01, 0.0),
             ),
-            gold_trim,
+            edge_trim,
         ));
     }
     // Under-stage glowing core crystal
@@ -149,20 +329,19 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
             Quat::from_rotation_y(0.4),
             Vec3::new(0.0, -2.9, 0.0),
         ),
-        cyan_glow,
+        primary_glow,
     ));
 
-    // --- 2. Two Drop-Through Platforms (top surface cleanly at plat.y) ---
-    for plat in geom.platforms {
+    // --- 2. Drop-Through Platforms (0, 2, or 3 depending on StageKind) ---
+    for plat in &geom.platforms {
         let pw = plat.max_x - plat.min_x;
         let cx = (plat.min_x + plat.max_x) * 0.5;
         add_slab(
             &mut slab_instances,
             Vec3::new(cx, plat.y - 0.13, 0.0),
             Vec3::new(pw, 0.26, 2.2),
-            Vec4::new(0.16, 0.19, 0.26, 1.0),
+            Vec4::new(deck_top.x + 0.05, deck_top.y + 0.07, deck_top.z + 0.10, 1.0),
         );
-        // Glowing astral rail underneath so players read pass-through height clearly
         cube_instances.push(mesh_instance(
             &cube,
             Mat4::from_scale_rotation_translation(
@@ -170,7 +349,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 Quat::IDENTITY,
                 Vec3::new(cx, plat.y - 0.25, 0.0),
             ),
-            violet_glow,
+            tertiary_glow,
         ));
         crystal_instances.push(mesh_instance(
             &crystal,
@@ -179,14 +358,14 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 Quat::IDENTITY,
                 Vec3::new(cx, plat.y - 0.65, 0.0),
             ),
-            cyan_glow,
+            primary_glow,
         ));
     }
 
-    // --- 3. Four Corner Braziers on Rear & Outer Edge ---
+    // --- 3. Outer Corner Braziers ---
     let mut emitters = Vec::new();
-    let brazier_positions = [Vec3::new(-7.0, 0.0, -2.25), Vec3::new(7.0, 0.0, -2.25)];
-    for pos in brazier_positions {
+    let bx = geom.main_floor.max_x - 0.6;
+    for pos in [Vec3::new(-bx, 0.0, -2.25), Vec3::new(bx, 0.0, -2.25)] {
         pillar_instances.push(mesh_instance(
             &pillar_mesh,
             Mat4::from_scale_rotation_translation(
@@ -194,86 +373,181 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 Quat::IDENTITY,
                 pos + Vec3::Y * 0.52,
             ),
-            Vec4::new(0.14, 0.13, 0.17, 1.0),
+            stone_warm,
         ));
         add_slab(
             &mut slab_instances,
             pos + Vec3::Y * 1.12,
             Vec3::new(0.95, 0.18, 0.95),
-            gold_trim,
+            edge_trim,
         );
         let flame_pos = pos + Vec3::Y * 1.24;
         emitters.push(Emitter::astral_fire(
             flame_pos,
             0.22,
-            Vec3::new(0.30, 0.85, 1.0),
-            Vec3::new(0.45, 0.18, 0.95),
+            flame_inner,
+            flame_outer,
         ));
         emitters.push(Emitter::embers(flame_pos, 0.24));
     }
 
-    // --- 4. Monumental Temple Colosseum Backdrop (z <= -5.5, clear of 2D fight plane) ---
-    let stone_dark = Vec4::new(0.09, 0.10, 0.14, 1.0);
-    let stone_warm = Vec4::new(0.14, 0.13, 0.18, 1.0);
-
-    // Grand sanctuary arch behind center stage
-    for &side in &[-1.0_f32, 1.0] {
-        let px = side * 6.2;
-        pillar_instances.push(mesh_instance(
-            &pillar_mesh,
-            Mat4::from_scale_rotation_translation(
-                Vec3::new(1.6, 11.5, 1.6),
-                Quat::IDENTITY,
-                Vec3::new(px, 2.0, -7.8),
-            ),
-            stone_dark,
-        ));
-        add_slab(
-            &mut slab_instances,
-            Vec3::new(px, -3.5, -7.8),
-            Vec3::new(2.4, 0.9, 2.4),
-            stone_warm,
-        );
-        // Glowing vertical rune strip on the colossal pillars
-        cube_instances.push(mesh_instance(
-            &cube,
-            Mat4::from_scale_rotation_translation(
-                Vec3::new(0.18, 8.2, 0.18),
-                Quat::IDENTITY,
-                Vec3::new(px, 2.6, -7.02),
-            ),
-            gold_glow,
-        ));
+    // --- 4. Monumental Backdrop tailored to StageKind (z <= -5.5) ---
+    match geom.kind {
+        StageKind::Colosseum => {
+            for &side in &[-1.0_f32, 1.0] {
+                let px = side * 6.2;
+                pillar_instances.push(mesh_instance(
+                    &pillar_mesh,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(1.6, 11.5, 1.6),
+                        Quat::IDENTITY,
+                        Vec3::new(px, 2.0, -7.8),
+                    ),
+                    stone_dark,
+                ));
+                add_slab(
+                    &mut slab_instances,
+                    Vec3::new(px, -3.5, -7.8),
+                    Vec3::new(2.4, 0.9, 2.4),
+                    stone_warm,
+                );
+                cube_instances.push(mesh_instance(
+                    &cube,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(0.18, 8.2, 0.18),
+                        Quat::IDENTITY,
+                        Vec3::new(px, 2.6, -7.02),
+                    ),
+                    secondary_glow,
+                ));
+            }
+            add_slab(
+                &mut slab_instances,
+                Vec3::new(0.0, 8.2, -7.8),
+                Vec3::new(14.8, 1.1, 1.9),
+                stone_warm,
+            );
+            add_slab(
+                &mut slab_instances,
+                Vec3::new(-4.8, 9.2, -7.8),
+                Vec3::new(3.8, 0.85, 1.6),
+                stone_dark,
+            );
+            add_slab(
+                &mut slab_instances,
+                Vec3::new(4.8, 9.2, -7.8),
+                Vec3::new(3.8, 0.85, 1.6),
+                stone_dark,
+            );
+            crystal_instances.push(mesh_instance(
+                &crystal,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(1.3, 2.2, 1.3),
+                    Quat::from_rotation_y(0.7),
+                    Vec3::new(0.0, 6.2, -7.5),
+                ),
+                tertiary_glow,
+            ));
+        }
+        StageKind::Sanctum => {
+            // Triple crystal obelisks & halo sky-bridge
+            for (px, h) in [(-7.2_f32, 10.5_f32), (0.0, 12.8), (7.2, 10.5)] {
+                spire_instances.push(mesh_instance(
+                    &spire_mesh,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(1.5, h, 1.5),
+                        Quat::IDENTITY,
+                        Vec3::new(px, 1.2, -8.8),
+                    ),
+                    stone_dark,
+                ));
+                crystal_instances.push(mesh_instance(
+                    &crystal,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(0.95, 1.9, 0.95),
+                        Quat::from_rotation_y(px * 0.25),
+                        Vec3::new(px, h * 0.5 + 2.4, -8.4),
+                    ),
+                    if px == 0.0 {
+                        primary_glow
+                    } else {
+                        tertiary_glow
+                    },
+                ));
+            }
+            add_slab(
+                &mut slab_instances,
+                Vec3::new(0.0, 5.2, -9.2),
+                Vec3::new(16.2, 0.65, 1.4),
+                stone_warm,
+            );
+            cube_instances.push(mesh_instance(
+                &cube,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(15.6, 0.14, 0.22),
+                    Quat::IDENTITY,
+                    Vec3::new(0.0, 5.56, -8.5),
+                ),
+                primary_glow,
+            ));
+        }
+        StageKind::Forge => {
+            // Monumental twin furnace towers + glowing magma core monolith
+            for &side in &[-1.0_f32, 1.0] {
+                let px = side * 5.6;
+                pillar_instances.push(mesh_instance(
+                    &pillar_mesh,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(1.9, 10.2, 1.9),
+                        Quat::from_rotation_z(-side * 0.06),
+                        Vec3::new(px, 1.5, -8.4),
+                    ),
+                    stone_dark,
+                ));
+                cube_instances.push(mesh_instance(
+                    &cube,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(0.28, 7.6, 0.22),
+                        Quat::from_rotation_z(-side * 0.06),
+                        Vec3::new(px, 2.2, -7.4),
+                    ),
+                    primary_glow,
+                ));
+                emitters.push(Emitter::embers(Vec3::new(px, 6.7, -8.2), 0.35));
+            }
+            // Stepped monumental forge anvil & glowing crucible channel
+            add_slab(
+                &mut slab_instances,
+                Vec3::new(0.0, -1.2, -9.0),
+                Vec3::new(5.8, 6.2, 2.4),
+                stone_dark,
+            );
+            add_slab(
+                &mut slab_instances,
+                Vec3::new(0.0, 2.2, -9.0),
+                Vec3::new(8.2, 1.1, 2.6),
+                stone_warm,
+            );
+            cube_instances.push(mesh_instance(
+                &cube,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(6.8, 0.16, 0.24),
+                    Quat::IDENTITY,
+                    Vec3::new(0.0, 2.42, -7.68),
+                ),
+                secondary_glow,
+            ));
+            crystal_instances.push(mesh_instance(
+                &crystal,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(1.75, 2.8, 1.75),
+                    Quat::from_rotation_y(0.5),
+                    Vec3::new(0.0, 5.2, -8.6),
+                ),
+                tertiary_glow,
+            ));
+        }
     }
-    // Broken lintel & crown arch high above the center backdrop
-    add_slab(
-        &mut slab_instances,
-        Vec3::new(0.0, 8.2, -7.8),
-        Vec3::new(14.8, 1.1, 1.9),
-        stone_warm,
-    );
-    add_slab(
-        &mut slab_instances,
-        Vec3::new(-4.8, 9.2, -7.8),
-        Vec3::new(3.8, 0.85, 1.6),
-        stone_dark,
-    );
-    add_slab(
-        &mut slab_instances,
-        Vec3::new(4.8, 9.2, -7.8),
-        Vec3::new(3.8, 0.85, 1.6),
-        stone_dark,
-    );
-    // Suspended astral sanctuary crystal in the arch keystone
-    crystal_instances.push(mesh_instance(
-        &crystal,
-        Mat4::from_scale_rotation_translation(
-            Vec3::new(1.3, 2.2, 1.3),
-            Quat::from_rotation_y(0.7),
-            Vec3::new(0.0, 6.2, -7.5),
-        ),
-        violet_glow,
-    ));
 
     // Outer colosseum colonnade ring & distant floating spires
     let ring_pillars = [
@@ -296,12 +570,12 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
 
     // Floating crystal monoliths orbiting in the sky
     let floaters = [
-        (-9.8, 4.6, -5.8, 0.7, 2.1, cyan_glow),
-        (9.8, 4.6, -5.8, 0.7, 2.1, cyan_glow),
-        (-14.2, 6.8, -11.5, 0.95, 2.8, violet_glow),
-        (14.2, 6.8, -11.5, 0.95, 2.8, violet_glow),
-        (-5.5, 10.6, -13.0, 0.8, 2.4, gold_glow),
-        (5.5, 10.6, -13.0, 0.8, 2.4, gold_glow),
+        (-9.8, 4.6, -5.8, 0.7, 2.1, primary_glow),
+        (9.8, 4.6, -5.8, 0.7, 2.1, primary_glow),
+        (-14.2, 6.8, -11.5, 0.95, 2.8, tertiary_glow),
+        (14.2, 6.8, -11.5, 0.95, 2.8, tertiary_glow),
+        (-5.5, 10.6, -13.0, 0.8, 2.4, secondary_glow),
+        (5.5, 10.6, -13.0, 0.8, 2.4, secondary_glow),
     ];
     for (x, y, z, w, h, col) in floaters {
         crystal_instances.push(mesh_instance(
@@ -315,17 +589,16 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
         ));
     }
 
-    // Ambient floating arena motes & distant torch embers
     emitters.push(Emitter::motes(
         Vec3::new(0.0, 2.2, -1.5),
         8.5,
-        Vec3::new(0.35, 0.85, 1.0),
+        mote_col_a,
         90,
     ));
     emitters.push(Emitter::motes(
         Vec3::new(0.0, 3.0, -6.5),
         10.0,
-        Vec3::new(1.0, 0.65, 0.25),
+        mote_col_b,
         70,
     ));
 
@@ -351,18 +624,8 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 instances: crystal_instances,
             },
         ],
-        sun: Sun {
-            direction: Vec3::new(0.38, 0.76, 0.52).normalize(),
-            color: Vec3::new(1.0, 0.88, 0.76),
-            intensity: 3.1,
-        },
-        sky: SkyStyle {
-            horizon: Vec3::new(0.46, 0.22, 0.34),
-            zenith: Vec3::new(0.04, 0.08, 0.22),
-            abyss: Vec3::new(0.018, 0.020, 0.045),
-            sun_glow: 0.75,
-            floor_fog: false,
-        },
+        sun,
+        sky,
         emitters,
     }
 }

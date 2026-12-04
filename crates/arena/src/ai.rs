@@ -77,6 +77,27 @@ impl CpuBrain {
         let pos = me.body.position;
         let floor = stage.main_floor;
 
+        // Ukemi / Tech when tumbling into the ground or a platform on Normal/Rival.
+        if matches!(me.action, Action::Tumble { .. })
+            && me.body.velocity.y < -2.0
+            && (pos.y < 0.65
+                || stage
+                    .platforms
+                    .iter()
+                    .any(|p| pos.x >= p.min_x && pos.x <= p.max_x && (pos.y - p.y).abs() < 0.65))
+        {
+            let tech_p = match diff {
+                Difficulty::Chill => 0.0,
+                Difficulty::Normal => 0.35,
+                Difficulty::Rival => 0.85,
+            };
+            if self.rand01() < tech_p {
+                input.dodge = true;
+                input.move_x = if pos.x > 0.0 { -1.0 } else { 1.0 };
+                return input;
+            }
+        }
+
         // 1. Off-stage recovery priority!
         if pos.x < floor.min_x + 0.4 || pos.x > floor.max_x - 0.4 {
             input.move_x = if pos.x < 0.0 { 1.0 } else { -1.0 };
@@ -91,6 +112,29 @@ impl CpuBrain {
             // Return toward center stage while waiting for respawn.
             if pos.x.abs() > 1.5 {
                 input.move_x = -pos.x.signum() * 0.7;
+            }
+            return input;
+        }
+
+        // Edgeguard hold on Rival when opponent is knocked off-stage so CPU doesn't walk into the blast zone.
+        let foe_offstage =
+            foe.body.position.x < floor.min_x - 0.1 || foe.body.position.x > floor.max_x + 0.1;
+        if diff == Difficulty::Rival && foe_offstage {
+            let guard_x = if foe.body.position.x < 0.0 {
+                floor.min_x + 0.75
+            } else {
+                floor.max_x - 0.75
+            };
+            let to_guard = guard_x - pos.x;
+            if to_guard.abs() > 0.35 {
+                input.move_x = to_guard.signum() * 0.9;
+            } else if (foe.body.position.x - pos.x).abs() < 1.55
+                && (foe.body.position.y - pos.y).abs() < 1.5
+                && self.cooldown <= 0.0
+            {
+                input.move_x = (foe.body.position.x - pos.x).signum();
+                input.attack = true;
+                self.cooldown = 0.22;
             }
             return input;
         }
@@ -111,8 +155,15 @@ impl CpuBrain {
             input.move_x = dx.signum() * 0.4;
         }
 
-        // Jump up if opponent is on a higher platform.
-        if dy > 1.3 && me.body.grounded && self.jump_cooldown <= 0.0 && self.rand01() < 0.12 {
+        // Jump up if opponent is on a higher platform (respecting stages with 0, 2, or 3 platforms).
+        let plat_above = stage.platforms.iter().any(|p| {
+            p.y > pos.y + 0.4 && (foe.body.position.x >= p.min_x && foe.body.position.x <= p.max_x)
+        });
+        if (dy > 1.3 || plat_above && dy > 0.8)
+            && me.body.grounded
+            && self.jump_cooldown <= 0.0
+            && self.rand01() < 0.16
+        {
             input.jump = true;
             self.jump_cooldown = 0.45;
         } else if !me.body.grounded && dy < -1.4 && me.body.velocity.y < 0.0 {
@@ -175,6 +226,31 @@ impl CpuBrain {
                     self.cooldown = strike_rate;
                 }
             }
+        }
+        input
+    }
+
+    /// Passive Training-mode dummy: recovers safely if knocked off-stage and drifts back
+    /// to `(2.2, 0)` without attacking so the player can test combos and spacing freely.
+    pub fn decide_training(&mut self, me: &Fighter, stage: &StageGeometry, dt: f32) -> Input {
+        self.jump_cooldown = (self.jump_cooldown - dt).max(0.0);
+        if !me.is_alive() || matches!(me.action, Action::Hitstun { .. } | Action::Tumble { .. }) {
+            return Input::default();
+        }
+        let mut input = Input::default();
+        let pos = me.body.position;
+        let floor = stage.main_floor;
+        if pos.x < floor.min_x + 0.4 || pos.x > floor.max_x - 0.4 {
+            input.move_x = if pos.x < 0.0 { 1.0 } else { -1.0 };
+            if pos.y < 1.2 && me.body.velocity.y < 1.0 && self.jump_cooldown <= 0.0 {
+                input.jump = true;
+                self.jump_cooldown = 0.28;
+            }
+            return input;
+        }
+        let home_dx = 2.2 - pos.x;
+        if home_dx.abs() > 0.65 && me.body.grounded {
+            input.move_x = home_dx.signum() * 0.55;
         }
         input
     }
