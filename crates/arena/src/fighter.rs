@@ -264,6 +264,7 @@ pub struct Fighter {
     pub kos: u32,
     pub peak_percent: f32,
     pub combo_hits: u32,
+    pub combo_damage: f32,
     pub combo_timer: f32,
     ledge_cooldown: f32,
     buf_attack: f32,
@@ -311,6 +312,7 @@ impl Fighter {
             kos: 0,
             peak_percent: 0.0,
             combo_hits: 0,
+            combo_damage: 0.0,
             combo_timer: 0.0,
             ledge_cooldown: 0.0,
             buf_attack: 0.0,
@@ -358,6 +360,7 @@ impl Fighter {
         self.kos = 0;
         self.peak_percent = 0.0;
         self.combo_hits = 0;
+        self.combo_damage = 0.0;
         self.combo_timer = 0.0;
         self.ledge_cooldown = 0.0;
         self.buf_attack = 0.0;
@@ -421,6 +424,7 @@ impl Fighter {
             self.combo_timer = (self.combo_timer - dt).max(0.0);
             if self.combo_timer <= 0.0 {
                 self.combo_hits = 0;
+                self.combo_damage = 0.0;
             }
         }
         // Buffer edge inputs for 0.12s (~7 frames) so hits/jumps queued during landing or hitlag fire cleanly.

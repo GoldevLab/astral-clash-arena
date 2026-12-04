@@ -7,6 +7,7 @@ pub mod audio;
 pub mod camera;
 pub mod combat;
 pub mod fighter;
+pub mod gamepad;
 pub mod session;
 pub mod stage;
 pub mod ui_screens;
@@ -31,6 +32,7 @@ use crate::audio::SoundEngine;
 use crate::camera::CameraRig;
 use crate::combat::{resolve_combat, CombatEvent};
 use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
+use crate::gamepad::{GamepadManager, PadActions};
 use crate::session::Session;
 use crate::stage::{build_epic_stage, StageGeometry};
 use crate::ui_screens::{
@@ -144,6 +146,8 @@ pub struct ArenaWorld {
     pub hit_regions: Vec<HitRegion>,
     pub ui_list: UiList,
     pub sound: SoundEngine,
+    pub gamepad: GamepadManager,
+    pad_actions: [PadActions; 2],
     pub scores: [u32; 2],
     pub popups: Vec<FloatingPopup>,
     pub status_toast: Option<(String, [f32; 4], f32)>,
@@ -253,6 +257,8 @@ impl ArenaWorld {
             hit_regions: Vec::new(),
             ui_list: UiList::new(),
             sound: SoundEngine::new(),
+            gamepad: GamepadManager::new(),
+            pad_actions: [PadActions::default(); 2],
             scores: [0, 0],
             popups: Vec::new(),
             status_toast: None,
@@ -454,6 +460,24 @@ impl ArenaWorld {
 
     fn read_human_inputs(&mut self) -> (Input, Input) {
         let p1_alt = self.p2_is_cpu;
+        let pad0 = self.pad_actions[0];
+        let pad1 = self.pad_actions[1];
+        let merge = |kbd: Input, pad: PadActions| -> Input {
+            let move_x = if kbd.move_x.abs() > 0.05 {
+                kbd.move_x
+            } else {
+                pad.input.move_x
+            };
+            Input {
+                move_x,
+                up: kbd.up || pad.input.up,
+                jump: (kbd.jump || pad.input.jump) && !(kbd.attack || pad.input.attack),
+                down: kbd.down || pad.input.down,
+                attack: kbd.attack || pad.input.attack,
+                dodge: kbd.dodge || pad.input.dodge,
+            }
+        };
+
         let left1 = self.held_keys.contains(&KeyCode::KeyA)
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowLeft))
             || self.is_touch_held(TouchControl::Left);
@@ -482,7 +506,7 @@ impl ArenaWorld {
             || self.just_pressed_keys.contains(&KeyCode::KeyQ)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
             || self.touch_dodge_pulse;
-        let i1 = Input {
+        let k1 = Input {
             move_x: (right1 as i8 - left1 as i8) as f32,
             up: up1,
             jump: jump1,
@@ -490,6 +514,7 @@ impl ArenaWorld {
             attack: atk1,
             dodge: dodge1,
         };
+        let i1 = merge(k1, pad0);
 
         let i2 = if self.p2_is_cpu {
             Input::default()
@@ -504,14 +529,15 @@ impl ArenaWorld {
             let dodge2 = self.just_pressed_keys.contains(&KeyCode::ShiftRight)
                 || self.just_pressed_keys.contains(&KeyCode::Slash)
                 || self.just_pressed_keys.contains(&KeyCode::ControlRight);
-            Input {
+            let k2 = Input {
                 move_x: (right2 as i8 - left2 as i8) as f32,
                 up: up2,
                 jump: jump2,
                 down: down2,
                 attack: atk2,
                 dodge: dodge2,
-            }
+            };
+            merge(k2, pad1)
         };
         (i1, i2)
     }
@@ -542,7 +568,19 @@ impl ArenaWorld {
         let dt = dt.clamp(0.0, 0.05);
         self.time += dt;
 
-        // Keyboard shortcuts on screens.
+        self.pad_actions = self.gamepad.poll();
+        for slot in 0..2 {
+            if self.pad_actions[slot].newly_connected {
+                self.sound.unlock();
+                self.set_toast(
+                    format!("GAMEPAD P{} CONNECTED", slot + 1),
+                    [0.32, 0.94, 1.0, 1.0],
+                    2.6,
+                );
+            }
+        }
+
+        // Keyboard + gamepad shortcuts on screens.
         self.handle_menu_keys(engine, device, queue);
 
         if self.ko_banner_timer > 0.0 {
@@ -984,10 +1022,15 @@ impl ArenaWorld {
             self.show_controls = !self.show_controls;
         }
 
-        let esc = self.just_pressed_keys.contains(&KeyCode::Escape);
-        let pause_key = self.just_pressed_keys.contains(&KeyCode::KeyP);
+        let pad0 = self.pad_actions[0];
+        let esc = self.just_pressed_keys.contains(&KeyCode::Escape) || pad0.cancel;
+        let pause_key = self.just_pressed_keys.contains(&KeyCode::KeyP) || pad0.pause;
+        let confirm = self.just_pressed_keys.contains(&KeyCode::Enter)
+            || self.just_pressed_keys.contains(&KeyCode::Space)
+            || pad0.confirm;
+
         if self.show_controls {
-            if esc || self.just_pressed_keys.contains(&KeyCode::Enter) {
+            if esc || confirm {
                 self.show_controls = false;
             }
             return;
@@ -995,9 +1038,7 @@ impl ArenaWorld {
 
         match self.screen {
             Screen::Title => {
-                if self.just_pressed_keys.contains(&KeyCode::Enter)
-                    || self.just_pressed_keys.contains(&KeyCode::Space)
-                {
+                if confirm {
                     self.apply_action(UiAction::PlayVsCpu, engine, device, queue);
                 }
             }
@@ -1006,6 +1047,7 @@ impl ArenaWorld {
                     self.apply_action(UiAction::BackToTitle, engine, device, queue);
                 } else if self.just_pressed_keys.contains(&KeyCode::ArrowLeft)
                     || self.just_pressed_keys.contains(&KeyCode::KeyA)
+                    || pad0.nav_left
                 {
                     let n = self.specs.len();
                     let next = if self.active_slot == 0 {
@@ -1016,6 +1058,7 @@ impl ArenaWorld {
                     self.apply_action(UiAction::PickFighter(next), engine, device, queue);
                 } else if self.just_pressed_keys.contains(&KeyCode::ArrowRight)
                     || self.just_pressed_keys.contains(&KeyCode::KeyD)
+                    || pad0.nav_right
                 {
                     let n = self.specs.len();
                     let next = if self.active_slot == 0 {
@@ -1024,16 +1067,21 @@ impl ArenaWorld {
                         (self.p2_pick + 1) % n
                     };
                     self.apply_action(UiAction::PickFighter(next), engine, device, queue);
+                } else if self.just_pressed_keys.contains(&KeyCode::KeyR) {
+                    self.apply_action(
+                        UiAction::RandomFighter(self.active_slot),
+                        engine,
+                        device,
+                        queue,
+                    );
                 } else if self.just_pressed_keys.contains(&KeyCode::Tab) {
                     self.active_slot = 1 - self.active_slot;
-                } else if self.just_pressed_keys.contains(&KeyCode::Enter)
-                    || self.just_pressed_keys.contains(&KeyCode::Space)
-                {
+                } else if confirm {
                     self.apply_action(UiAction::StartMatch, engine, device, queue);
                 }
             }
             Screen::Intro => {
-                if esc {
+                if esc || pause_key {
                     self.screen = Screen::Pause;
                 }
             }
@@ -1048,9 +1096,7 @@ impl ArenaWorld {
                 }
             }
             Screen::Victory => {
-                if self.just_pressed_keys.contains(&KeyCode::Enter)
-                    || self.just_pressed_keys.contains(&KeyCode::Space)
-                {
+                if confirm {
                     self.apply_action(UiAction::Rematch, engine, device, queue);
                 } else if esc {
                     self.apply_action(UiAction::BackToTitle, engine, device, queue);
@@ -1151,6 +1197,30 @@ impl ArenaWorld {
                         }
                     } else {
                         self.p2_pick = idx;
+                    }
+                    let _ = self.sync_active_fighters(engine, device, queue);
+                    self.pose_for_menu(queue, engine);
+                }
+            }
+            UiAction::RandomFighter(slot) => {
+                let n = self.specs.len();
+                if n > 1 {
+                    let slot = slot.min(1);
+                    let cur = if slot == 0 {
+                        self.p1_pick
+                    } else {
+                        self.p2_pick
+                    };
+                    let seed = ((self.time * 1000.0) as usize)
+                        .wrapping_add(self.p1_pick * 7 + self.p2_pick * 13 + slot * 3 + 1);
+                    let mut next = seed % n;
+                    if next == cur {
+                        next = (next + 1) % n;
+                    }
+                    if slot == 0 {
+                        self.p1_pick = next;
+                    } else {
+                        self.p2_pick = next;
                     }
                     let _ = self.sync_active_fighters(engine, device, queue);
                     self.pose_for_menu(queue, engine);

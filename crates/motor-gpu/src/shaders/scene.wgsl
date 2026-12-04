@@ -141,6 +141,22 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4f {
         // Floating arena: blend smoothly down into deep twilight abyss + subtle starry shimmer.
         let down = smoothstep(0.02, -0.35, dir.y);
         color = mix(color, frame.sky_abyss.rgb, down);
+        let sky_mask = smoothstep(-0.18, 0.16, dir.y) * (1.0 - toward_sun);
+        if (sky_mask > 0.01) {
+            let cell_a = dir * 115.0;
+            let id_a = floor(cell_a);
+            let f_a = fract(cell_a) - 0.5;
+            let h1 = fract(sin(dot(id_a, vec3f(127.1, 311.7, 74.7))) * 43758.5453);
+            let h2 = fract(sin(dot(id_a, vec3f(269.5, 183.3, 246.1))) * 43758.5453);
+            if (h1 > 0.972) {
+                let jitter = (vec3f(h1, h2, fract(h1 * 17.3)) - 0.5) * 0.45;
+                let d = length(f_a - jitter);
+                let twinkle = 0.65 + 0.35 * sin(frame.clock.x * (1.8 + h2 * 2.4) + h1 * 62.8);
+                let star = smoothstep(0.24, 0.02, d) * twinkle * sky_mask;
+                let star_col = mix(vec3f(0.65, 0.85, 1.0), vec3f(1.0, 0.92, 0.72), h2);
+                color = color + star_col * star * 1.35;
+            }
+        }
     }
     return vec4f(color, 1.0);
 }

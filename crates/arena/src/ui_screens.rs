@@ -30,6 +30,7 @@ pub enum UiAction {
     CycleStocks,
     SelectSlot(usize), // 0 = P1, 1 = P2
     PickFighter(usize),
+    RandomFighter(usize),
     RequestCustomVrm(usize),
     StartMatch,
     BackToTitle,
@@ -229,9 +230,9 @@ pub fn build_ui(
             Screen::Title => draw_title(model, s, list, &mut regions),
             Screen::Select => draw_select(model, s, measure, list, &mut regions),
             Screen::Intro => draw_intro(model, s, list),
-            Screen::Fight => draw_fight(model, s, list, &mut regions, &mut touch_buttons),
+            Screen::Fight => draw_fight(model, s, measure, list, &mut regions, &mut touch_buttons),
             Screen::Pause => {
-                draw_fight(model, s, list, &mut Vec::new(), &mut Vec::new());
+                draw_fight(model, s, measure, list, &mut Vec::new(), &mut Vec::new());
                 draw_pause(model, s, list, &mut regions);
             }
             Screen::Victory => draw_victory(model, s, list, &mut regions),
@@ -923,21 +924,31 @@ fn draw_select(
         } else {
             "DROP .VRM ON WINDOW"
         };
+        let row_y = panel_y + panel_h - 44.0 * s;
+        let row_gap = 8.0 * s;
+        let rnd_w = if narrow { 48.0 * s } else { 62.0 * s };
+        let vrm_w = (panel_w - 24.0 * s - row_gap - rnd_w).max(60.0);
         button(
             list,
             regions,
             model.cursor,
-            UiRect::new(
-                px + 12.0 * s,
-                panel_y + panel_h - 44.0 * s,
-                panel_w - 24.0 * s,
-                32.0 * s,
-            ),
+            UiRect::new(px + 12.0 * s, row_y, vrm_w, 32.0 * s),
             vrm_label,
-            12.5 * s,
+            12.0 * s,
             false,
             col,
             UiAction::RequestCustomVrm(slot),
+        );
+        button(
+            list,
+            regions,
+            model.cursor,
+            UiRect::new(px + 12.0 * s + vrm_w + row_gap, row_y, rnd_w, 32.0 * s),
+            "RND",
+            12.0 * s,
+            false,
+            GOLD,
+            UiAction::RandomFighter(slot),
         );
     }
 
@@ -1053,6 +1064,7 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
 fn draw_fight(
     model: &UiModel<'_>,
     s: f32,
+    measure: &dyn Fn(f32, &str) -> f32,
     list: &mut UiList,
     regions: &mut Vec<HitRegion>,
     touch_buttons: &mut Vec<TouchButton>,
@@ -1320,7 +1332,12 @@ fn draw_fight(
 
         // Active Hit Combo Banner when chaining 2+ consecutive hits!
         if f.combo_hits >= 2 && f.combo_timer > 0.0 {
-            let bw = 132.0 * s;
+            let combo_txt = if f.combo_damage >= 0.5 {
+                format!("{} HITS · {:.0}%", f.combo_hits, f.combo_damage)
+            } else {
+                format!("{} HIT COMBO!", f.combo_hits)
+            };
+            let bw = (measure(13.0 * s, &combo_txt) + 28.0 * s).max(128.0 * s);
             let bx = rx + (card_w - bw) * 0.5;
             let by = ry - 28.0 * s;
             list.rounded_rect(
@@ -1340,7 +1357,7 @@ fn draw_fight(
                 GOLD,
                 SHADOW,
                 Align::Center,
-                &format!("{} HIT COMBO!", f.combo_hits),
+                &combo_txt,
             );
         }
     }
@@ -1760,10 +1777,10 @@ fn draw_controls_modal(
         list.text(
             c1,
             my + 408.0 * s,
-            12.5 * s,
+            12.0 * s,
             MUTED,
             Align::Left,
-            "Esc/P: Pause | M: Mute | T: Touch | Drop .vrm!",
+            "Gamepad: A/Y Jump · X/B Atk · LB/RB Dodge · R: Rnd",
         );
     } else {
         let c2 = mx + mw * 0.52;
@@ -1811,7 +1828,7 @@ fn draw_controls_modal(
             16.0 * s,
             GOLD,
             Align::Left,
-            "MOVESET & TIPS",
+            "MOVESET, GAMEPAD & SHORTCUTS",
         );
         list.text(
             c1,
@@ -1819,15 +1836,15 @@ fn draw_controls_modal(
             13.5 * s,
             MUTED,
             Align::Left,
-            "W+Atk: Up-Kick / Up-Air  |  S+Atk: Ground Sweep  |  Air S+Atk: Meteor Spike!",
+            "W+Atk: Up-Kick / Up-Air  |  S+Atk: Sweep / Air Spike  |  R: Random Fighter",
         );
         list.text(
             c1,
             my + 312.0 * s,
-            13.5 * s,
+            13.0 * s,
             MUTED,
             Align::Left,
-            "Esc/P: Pause  |  M: Mute SFX  |  T: Touch Pad  |  Drop .vrm for custom fighters!",
+            "Gamepad (USB/BT): Stick/D-Pad Move · A/Y Jump · X/B Atk · LB/RB Dodge · Start Pause",
         );
     }
 

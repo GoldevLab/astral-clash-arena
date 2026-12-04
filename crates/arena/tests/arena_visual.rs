@@ -144,6 +144,7 @@ fn render_all_arena_screens() {
     world.begin_match(&mut engine, &device, &queue, true);
     world.fighters[0].percent = 47.0;
     world.fighters[0].combo_hits = 3;
+    world.fighters[0].combo_damage = 38.0;
     world.fighters[0].combo_timer = 1.2;
     world.fighters[1].percent = 118.0;
     world.fighters[1].stocks = 2;

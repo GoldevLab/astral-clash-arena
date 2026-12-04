@@ -209,11 +209,14 @@ pub fn resolve_combat(
             fighters[att].damage_dealt += damage;
             if fighters[att].combo_timer > 0.0 {
                 fighters[att].combo_hits = fighters[att].combo_hits.saturating_add(1);
+                fighters[att].combo_damage += damage;
             } else {
                 fighters[att].combo_hits = 1;
+                fighters[att].combo_damage = damage;
             }
             fighters[att].combo_timer = 1.65;
             fighters[def].combo_hits = 0;
+            fighters[def].combo_damage = 0.0;
             fighters[def].combo_timer = 0.0;
             let meteor = matches!(kind, MoveKind::Dair) && data.angle_deg < 0.0 && eff_angle < 0.0;
             let heavy = matches!(kind, MoveKind::Smash | MoveKind::Dair) || kb_speed >= 13.5;
@@ -278,6 +281,7 @@ pub fn resolve_combat(
             fighters[idx].action = Action::RespawnWait { timer: 0.75 };
             fighters[idx].body.velocity = Vec3::ZERO;
             fighters[idx].combo_hits = 0;
+            fighters[idx].combo_damage = 0.0;
             fighters[idx].combo_timer = 0.0;
             let killer = 1 - idx;
             fighters[killer].kos += 1;
