@@ -5,6 +5,7 @@ use glam::Vec3;
 use motor_core::{Avatar, Burst};
 
 use crate::fighter::{Action, Capsule, Fighter, MoveKind};
+use crate::fx;
 use crate::specials::GRAB_HOLD;
 use crate::stage::StageGeometry;
 
@@ -298,22 +299,28 @@ pub fn resolve_combat(
             fighters[def].combo_timer = 0.0;
             let heavy = matches!(kind, MoveKind::Smash | MoveKind::Dair) || kb_speed >= 13.5;
             let accent = Vec3::from_array(fighters[att].spec.accent);
-            bursts.push(Burst::hit_sparks(
+            let power = if lethal {
+                2.0
+            } else if heavy {
+                1.4
+            } else {
+                0.75
+            };
+            bursts.extend(fx::hit(
+                fighters[att].spec.kit,
                 contact,
                 kb_dir,
-                if lethal {
-                    2.0
-                } else if heavy {
-                    1.4
-                } else {
-                    0.75
-                },
-                if lethal {
-                    Vec3::new(1.0, 0.86, 0.30)
-                } else {
-                    accent
-                },
+                power,
+                false,
             ));
+            if lethal {
+                bursts.push(Burst::hit_sparks(
+                    contact,
+                    kb_dir,
+                    power,
+                    Vec3::new(1.0, 0.86, 0.30),
+                ));
+            }
             if lethal {
                 bursts.push(Burst::shockwave_flash(
                     contact,
@@ -349,15 +356,17 @@ pub fn resolve_combat(
         if let Some((pos, dir_x, count)) = fighters[idx].burst_dust.take() {
             bursts.push(Burst::dust(pos, dir_x, count, 1.0));
         }
+        let kit = fighters[idx].spec.kit;
         if let Some(pos) = fighters[idx].burst_ring.take() {
-            bursts.push(Burst::spawn_ring(pos, color));
+            bursts.extend(fx::ring(kit, pos));
         }
         if fighters[idx].burst_trail {
             fighters[idx].burst_trail = false;
-            bursts.push(Burst::tumble_trail(
-                fighters[idx].body.position + Vec3::Y * 0.85,
-                color,
-            ));
+            bursts.extend(fx::trail(kit, fighters[idx].body.position + Vec3::Y * 0.85));
+        }
+        if fighters[idx].is_alive() {
+            let tick = fighters[idx].fx_tick;
+            bursts.extend(fx::aura(kit, fighters[idx].body.position, tick));
         }
 
         if !fighters[idx].is_alive() {
@@ -391,6 +400,7 @@ pub fn resolve_combat(
                 0.0,
             );
             bursts.push(Burst::ko_explosion(ko_pos, inward_dir, color));
+            bursts.extend(fx::ko(fighters[idx].spec.kit, ko_pos, inward_dir));
             bursts.push(Burst::shockwave_flash(ko_pos, color, 2.2));
             events.push(CombatEvent::Ko {
                 victim: idx,

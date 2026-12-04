@@ -382,6 +382,8 @@ pub struct Fighter {
     pub pending_projectile: Option<ProjectileSpec>,
     /// Name of the special that just started, for the HUD popup.
     pub sfx_special: Option<&'static str>,
+    /// Frame counter for ambient effects.
+    pub fx_tick: u32,
 
     anim_time: f32,
     next_swing_id: u32,
@@ -449,6 +451,7 @@ impl Fighter {
             grab_pummel: false,
             pending_projectile: None,
             sfx_special: None,
+            fx_tick: 0,
             anim_time: 0.0,
             next_swing_id: 1,
             last_hit_swing: 0,
@@ -574,6 +577,7 @@ impl Fighter {
         self.sfx_tech = false;
         self.sfx_charge = false;
         self.sfx_special = None;
+        self.fx_tick = self.fx_tick.wrapping_add(1);
 
         if self.invuln > 0.0 {
             self.invuln = (self.invuln - dt).max(0.0);

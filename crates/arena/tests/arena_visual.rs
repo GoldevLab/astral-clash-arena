@@ -5,6 +5,8 @@ use std::path::Path;
 
 use arena::assets_io::load_all_assets;
 use arena::fighter::STEP;
+use arena::fx;
+use arena::specials::Kit;
 use arena::stage::{build_epic_stage, StageGeometry, StageKind};
 use arena::ui_screens::{FloatingPopup, MatchMode, Screen, UiAction};
 use arena::ArenaWorld;
@@ -214,6 +216,35 @@ fn render_all_arena_screens() {
         engine.render(&device, &queue, &frame, &view);
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_fight.png"));
+
+    // 3b. Per-fighter effects side by side: hit, projectile, ring and ko flair for each kit.
+    for _ in 0..60 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    for (i, kit) in [Kit::Blade, Kit::Fox, Kit::Sentinel, Kit::Striker]
+        .into_iter()
+        .enumerate()
+    {
+        let x = -6.0 + i as f32 * 4.0;
+        let mut bursts = fx::hit(kit, Vec3::new(x, 1.6, 0.0), Vec3::X, 1.2, true);
+        bursts.extend(fx::ring(kit, Vec3::new(x, 0.1, 0.0)));
+        bursts.extend(fx::projectile(
+            kit,
+            Vec3::new(x, 0.8, 0.0),
+            Vec3::X * 12.0,
+            0.4,
+            0,
+        ));
+        for b in &bursts {
+            engine.spawn_burst(&queue, b);
+        }
+    }
+    for _ in 0..7 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_fx.png"));
 
     // 4. Victory screen.
     world.fighters[0].kos = 2;

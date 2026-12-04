@@ -7,6 +7,7 @@ pub mod audio;
 pub mod camera;
 pub mod combat;
 pub mod fighter;
+pub mod fx;
 pub mod gamepad;
 pub mod island;
 pub mod session;
@@ -782,7 +783,13 @@ impl ArenaWorld {
                             }
                         }
                         for f in &self.fighters {
-                            if let Some(name) = f.sfx_special {
+                            if let (Some(name), Action::Attack { kind, .. }) =
+                                (f.sfx_special, f.action)
+                            {
+                                let facing = if f.body.face_right { 1.0 } else { -1.0 };
+                                for burst in fx::cast(f.spec.kit, kind, f.body.position, facing) {
+                                    engine.spawn_burst(queue, &burst);
+                                }
                                 self.popups.push(FloatingPopup {
                                     pos: f.body.position + Vec3::Y * 2.0,
                                     text: name.into(),

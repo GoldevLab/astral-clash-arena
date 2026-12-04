@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::combat::capsules_overlap;
 use crate::fighter::{Capsule, Fighter, MoveKind};
+use crate::fx;
 
 /// Seconds a grab holds before the opponent breaks free (and is thrown forward).
 pub const GRAB_HOLD: f32 = 2.4;
@@ -198,14 +199,14 @@ pub fn step_projectiles(
             p.pos += p.vel * dt;
             p.life -= dt;
             p.age += dt;
-            let dir = p.vel.normalize_or_zero();
             let frame = (p.age * 60.0) as u32;
-            if frame & 1 == 0 {
-                bursts.push(Burst::hit_sparks(p.pos, -dir, 0.18, p.color));
-            }
-            if frame & 3 == 0 {
-                bursts.push(Burst::shockwave_flash(p.pos, p.color, 0.35 + p.radius));
-            }
+            bursts.extend(fx::projectile(
+                fighters[p.owner].spec.kit,
+                p.pos,
+                p.vel,
+                p.radius,
+                frame,
+            ));
             if p.life <= 0.0 || p.pos.x.abs() > 34.0 || p.pos.y.abs() > 34.0 {
                 remove = true;
             }
@@ -268,7 +269,13 @@ pub fn step_projectiles(
                             tumble,
                         ) {
                             fighters[owner].damage_dealt += damage;
-                            bursts.push(Burst::hit_sparks(contact, kb_dir, 1.0, color));
+                            bursts.extend(fx::hit(
+                                fighters[owner].spec.kit,
+                                contact,
+                                kb_dir,
+                                1.0,
+                                false,
+                            ));
                             hits.push(ProjectileHit {
                                 owner,
                                 contact,
