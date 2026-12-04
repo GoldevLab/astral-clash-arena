@@ -527,8 +527,6 @@ impl ArenaWorld {
             || self.touch_jump_pulse)
             && !atk1;
         let dodge1 = self.just_pressed_keys.contains(&KeyCode::ShiftLeft)
-            || self.just_pressed_keys.contains(&KeyCode::KeyE)
-            || self.just_pressed_keys.contains(&KeyCode::KeyQ)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
             || self.touch_dodge_pulse;
         let k1 = Input {
