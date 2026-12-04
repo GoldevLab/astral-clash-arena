@@ -28,7 +28,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::ai::{CpuBrain, Difficulty};
 use crate::assets_io::{load_all_assets, load_custom_vrm_from_bytes, LoadedAssets};
-use crate::audio::SoundEngine;
+use crate::audio::{MusicLevel, SoundEngine};
 use crate::camera::CameraRig;
 use crate::combat::{resolve_combat, CombatEvent};
 use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
@@ -623,6 +623,13 @@ impl ArenaWorld {
             p.age += dt;
         }
         self.popups.retain(|p| p.age < p.ttl);
+
+        self.sound.set_music(match self.screen {
+            Screen::Intro | Screen::Fight => MusicLevel::Battle,
+            Screen::Pause => MusicLevel::Ducked,
+            Screen::Title | Screen::Select | Screen::Victory => MusicLevel::Off,
+        });
+        self.sound.tick_music();
 
         match self.screen {
             Screen::Title | Screen::Select => {

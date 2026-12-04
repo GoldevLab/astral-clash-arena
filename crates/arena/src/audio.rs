@@ -1,15 +1,65 @@
 //! Procedural Web Audio API synthesizer for arcade combat & UI sound effects.
 //! Produces punchy hit impacts, meteor spikes, blast-zone explosions, jumps, dodges,
 //! ledge snaps, countdown ticks, and victory chimes with zero external audio assets.
+//! The battle loop is synthesized the same way: a 4-bar minor-key sequence scheduled
+//! ahead of time on the Web Audio clock.
+
+/// How loud the battle loop should be. The game sets this from the current screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MusicLevel {
+    /// Silent (title, character select, victory).
+    Off,
+    /// Full battle loop (intro countdown and fighting).
+    Battle,
+    /// Pulled down while paused so the menu stays readable.
+    Ducked,
+}
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    use web_sys::{AudioBuffer, AudioContext, AudioContextState, BiquadFilterType, OscillatorType};
+    use super::MusicLevel;
+    use web_sys::{
+        AudioBuffer, AudioContext, AudioContextState, AudioNode, BiquadFilterType, GainNode,
+        OscillatorType,
+    };
+
+    /// Tempo of the battle loop, in quarter notes per minute.
+    const MUSIC_BPM: f64 = 140.0;
+    /// One sixteenth note.
+    const MUSIC_STEP: f64 = 60.0 / MUSIC_BPM / 4.0;
+    /// One bar is 16 steps; the loop is 4 bars.
+    const MUSIC_STEPS: usize = 64;
+    /// How far ahead of the audio clock notes are queued.
+    const MUSIC_LOOKAHEAD: f64 = 0.25;
+    const MUSIC_BATTLE_GAIN: f32 = 0.5;
+    const MUSIC_DUCKED_GAIN: f32 = 0.14;
+
+    /// Bass root per bar (MIDI): A2, F2, C3, G2 for Am - F - C - G.
+    const BASS: [u8; 4] = [45, 41, 48, 43];
+    /// Pad chord per bar (MIDI): Am, F, C, G voicings.
+    const CHORDS: [[u8; 3]; 4] = [[57, 60, 64], [53, 57, 60], [60, 64, 67], [55, 59, 62]];
+    /// Lead melody per bar as (sixteenth position, MIDI note, length in sixteenths).
+    const LEAD: [&[(u8, u8, u8)]; 4] = [
+        &[(0, 69, 4), (4, 72, 4), (8, 76, 4), (12, 81, 4)],
+        &[(0, 77, 4), (4, 76, 4), (8, 72, 4), (12, 69, 4)],
+        &[(0, 67, 6), (6, 72, 2), (8, 76, 4), (12, 79, 4)],
+        &[(0, 77, 4), (4, 76, 4), (8, 74, 4), (12, 71, 4)],
+    ];
+
+    fn midi_hz(note: u8) -> f32 {
+        440.0 * 2f32.powf((note as f32 - 69.0) / 12.0)
+    }
 
     pub struct SoundEngine {
         ctx: Option<AudioContext>,
         noise: Option<AudioBuffer>,
         muted: bool,
+        /// Gain node all music goes through; its level handles fades and ducking.
+        music_bus: Option<GainNode>,
+        music_level: MusicLevel,
+        /// Audio-clock time at which the next sixteenth note is queued.
+        music_next: f64,
+        music_step: usize,
     }
 
     impl SoundEngine {
@@ -18,6 +68,48 @@ mod imp {
                 ctx: None,
                 noise: None,
                 muted: false,
+                music_bus: None,
+                music_level: MusicLevel::Off,
+                music_next: 0.0,
+                music_step: 0,
+            }
+        }
+
+        /// Sets the battle loop level. Takes effect as the bus fades over ~0.25s.
+        pub fn set_music(&mut self, level: MusicLevel) {
+            self.music_level = level;
+        }
+
+        /// Queues upcoming battle-loop notes. Call once per frame.
+        pub fn tick_music(&mut self) {
+            let (Some(ctx), Some(bus)) = (self.ctx.as_ref(), self.music_bus.as_ref()) else {
+                return;
+            };
+            let now = ctx.current_time();
+            let target = match (self.muted, self.music_level) {
+                (false, MusicLevel::Battle) => MUSIC_BATTLE_GAIN,
+                (false, MusicLevel::Ducked) => MUSIC_DUCKED_GAIN,
+                _ => 0.0,
+            };
+            let _ = bus.gain().set_target_at_time(target, now, 0.25);
+            if target <= 0.0 {
+                // Idle: restart the sequence cleanly on the next start.
+                self.music_next = now;
+                return;
+            }
+            if self.music_next < now {
+                self.music_next = now + 0.05;
+            }
+            while self.music_next < now + MUSIC_LOOKAHEAD {
+                schedule_music_step(
+                    ctx,
+                    bus,
+                    self.noise.as_ref(),
+                    self.music_step,
+                    self.music_next,
+                );
+                self.music_next += MUSIC_STEP;
+                self.music_step = (self.music_step + 1) % MUSIC_STEPS;
             }
         }
 
@@ -40,6 +132,10 @@ mod imp {
             if self.ctx.is_none() {
                 if let Ok(ctx) = AudioContext::new() {
                     self.noise = build_noise_buffer(&ctx, 0.75);
+                    self.music_bus = ctx.create_gain().ok().inspect(|bus| {
+                        bus.gain().set_value(0.0);
+                        let _ = bus.connect_with_audio_node(&ctx.destination());
+                    });
                     self.ctx = Some(ctx);
                 }
             }
@@ -380,6 +476,20 @@ mod imp {
         dur: f64,
         vol: f32,
     ) {
+        tone_to(ctx, &ctx.destination(), kind, f0, f1, start, dur, vol);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tone_to(
+        ctx: &AudioContext,
+        out: &AudioNode,
+        kind: OscillatorType,
+        f0: f32,
+        f1: f32,
+        start: f64,
+        dur: f64,
+        vol: f32,
+    ) {
         let Ok(osc) = ctx.create_oscillator() else {
             return;
         };
@@ -395,9 +505,7 @@ mod imp {
         let _ = gain
             .gain()
             .exponential_ramp_to_value_at_time(0.0005, start + dur);
-        if osc.connect_with_audio_node(&gain).is_ok()
-            && gain.connect_with_audio_node(&ctx.destination()).is_ok()
-        {
+        if osc.connect_with_audio_node(&gain).is_ok() && gain.connect_with_audio_node(out).is_ok() {
             let _ = osc.start_with_when(start);
             let _ = osc.stop_with_when(start + dur + 0.02);
         }
@@ -406,6 +514,31 @@ mod imp {
     #[allow(clippy::too_many_arguments)]
     fn noise_burst(
         ctx: &AudioContext,
+        buf: &AudioBuffer,
+        filter_kind: BiquadFilterType,
+        f0: f32,
+        f1: f32,
+        start: f64,
+        dur: f64,
+        vol: f32,
+    ) {
+        noise_to(
+            ctx,
+            &ctx.destination(),
+            buf,
+            filter_kind,
+            f0,
+            f1,
+            start,
+            dur,
+            vol,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn noise_to(
+        ctx: &AudioContext,
+        out: &AudioNode,
         buf: &AudioBuffer,
         filter_kind: BiquadFilterType,
         f0: f32,
@@ -435,9 +568,129 @@ mod imp {
             .exponential_ramp_to_value_at_time(0.0005, start + dur);
         if src.connect_with_audio_node(&filter).is_ok()
             && filter.connect_with_audio_node(&gain).is_ok()
-            && gain.connect_with_audio_node(&ctx.destination()).is_ok()
+            && gain.connect_with_audio_node(out).is_ok()
         {
             let _ = src.start_with_when_and_grain_offset_and_grain_duration(start, 0.0, dur + 0.02);
+        }
+    }
+
+    /// Queues one sixteenth note of the battle loop at audio-clock time `t`.
+    fn schedule_music_step(
+        ctx: &AudioContext,
+        bus: &GainNode,
+        noise: Option<&AudioBuffer>,
+        step: usize,
+        t: f64,
+    ) {
+        let out: &AudioNode = bus;
+        let bar = (step / 16) % 4;
+        let pos = (step % 16) as u8;
+        let dur = MUSIC_STEP;
+
+        // Bass: eighth notes on the bar's root.
+        if pos.is_multiple_of(2) {
+            let f = midi_hz(BASS[bar]);
+            tone_to(ctx, out, OscillatorType::Sawtooth, f, f, t, dur * 1.8, 0.05);
+        }
+        // Kick on every beat.
+        if pos.is_multiple_of(4) {
+            tone_to(ctx, out, OscillatorType::Sine, 150.0, 42.0, t, 0.26, 0.26);
+        }
+        if let Some(buf) = noise {
+            // Snare on the backbeat and closed hats on the off-sixteenths.
+            if pos == 4 || pos == 12 {
+                noise_to(
+                    ctx,
+                    out,
+                    buf,
+                    BiquadFilterType::Bandpass,
+                    2000.0,
+                    900.0,
+                    t,
+                    0.16,
+                    0.13,
+                );
+            }
+            if pos % 2 == 1 {
+                noise_to(
+                    ctx,
+                    out,
+                    buf,
+                    BiquadFilterType::Highpass,
+                    7000.0,
+                    6000.0,
+                    t,
+                    0.04,
+                    0.03,
+                );
+            }
+            // Cymbal crash at the top of the loop.
+            if step == 0 {
+                noise_to(
+                    ctx,
+                    out,
+                    buf,
+                    BiquadFilterType::Highpass,
+                    3500.0,
+                    2500.0,
+                    t,
+                    0.6,
+                    0.10,
+                );
+            }
+        }
+        // Brass pad: one chord per bar.
+        if pos == 0 {
+            for note in CHORDS[bar] {
+                brass_to(ctx, out, midi_hz(note), t, dur * 15.0, 0.02);
+            }
+        }
+        // Lead melody.
+        for &(p, note, len) in LEAD[bar] {
+            if p == pos {
+                brass_to(ctx, out, midi_hz(note), t, dur * f64::from(len), 0.05);
+            }
+        }
+    }
+
+    /// Detuned sawtooth pair through a lowpass that opens on attack: a brass-like swell.
+    fn brass_to(ctx: &AudioContext, out: &AudioNode, freq: f32, start: f64, dur: f64, vol: f32) {
+        let (Ok(a), Ok(b), Ok(filter), Ok(gain)) = (
+            ctx.create_oscillator(),
+            ctx.create_oscillator(),
+            ctx.create_biquad_filter(),
+            ctx.create_gain(),
+        ) else {
+            return;
+        };
+        a.set_type(OscillatorType::Sawtooth);
+        b.set_type(OscillatorType::Sawtooth);
+        a.frequency().set_value(freq);
+        b.frequency().set_value(freq);
+        b.detune().set_value(7.0);
+        filter.set_type(BiquadFilterType::Lowpass);
+        filter.q().set_value(0.8);
+        let _ = filter.frequency().set_value_at_time(500.0, start);
+        let _ = filter
+            .frequency()
+            .linear_ramp_to_value_at_time(2200.0, start + 0.09);
+        let _ = filter
+            .frequency()
+            .exponential_ramp_to_value_at_time(1100.0, start + dur);
+        let _ = gain.gain().set_value_at_time(0.0001, start);
+        let _ = gain.gain().linear_ramp_to_value_at_time(vol, start + 0.05);
+        let _ = gain
+            .gain()
+            .exponential_ramp_to_value_at_time(0.0005, start + dur);
+        if a.connect_with_audio_node(&filter).is_ok()
+            && b.connect_with_audio_node(&filter).is_ok()
+            && filter.connect_with_audio_node(&gain).is_ok()
+            && gain.connect_with_audio_node(out).is_ok()
+        {
+            let _ = a.start_with_when(start);
+            let _ = b.start_with_when(start);
+            let _ = a.stop_with_when(start + dur + 0.02);
+            let _ = b.stop_with_when(start + dur + 0.02);
         }
     }
 
@@ -460,6 +713,8 @@ mod imp {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
+    use super::MusicLevel;
+
     pub struct SoundEngine {
         muted: bool,
     }
@@ -468,6 +723,9 @@ mod imp {
         pub fn new() -> Self {
             Self { muted: false }
         }
+
+        pub fn set_music(&mut self, _level: MusicLevel) {}
+        pub fn tick_music(&mut self) {}
 
         pub fn is_muted(&self) -> bool {
             self.muted
