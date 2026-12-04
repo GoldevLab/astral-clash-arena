@@ -343,9 +343,13 @@ impl Fighter {
     }
 
     pub fn reset_for_match(&mut self, spawn_x: f32, face_right: bool) {
+        self.reset_for_match_stocks(spawn_x, face_right, 3);
+    }
+
+    pub fn reset_for_match_stocks(&mut self, spawn_x: f32, face_right: bool, stocks: u8) {
         self.body = Body::new(spawn_x, face_right);
         self.action = Action::Idle;
-        self.stocks = 3;
+        self.stocks = stocks.max(1);
         self.percent = 0.0;
         self.hitlag = 0.0;
         self.invuln = 0.0;
@@ -902,6 +906,23 @@ impl Fighter {
         true
     }
 
+    /// Rebounds cleanly out of a simultaneous hitbox clash without dealing damage.
+    pub fn apply_clash(&mut self, push_dir_x: f32, hitlag: f32) {
+        self.body.velocity.x = push_dir_x * 5.2;
+        if !self.body.grounded {
+            self.body.velocity.y = 2.2;
+        }
+        self.hitlag = hitlag;
+        self.flash_timer = hitlag + 0.04;
+        self.buf_attack = 0.0;
+        self.action = if self.body.grounded {
+            Action::Land { timer: 0.14 }
+        } else {
+            Action::Fall
+        };
+        self.anim_time = 0.0;
+    }
+
     fn animate(&mut self, avatar: &Avatar, clips: &Clips, dt: f32) {
         let rate = match self.action {
             Action::Walk => (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5),
@@ -1093,16 +1114,8 @@ impl Fighter {
         };
         let caps = match kind {
             MoveKind::Jab => {
-                let arm = self.bone_world(
-                    avatar,
-                    HumanBone::RightUpperArm,
-                    self.body.position + Vec3::Y * 1.25,
-                );
-                let hand = self.bone_world(
-                    avatar,
-                    HumanBone::RightHand,
-                    self.body.position + Vec3::Y * 1.2 + dir * 0.5,
-                );
+                let arm = self.bone_world(avatar, HumanBone::RightUpperArm, Vec3::Y * 1.25);
+                let hand = self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 1.2 + dir * 0.5);
                 [
                     Some(Capsule {
                         a: arm,
@@ -1113,16 +1126,9 @@ impl Fighter {
                 ]
             }
             MoveKind::Smash => {
-                let knee = self.bone_world(
-                    avatar,
-                    HumanBone::RightLowerLeg,
-                    self.body.position + Vec3::Y * 0.85,
-                );
-                let foot = self.bone_world(
-                    avatar,
-                    HumanBone::RightFoot,
-                    self.body.position + Vec3::Y * 1.0 + dir * 0.75,
-                );
+                let knee = self.bone_world(avatar, HumanBone::RightLowerLeg, Vec3::Y * 0.85);
+                let foot =
+                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 1.0 + dir * 0.75);
                 [
                     Some(Capsule {
                         a: knee,
@@ -1133,16 +1139,9 @@ impl Fighter {
                 ]
             }
             MoveKind::UpTilt | MoveKind::Uair => {
-                let chest = self.bone_world(
-                    avatar,
-                    HumanBone::Chest,
-                    self.body.position + Vec3::Y * 1.15,
-                );
-                let r_foot = self.bone_world(
-                    avatar,
-                    HumanBone::RightFoot,
-                    self.body.position + Vec3::Y * 1.65 + dir * 0.3,
-                );
+                let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.15);
+                let r_foot =
+                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 1.65 + dir * 0.3);
                 [
                     Some(Capsule {
                         a: chest,
@@ -1153,18 +1152,11 @@ impl Fighter {
                 ]
             }
             MoveKind::DownSweep => {
-                let hips =
-                    self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.55);
-                let r_foot = self.bone_world(
-                    avatar,
-                    HumanBone::RightFoot,
-                    self.body.position + Vec3::Y * 0.2 + dir * 0.75,
-                );
-                let l_foot = self.bone_world(
-                    avatar,
-                    HumanBone::LeftFoot,
-                    self.body.position + Vec3::Y * 0.2 - dir * 0.65,
-                );
+                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.55);
+                let r_foot =
+                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 0.2 + dir * 0.75);
+                let l_foot =
+                    self.bone_world(avatar, HumanBone::LeftFoot, Vec3::Y * 0.2 - dir * 0.65);
                 [
                     Some(Capsule {
                         a: hips - dir * 0.2,
@@ -1179,18 +1171,11 @@ impl Fighter {
                 ]
             }
             MoveKind::Nair => {
-                let hips =
-                    self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.9);
-                let r_foot = self.bone_world(
-                    avatar,
-                    HumanBone::RightFoot,
-                    self.body.position + Vec3::Y * 0.6 + dir * 0.5,
-                );
-                let l_foot = self.bone_world(
-                    avatar,
-                    HumanBone::LeftFoot,
-                    self.body.position + Vec3::Y * 0.7 - dir * 0.45,
-                );
+                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.9);
+                let r_foot =
+                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 0.6 + dir * 0.5);
+                let l_foot =
+                    self.bone_world(avatar, HumanBone::LeftFoot, Vec3::Y * 0.7 - dir * 0.45);
                 [
                     Some(Capsule {
                         a: hips - dir * 0.22,
@@ -1205,18 +1190,11 @@ impl Fighter {
                 ]
             }
             MoveKind::Dair => {
-                let hips =
-                    self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.7);
-                let r_foot = self.bone_world(
-                    avatar,
-                    HumanBone::RightFoot,
-                    self.body.position - Vec3::Y * 0.1 + dir * 0.2,
-                );
-                let l_foot = self.bone_world(
-                    avatar,
-                    HumanBone::LeftFoot,
-                    self.body.position - Vec3::Y * 0.1 - dir * 0.1,
-                );
+                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.7);
+                let r_foot =
+                    self.bone_world(avatar, HumanBone::RightFoot, -Vec3::Y * 0.1 + dir * 0.2);
+                let l_foot =
+                    self.bone_world(avatar, HumanBone::LeftFoot, -Vec3::Y * 0.1 - dir * 0.1);
                 [
                     Some(Capsule {
                         a: hips,
@@ -1679,5 +1657,55 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, crate::combat::CombatEvent::Evade { evader: 1, .. })));
+    }
+
+    #[test]
+    fn clashing_active_hitboxes_rebound_without_damage() {
+        let avatar = dummy_avatar();
+        let stage = StageGeometry::default();
+        let mut f0 = Fighter::new(
+            &avatar,
+            FighterSpec::custom("A".into(), "a".into()),
+            -0.55,
+            true,
+        )
+        .unwrap();
+        let mut f1 = Fighter::new(
+            &avatar,
+            FighterSpec::custom("B".into(), "b".into()),
+            0.55,
+            false,
+        )
+        .unwrap();
+        f0.action = Action::Attack {
+            kind: MoveKind::Jab,
+            timer: MoveKind::Jab.data().startup + 0.02,
+            swing_id: 3,
+        };
+        f1.action = Action::Attack {
+            kind: MoveKind::Jab,
+            timer: MoveKind::Jab.data().startup + 0.02,
+            swing_id: 4,
+        };
+        f0.update_world(&avatar, 0.0);
+        f1.update_world(&avatar, 0.0);
+
+        let mut fighters = [f0, f1];
+        let mut events = Vec::new();
+        let mut bursts = Vec::new();
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [&avatar, &avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        assert_eq!(fighters[0].percent, 0.0);
+        assert_eq!(fighters[1].percent, 0.0);
+        assert!(fighters[0].body.velocity.x < -1.0);
+        assert!(fighters[1].body.velocity.x > 1.0);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, crate::combat::CombatEvent::Clash { .. })));
     }
 }

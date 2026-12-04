@@ -27,6 +27,7 @@ pub enum UiAction {
     ToggleControls,
     ToggleDifficulty,
     ToggleP2Kind,
+    CycleStocks,
     SelectSlot(usize), // 0 = P1, 1 = P2
     PickFighter(usize),
     RequestCustomVrm(usize),
@@ -92,6 +93,8 @@ pub struct UiModel<'a> {
     pub active_slot: usize,
     pub p2_is_cpu: bool,
     pub difficulty: Difficulty,
+    pub stock_count: u8,
+    pub sudden_death: bool,
 
     pub intro_elapsed: f32,
     pub match_clock: f32,
@@ -495,51 +498,133 @@ fn draw_select(
     );
 
     let mode_label = if model.p2_is_cpu {
-        "MODE: 1P VS CPU"
+        if narrow {
+            "1P VS CPU"
+        } else {
+            "MODE: 1P VS CPU"
+        }
+    } else if narrow {
+        "2P LOCAL"
     } else {
         "MODE: 2P LOCAL"
     };
+    let stocks_label = format!("STOCKS: {}", model.stock_count);
     let mode_y = if narrow { 58.0 * s } else { 16.0 * s };
-    let mode_w = if narrow {
-        (w - m * 3.0) * 0.52
+    if narrow {
+        let gap_top = 8.0 * s;
+        let usable = w - m * 2.0;
+        if model.p2_is_cpu {
+            let sw = usable * 0.28;
+            let mw = usable * 0.37;
+            let dw = usable - sw - mw - gap_top * 2.0;
+            button(
+                list,
+                regions,
+                model.cursor,
+                UiRect::new(m, mode_y, sw, 38.0 * s),
+                &stocks_label,
+                13.0 * s,
+                false,
+                [0.45, 0.90, 0.72, 1.0],
+                UiAction::CycleStocks,
+            );
+            button(
+                list,
+                regions,
+                model.cursor,
+                UiRect::new(m + sw + gap_top, mode_y, mw, 38.0 * s),
+                mode_label,
+                13.0 * s,
+                false,
+                P2_COL,
+                UiAction::ToggleP2Kind,
+            );
+            let diff_label = format!("CPU: {}", model.difficulty.label());
+            button(
+                list,
+                regions,
+                model.cursor,
+                UiRect::new(m + sw + mw + gap_top * 2.0, mode_y, dw, 38.0 * s),
+                &diff_label,
+                13.0 * s,
+                false,
+                GOLD,
+                UiAction::ToggleDifficulty,
+            );
+        } else {
+            let sw = (usable - gap_top) * 0.42;
+            let mw = usable - gap_top - sw;
+            button(
+                list,
+                regions,
+                model.cursor,
+                UiRect::new(m, mode_y, sw, 38.0 * s),
+                &stocks_label,
+                13.5 * s,
+                false,
+                [0.45, 0.90, 0.72, 1.0],
+                UiAction::CycleStocks,
+            );
+            button(
+                list,
+                regions,
+                model.cursor,
+                UiRect::new(m + sw + gap_top, mode_y, mw, 38.0 * s),
+                mode_label,
+                13.5 * s,
+                false,
+                P2_COL,
+                UiAction::ToggleP2Kind,
+            );
+        }
     } else {
-        195.0 * s
-    };
-    let mode_x = if narrow { m } else { w - 410.0 * s - m };
-    button(
-        list,
-        regions,
-        model.cursor,
-        UiRect::new(mode_x, mode_y, mode_w, 38.0 * s),
-        mode_label,
-        14.0 * s,
-        false,
-        P2_COL,
-        UiAction::ToggleP2Kind,
-    );
-    if model.p2_is_cpu {
-        let diff_label = format!("CPU: {}", model.difficulty.label());
-        let diff_w = if narrow {
-            (w - m * 3.0) * 0.48
+        let stocks_w = 132.0 * s;
+        let mode_w = 186.0 * s;
+        let diff_w = 172.0 * s;
+        let gap_top = 10.0 * s;
+        let right_edge = w - m;
+        let mode_x = if model.p2_is_cpu {
+            right_edge - diff_w - gap_top - mode_w
         } else {
-            200.0 * s
+            right_edge - mode_w
         };
-        let diff_x = if narrow {
-            w - m - diff_w
-        } else {
-            w - 200.0 * s - m
-        };
+        let stocks_x = mode_x - gap_top - stocks_w;
         button(
             list,
             regions,
             model.cursor,
-            UiRect::new(diff_x, mode_y, diff_w, 38.0 * s),
-            &diff_label,
-            14.0 * s,
+            UiRect::new(stocks_x, mode_y, stocks_w, 38.0 * s),
+            &stocks_label,
+            13.5 * s,
             false,
-            GOLD,
-            UiAction::ToggleDifficulty,
+            [0.45, 0.90, 0.72, 1.0],
+            UiAction::CycleStocks,
         );
+        button(
+            list,
+            regions,
+            model.cursor,
+            UiRect::new(mode_x, mode_y, mode_w, 38.0 * s),
+            mode_label,
+            13.5 * s,
+            false,
+            P2_COL,
+            UiAction::ToggleP2Kind,
+        );
+        if model.p2_is_cpu {
+            let diff_label = format!("CPU: {}", model.difficulty.label());
+            button(
+                list,
+                regions,
+                model.cursor,
+                UiRect::new(right_edge - diff_w, mode_y, diff_w, 38.0 * s),
+                &diff_label,
+                13.5 * s,
+                false,
+                GOLD,
+                UiAction::ToggleDifficulty,
+            );
+        }
     }
 
     // Roster Cards centered in upper half
@@ -976,9 +1061,18 @@ fn draw_fight(
     let h = model.height;
 
     // 1. Top center match timer + Pause + Touch toggle.
-    let mins = (model.match_clock.max(0.0) as u32) / 60;
-    let secs = (model.match_clock.max(0.0) as u32) % 60;
-    let clock_str = format!("{mins:02}:{secs:02}");
+    let (clock_str, clock_col) = if model.sudden_death {
+        ("SD 300%".to_string(), [1.0, 0.25, 0.28, 1.0])
+    } else {
+        let mins = (model.match_clock.max(0.0) as u32) / 60;
+        let secs = (model.match_clock.max(0.0) as u32) % 60;
+        let col = if model.match_clock < 20.0 {
+            [1.0, 0.35, 0.35, 1.0]
+        } else {
+            WHITE
+        };
+        (format!("{mins:02}:{secs:02}"), col)
+    };
     list.rounded_rect(
         w * 0.5 - 64.0 * s,
         14.0 * s,
@@ -987,17 +1081,21 @@ fn draw_fight(
         19.0,
         PANEL_BG,
         1.5,
-        [0.42, 0.58, 0.88, 0.45],
+        if model.sudden_death {
+            [1.0, 0.28, 0.30, 0.85]
+        } else {
+            [0.42, 0.58, 0.88, 0.45]
+        },
     );
     list.text_shadow(
         w * 0.5,
         21.0 * s,
-        22.0 * s,
-        if model.match_clock < 20.0 {
-            [1.0, 0.35, 0.35, 1.0]
+        if model.sudden_death {
+            19.0 * s
         } else {
-            WHITE
+            22.0 * s
         },
+        clock_col,
         SHADOW,
         Align::Center,
         &clock_str,
@@ -1180,19 +1278,26 @@ fn draw_fight(
             &format!("{role}  ·  {}", f.spec.name),
         );
 
-        // Stock orbs (max 3)
-        for orb in 0..3u8 {
-            let ox = name_x + orb as f32 * 22.0 * s;
+        // Stock orbs (1..=5 depending on match rules / Sudden Death)
+        let max_orbs = if model.sudden_death {
+            1
+        } else {
+            model.stock_count.max(f.stocks).max(1)
+        };
+        let orb_step = if max_orbs > 3 { 16.5 * s } else { 22.0 * s };
+        let orb_sz = if max_orbs > 3 { 12.5 * s } else { 15.0 * s };
+        for orb in 0..max_orbs {
+            let ox = name_x + orb as f32 * orb_step;
             let oy = ry + 34.0 * s;
             if orb < f.stocks {
-                list.rounded_rect(ox, oy, 15.0 * s, 15.0 * s, 7.5, col, 1.5, WHITE);
+                list.rounded_rect(ox, oy, orb_sz, orb_sz, orb_sz * 0.5, col, 1.5, WHITE);
             } else {
                 list.rounded_rect(
                     ox,
                     oy,
-                    15.0 * s,
-                    15.0 * s,
-                    7.5,
+                    orb_sz,
+                    orb_sz,
+                    orb_sz * 0.5,
                     [0.12, 0.14, 0.2, 0.6],
                     1.0,
                     [0.35, 0.4, 0.5, 0.5],
@@ -1830,6 +1935,8 @@ mod tests {
                     active_slot: 0,
                     p2_is_cpu: true,
                     difficulty: Difficulty::Normal,
+                    stock_count: 3,
+                    sudden_death: false,
                     intro_elapsed: 0.0,
                     match_clock: 180.0,
                     ko_banner_timer: 0.0,

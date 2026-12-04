@@ -551,7 +551,7 @@ impl Engine {
     }
 
     /// Renders a close-up 3D bust portrait of character `char_index` into an offscreen UI
-    /// texture so menus and HUDs show authentic VRM portraits.
+    /// texture against a clean studio sky so menus and HUDs show crisp VRM portraits.
     pub fn render_character_portrait(
         &mut self,
         device: &wgpu::Device,
@@ -566,12 +566,6 @@ impl Engine {
         for i in 0..char_count {
             self.characters.set_visible(i, i == char_index);
         }
-        self.set_character_style(
-            queue,
-            char_index,
-            [1.0, 1.0, 1.0, 0.0],
-            [1.0, 1.0, 1.0, 0.0],
-        );
         self.resize(device, PORTRAIT_SIZE, PORTRAIT_SIZE);
 
         let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -585,7 +579,8 @@ impl Engine {
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
-        self.render_scene_only(device, queue, frame, &view);
+        let encoder = self.record_scene_inner(device, queue, frame, &view, false);
+        queue.submit([encoder.finish()]);
 
         let id = self.ui.register_texture(device, &view);
         self.portrait_textures.push(tex);
@@ -642,28 +637,18 @@ impl Engine {
         frame: &FrameView,
         target: &wgpu::TextureView,
     ) {
-        let mut encoder = self.record_scene(device, queue, frame, target);
+        let mut encoder = self.record_scene_inner(device, queue, frame, target, true);
         self.ui.draw(&mut encoder, target);
         queue.submit([encoder.finish()]);
     }
 
-    fn render_scene_only(
+    fn record_scene_inner(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &FrameView,
         target: &wgpu::TextureView,
-    ) {
-        let encoder = self.record_scene(device, queue, frame, target);
-        queue.submit([encoder.finish()]);
-    }
-
-    fn record_scene(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        frame: &FrameView,
-        target: &wgpu::TextureView,
+        include_stage: bool,
     ) -> wgpu::CommandEncoder {
         let view_proj = frame.proj * frame.view;
         let light = self.light_matrix();
@@ -714,28 +699,32 @@ impl Engine {
         ];
         queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post));
 
-        for batch in &self.batches {
-            let empty_draw = DrawIndexedIndirectArgs {
-                index_count: batch.index_count,
-                instance_count: 0,
-                first_index: 0,
-                base_vertex: 0,
-                first_instance: 0,
-            };
-            queue.write_buffer(
-                &batch.draws,
-                0,
-                bytemuck::bytes_of(&[empty_draw, empty_draw]),
-            );
+        if include_stage {
+            for batch in &self.batches {
+                let empty_draw = DrawIndexedIndirectArgs {
+                    index_count: batch.index_count,
+                    instance_count: 0,
+                    first_index: 0,
+                    base_vertex: 0,
+                    first_instance: 0,
+                };
+                queue.write_buffer(
+                    &batch.draws,
+                    0,
+                    bytemuck::bytes_of(&[empty_draw, empty_draw]),
+                );
+            }
         }
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("frame"),
         });
-        self.compute_pass(&mut encoder);
-        self.shadow_pass(&mut encoder);
-        self.scene_pass(&mut encoder);
-        self.vfx_pass(&mut encoder);
+        if include_stage {
+            self.compute_pass(&mut encoder);
+        }
+        self.shadow_pass(&mut encoder, include_stage);
+        self.scene_pass(&mut encoder, include_stage);
+        self.vfx_pass(&mut encoder, include_stage);
         self.bloom.record(&mut encoder);
         self.tonemap_pass(&mut encoder, target);
         encoder
@@ -754,7 +743,7 @@ impl Engine {
         self.particles.simulate(&mut pass);
     }
 
-    fn shadow_pass(&self, encoder: &mut wgpu::CommandEncoder) {
+    fn shadow_pass(&self, encoder: &mut wgpu::CommandEncoder, include_stage: bool) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow"),
             color_attachments: &[],
@@ -763,10 +752,12 @@ impl Engine {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.shadow_pipe);
-        pass.set_bind_group(0, &self.frame_bind, &[]);
-        for batch in &self.batches {
-            draw_batch(&mut pass, batch, &batch.light_instances, DRAW_ARGS_SIZE);
+        if include_stage {
+            pass.set_pipeline(&self.shadow_pipe);
+            pass.set_bind_group(0, &self.frame_bind, &[]);
+            for batch in &self.batches {
+                draw_batch(&mut pass, batch, &batch.light_instances, DRAW_ARGS_SIZE);
+            }
         }
         if !self.characters.is_empty() {
             self.characters
@@ -774,7 +765,7 @@ impl Engine {
         }
     }
 
-    fn scene_pass(&self, encoder: &mut wgpu::CommandEncoder) {
+    fn scene_pass(&self, encoder: &mut wgpu::CommandEncoder, include_stage: bool) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene"),
             color_attachments: &[Some(color_attachment(
@@ -789,16 +780,18 @@ impl Engine {
         pass.set_bind_group(0, &self.frame_bind, &[]);
         pass.set_bind_group(1, &self.shadow_bind, &[]);
 
-        pass.set_pipeline(&self.mesh_pipe);
-        for batch in &self.batches {
-            draw_batch(&mut pass, batch, &batch.view_instances, 0);
-        }
+        if include_stage {
+            pass.set_pipeline(&self.mesh_pipe);
+            for batch in &self.batches {
+                draw_batch(&mut pass, batch, &batch.view_instances, 0);
+            }
 
-        if self.ground_index_count > 0 {
-            pass.set_pipeline(&self.ground_pipe);
-            pass.set_vertex_buffer(0, self.ground_vb.slice(..));
-            pass.set_index_buffer(self.ground_ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.ground_index_count, 0, 0..1);
+            if self.ground_index_count > 0 {
+                pass.set_pipeline(&self.ground_pipe);
+                pass.set_vertex_buffer(0, self.ground_vb.slice(..));
+                pass.set_index_buffer(self.ground_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.ground_index_count, 0, 0..1);
+            }
         }
 
         if !self.characters.is_empty() {
@@ -810,7 +803,7 @@ impl Engine {
         pass.draw(0..3, 0..1);
     }
 
-    fn vfx_pass(&self, encoder: &mut wgpu::CommandEncoder) {
+    fn vfx_pass(&self, encoder: &mut wgpu::CommandEncoder, include_stage: bool) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("vfx"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -831,7 +824,7 @@ impl Engine {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if self.particles.count() > 0 {
+        if include_stage && self.particles.count() > 0 {
             pass.set_bind_group(0, &self.frame_bind, &[]);
             self.particles.draw(&mut pass);
         }

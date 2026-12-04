@@ -23,6 +23,9 @@ pub enum CombatEvent {
         evader: usize,
         pos: Vec3,
     },
+    Clash {
+        pos: Vec3,
+    },
     Ko {
         victim: usize,
         killer: usize,
@@ -89,6 +92,45 @@ pub fn resolve_combat(
     events: &mut Vec<CombatEvent>,
     bursts: &mut Vec<Burst>,
 ) {
+    // 0. Check for simultaneous hitbox-vs-hitbox weapon/strike Clash!
+    if fighters[0].is_alive() && fighters[1].is_alive() {
+        if let (Some((k0, _s0, hb0)), Some((k1, _s1, hb1))) = (
+            fighters[0].active_hitboxes(avatars[0]),
+            fighters[1].active_hitboxes(avatars[1]),
+        ) {
+            let mut clash_pos = None;
+            for c0 in hb0.into_iter().flatten() {
+                for c1 in hb1.into_iter().flatten() {
+                    if let Some(p) = capsules_overlap(c0, c1) {
+                        clash_pos = Some(p);
+                        break;
+                    }
+                }
+                if clash_pos.is_some() {
+                    break;
+                }
+            }
+            // Only clash evenly when attacks are in comparable weight classes (or equal kind).
+            let heavy0 = matches!(k0, MoveKind::Smash | MoveKind::Dair);
+            let heavy1 = matches!(k1, MoveKind::Smash | MoveKind::Dair);
+            if let Some(pos) = clash_pos {
+                if heavy0 == heavy1 {
+                    let dir0 = if fighters[0].body.position.x <= fighters[1].body.position.x {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    fighters[0].apply_clash(dir0, 0.13);
+                    fighters[1].apply_clash(-dir0, 0.13);
+                    let gold = Vec3::new(1.0, 0.86, 0.28);
+                    bursts.push(Burst::hit_sparks(pos, Vec3::Y, 1.5, gold));
+                    bursts.push(Burst::shockwave_flash(pos, gold, 1.7));
+                    events.push(CombatEvent::Clash { pos });
+                }
+            }
+        }
+    }
+
     // 1. Check attacks in both directions before applying knockback so simultaneous hits trade cleanly.
     let mut hits: Vec<(usize, usize, MoveKind, u32, Vec3)> = Vec::new();
     for att in 0..2 {

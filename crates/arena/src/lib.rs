@@ -117,6 +117,8 @@ pub struct ArenaWorld {
     pub active_slot: usize,
     pub p2_is_cpu: bool,
     pub difficulty: Difficulty,
+    pub stock_count: u8,
+    pub sudden_death: bool,
 
     pub fighters: [Fighter; 2],
     pub cpu: CpuBrain,
@@ -172,13 +174,21 @@ impl ArenaWorld {
             let cid = engine.add_character(device, queue, avatar)?;
             char_ids.push(cid);
 
-            // Render a crisp 3D head-and-shoulders portrait of this VRM fighter.
+            // Render a crisp 3D head-and-shoulders studio portrait of this VRM fighter.
             let mut preview = Fighter::new(avatar, specs[i].clone(), 0.0, true)
                 .expect("avatar has valid humanoid rig");
             preview.pose_portrait(avatar);
             engine.set_character_palette(queue, cid, &preview.palette);
+            let ac = specs[i].accent;
+            engine.set_character_style(
+                queue,
+                cid,
+                [1.0, 1.0, 1.0, 0.0],
+                [ac[0], ac[1], ac[2], 0.55],
+            );
             let head = preview.bone_world(avatar, HumanBone::Head, Vec3::Y * 1.44);
-            let eye = head + Vec3::new(0.20, 0.04, 0.72);
+            engine.set_shadow_focus(head, 2.2);
+            let eye = head + Vec3::new(0.16, 0.03, 0.78);
             let look = head + Vec3::new(0.0, -0.02, 0.0);
             let p_frame = FrameView {
                 view: Mat4::look_at_rh(eye, look, Vec3::Y),
@@ -219,6 +229,8 @@ impl ArenaWorld {
             active_slot: 0,
             p2_is_cpu: true,
             difficulty: Difficulty::Normal,
+            stock_count: 3,
+            sudden_death: false,
             fighters: [f0, f1],
             cpu: CpuBrain::new(),
             screen: Screen::Title,
@@ -284,8 +296,16 @@ impl ArenaWorld {
             .ok_or_else(|| anyhow::anyhow!("custom VRM lacks humanoid rig"))?;
         preview.pose_portrait(&avatar);
         engine.set_character_palette(queue, cid, &preview.palette);
+        let ac = spec.accent;
+        engine.set_character_style(
+            queue,
+            cid,
+            [1.0, 1.0, 1.0, 0.0],
+            [ac[0], ac[1], ac[2], 0.55],
+        );
         let head = preview.bone_world(&avatar, HumanBone::Head, Vec3::Y * 1.44);
-        let eye = head + Vec3::new(0.20, 0.04, 0.72);
+        engine.set_shadow_focus(head, 2.2);
+        let eye = head + Vec3::new(0.16, 0.03, 0.78);
         let look = head + Vec3::new(0.0, -0.02, 0.0);
         let p_frame = FrameView {
             view: Mat4::look_at_rh(eye, look, Vec3::Y),
@@ -295,6 +315,7 @@ impl ArenaWorld {
             dt: 0.016,
         };
         let tex_id = engine.render_character_portrait(device, queue, cid, &p_frame);
+        engine.set_shadow_focus(Vec3::new(0.0, 2.0, 0.0), 12.0);
 
         let idx = self.specs.len();
         self.specs.push(spec);
@@ -405,8 +426,9 @@ impl ArenaWorld {
         skip_intro: bool,
     ) {
         let _ = self.sync_active_fighters(engine, device, queue);
-        self.fighters[0].reset_for_match(-3.0, true);
-        self.fighters[1].reset_for_match(3.0, false);
+        self.fighters[0].reset_for_match_stocks(-3.0, true, self.stock_count);
+        self.fighters[1].reset_for_match_stocks(3.0, false, self.stock_count);
+        self.sudden_death = false;
         self.intro_elapsed = if skip_intro { 3.4 } else { 0.0 };
         self.match_clock = 180.0;
         self.ko_banner_timer = 0.0;
@@ -610,7 +632,9 @@ impl ArenaWorld {
             }
             Screen::Fight => {
                 let (mut p1_in, mut p2_in) = self.read_human_inputs();
-                self.match_clock = (self.match_clock - dt).max(0.0);
+                if !self.sudden_death {
+                    self.match_clock = (self.match_clock - dt).max(0.0);
+                }
                 self.accum += dt;
                 let mut first_substep = true;
                 while self.accum >= STEP {
@@ -717,6 +741,18 @@ impl ArenaWorld {
                                     big: false,
                                 });
                             }
+                            CombatEvent::Clash { pos } => {
+                                self.camera.add_trauma(0.32);
+                                self.sound.play_clash();
+                                self.popups.push(FloatingPopup {
+                                    pos: *pos + Vec3::Y * 0.35,
+                                    text: "CLASH!".into(),
+                                    color: [1.0, 0.88, 0.30, 1.0],
+                                    age: 0.0,
+                                    ttl: 0.65,
+                                    big: true,
+                                });
+                            }
                             CombatEvent::Ko { killer, .. } => {
                                 self.camera.add_trauma(0.85);
                                 self.ko_banner_timer = 1.45;
@@ -733,19 +769,17 @@ impl ArenaWorld {
                         break;
                     }
                 }
-                if self.match_clock <= 0.0 && self.screen == Screen::Fight {
-                    let win = if self.fighters[0].stocks != self.fighters[1].stocks {
-                        if self.fighters[0].stocks > self.fighters[1].stocks {
+                if !self.sudden_death && self.match_clock <= 0.0 && self.screen == Screen::Fight {
+                    if self.fighters[0].stocks != self.fighters[1].stocks {
+                        let win = if self.fighters[0].stocks > self.fighters[1].stocks {
                             0
                         } else {
                             1
-                        }
-                    } else if self.fighters[0].percent <= self.fighters[1].percent {
-                        0
+                        };
+                        self.finish_match(win);
                     } else {
-                        1
-                    };
-                    self.finish_match(win);
+                        self.enter_sudden_death(engine, queue);
+                    }
                 }
 
                 let p0 = self.fighters[0].body.position;
@@ -820,6 +854,8 @@ impl ArenaWorld {
             active_slot: self.active_slot,
             p2_is_cpu: self.p2_is_cpu,
             difficulty: self.difficulty,
+            stock_count: self.stock_count,
+            sudden_death: self.sudden_death,
             intro_elapsed: self.intro_elapsed,
             match_clock: self.match_clock,
             ko_banner_timer: self.ko_banner_timer,
@@ -845,6 +881,27 @@ impl ArenaWorld {
         engine.set_ui(device, queue, &mut self.ui_list);
 
         frame
+    }
+
+    pub fn enter_sudden_death(&mut self, engine: &mut Engine, queue: &wgpu::Queue) {
+        self.sudden_death = true;
+        self.ko_banner_timer = 1.65;
+        self.ko_banner_text = "SUDDEN DEATH!".into();
+        for (idx, (spawn_x, right)) in [(-3.0_f32, true), (3.0_f32, false)].into_iter().enumerate()
+        {
+            self.fighters[idx].reset_for_match_stocks(spawn_x, right, 1);
+            self.fighters[idx].percent = 300.0;
+            self.fighters[idx].peak_percent = 300.0;
+            self.fighters[idx].invuln = 0.75;
+            let color = Vec3::from_array(self.fighters[idx].spec.accent);
+            engine.spawn_burst(
+                queue,
+                &Burst::shockwave_flash(Vec3::new(spawn_x, 0.9, 0.0), color, 1.8),
+            );
+        }
+        self.camera.snap_fight();
+        self.camera.add_trauma(0.45);
+        self.sound.play_sudden_death();
     }
 
     pub fn finish_match(&mut self, win_idx: usize) {
@@ -1074,6 +1131,13 @@ impl ArenaWorld {
             }
             UiAction::ToggleP2Kind => {
                 self.p2_is_cpu = !self.p2_is_cpu;
+            }
+            UiAction::CycleStocks => {
+                self.stock_count = match self.stock_count {
+                    3 => 5,
+                    5 => 1,
+                    _ => 3,
+                };
             }
             UiAction::SelectSlot(slot) => {
                 self.active_slot = slot.min(1);
