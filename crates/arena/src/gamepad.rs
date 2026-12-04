@@ -76,9 +76,12 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
     // Standard gamepad layout: 0=A/Cross, 1=B/Circle, 2=X/Square, 3=Y/Triangle
     // Triggers/Bumpers: 4=LB, 5=RB, 6=LT, 7=RT, 8=Select, 9=Start
     let stick_jump_edge = ay < -0.62 && prev_ay >= -0.62;
-    let attack = edge(1) || edge(2);
-    let attack_held = held(1) || held(2);
-    let jump = (edge(0) || edge(3) || edge(12) || stick_jump_edge) && !attack;
+    // B attacks, X is the special, Y grabs; A / D-Pad up / stick up jump.
+    let attack = edge(1);
+    let attack_held = held(1);
+    let special = edge(2);
+    let grab = edge(3);
+    let jump = (edge(0) || edge(12) || stick_jump_edge) && !attack;
     let dodge = edge(4) || edge(5) || edge(6) || edge(7);
     let shield = held(4) || held(5) || held(6) || held(7);
 
@@ -103,6 +106,8 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
             attack_held,
             dodge,
             shield,
+            grab,
+            special,
         },
         confirm,
         cancel,
@@ -181,8 +186,8 @@ mod tests {
         assert!(a0.newly_connected);
         assert_eq!(a0.input.move_x, 0.0);
 
-        // Press X (btn 2) and push stick right
-        cur.buttons[2] = true;
+        // Press B (btn 1) and push stick right
+        cur.buttons[1] = true;
         cur.axis_x = 0.9;
         let a1 = step_pad(&mut prev, cur);
         assert!(!a1.newly_connected);
@@ -190,10 +195,20 @@ mod tests {
         assert!(a1.input.move_x > 0.8);
         assert!(a1.nav_right);
 
-        // Hold X next frame -> edge trigger must not repeat attack!
+        // Hold B next frame -> edge trigger must not repeat attack!
         let a2 = step_pad(&mut prev, cur);
         assert!(!a2.input.attack);
         assert!(!a2.nav_right);
         assert!(a2.input.move_x > 0.8);
+
+        // X is the special and Y the grab; neither attacks.
+        cur.buttons = [false; 17];
+        cur.buttons[2] = true;
+        let a3 = step_pad(&mut prev, cur);
+        assert!(a3.input.special && !a3.input.attack && !a3.input.grab);
+        cur.buttons[2] = false;
+        cur.buttons[3] = true;
+        let a4 = step_pad(&mut prev, cur);
+        assert!(a4.input.grab && !a4.input.jump);
     }
 }

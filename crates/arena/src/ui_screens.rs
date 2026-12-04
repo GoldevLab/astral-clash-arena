@@ -1269,7 +1269,7 @@ fn draw_fight(
                 model.training_last_hit, model.training_max_combo
             )
         } else {
-            "PRACTICE  ·  HOLD ATK: CHARGE SMASH  ·  R RESET".to_string()
+            "PRACTICE  ·  HOLD ATK: CHARGE SMASH  ·  T RESET".to_string()
         };
         let pill_y = if w < 620.0 { 90.0 * s } else { 58.0 * s };
         let max_pw = if w < 620.0 {
@@ -1924,9 +1924,9 @@ fn draw_controls_modal(
     let stacked = w < 580.0;
     let mw = (680.0 * s).min(w - 28.0);
     let mh = if stacked {
-        (530.0 * s).min(h - 28.0)
+        (590.0 * s).min(h - 28.0)
     } else {
-        (430.0 * s).min(h - 40.0 * s)
+        (494.0 * s).min(h - 40.0 * s)
     };
     let mx = (w - mw) * 0.5;
     let my = (h - mh) * 0.5;
@@ -1946,12 +1946,16 @@ fn draw_controls_modal(
         "W / S       Jump / Drop / Fast-Fall",
         "Q           Attack (Jab / Tilt / Air)",
         "E           Shield (hold) / Roll (E + dir)",
+        "F           Grab (Q pummel, dir throws)",
+        "R           Special (neutral / side / up / down)",
     ];
     let p2_lines = [
         "Left / Right   Move & Run",
         "Up / Down      Jump / Drop / Fast-Fall",
         "K / Enter      Attack (Jab / Tilt / Air)",
-        "RShift / /     Roll & Air Dodge (i-frames)",
+        "RShift / /     Shield (hold) / Roll & Air Dodge",
+        "L              Grab (K pummel, dir throws)",
+        "J              Special (neutral / side / up / down)",
     ];
 
     let c1 = mx + 26.0 * s;
@@ -1976,7 +1980,7 @@ fn draw_controls_modal(
         }
         list.text(
             c1,
-            my + 212.0 * s,
+            my + 252.0 * s,
             16.0 * s,
             P2_COL,
             Align::Left,
@@ -1985,7 +1989,7 @@ fn draw_controls_modal(
         for (i, line) in p2_lines.iter().enumerate() {
             list.text(
                 c1,
-                my + (240.0 + i as f32 * 26.0) * s,
+                my + (280.0 + i as f32 * 26.0) * s,
                 13.5 * s,
                 WHITE,
                 Align::Left,
@@ -1994,7 +1998,7 @@ fn draw_controls_modal(
         }
         list.text(
             c1,
-            my + 358.0 * s,
+            my + 442.0 * s,
             15.0 * s,
             GOLD,
             Align::Left,
@@ -2002,7 +2006,7 @@ fn draw_controls_modal(
         );
         list.text(
             c1,
-            my + 384.0 * s,
+            my + 468.0 * s,
             12.5 * s,
             MUTED,
             Align::Left,
@@ -2010,11 +2014,11 @@ fn draw_controls_modal(
         );
         list.text(
             c1,
-            my + 408.0 * s,
+            my + 492.0 * s,
             12.0 * s,
             MUTED,
             Align::Left,
-            "Pad: A Jump · X/B Atk · LB Dodge | Training: R Reset · Y %",
+            "Pad: A Jump · B Atk · X Special · Y Grab · LB Shield",
         );
     } else {
         let c2 = mx + mw * 0.52;
@@ -2058,7 +2062,7 @@ fn draw_controls_modal(
 
         list.text(
             c1,
-            my + 258.0 * s,
+            my + 322.0 * s,
             16.0 * s,
             GOLD,
             Align::Left,
@@ -2066,7 +2070,7 @@ fn draw_controls_modal(
         );
         list.text(
             c1,
-            my + 286.0 * s,
+            my + 350.0 * s,
             13.0 * s,
             MUTED,
             Align::Left,
@@ -2074,11 +2078,11 @@ fn draw_controls_modal(
         );
         list.text(
             c1,
-            my + 312.0 * s,
+            my + 376.0 * s,
             13.0 * s,
             MUTED,
             Align::Left,
-            "Gamepad: Stick Move · A/Y Jump · X/B Atk · LB Dodge | Training: R Reset · Y %",
+            "Pad: Stick Move · A Jump · B Atk · X Special · Y Grab · LB Shield",
         );
     }
 

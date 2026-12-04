@@ -5,6 +5,7 @@ use glam::Vec3;
 use motor_core::{Avatar, Burst};
 
 use crate::fighter::{Action, Capsule, Fighter, MoveKind};
+use crate::specials::GRAB_HOLD;
 use crate::stage::StageGeometry;
 
 #[derive(Clone, Debug)]
@@ -116,7 +117,7 @@ pub fn resolve_combat(
             let heavy0 = matches!(k0, MoveKind::Smash | MoveKind::Dair);
             let heavy1 = matches!(k1, MoveKind::Smash | MoveKind::Dair);
             if let Some(pos) = clash_pos {
-                if heavy0 == heavy1 {
+                if heavy0 == heavy1 && k0 != MoveKind::Grab && k1 != MoveKind::Grab {
                     let dir0 = if fighters[0].body.position.x <= fighters[1].body.position.x {
                         -1.0
                     } else {
@@ -178,6 +179,44 @@ pub fn resolve_combat(
     }
 
     for (att, def, kind, swing_id, contact) in hits {
+        if kind == MoveKind::Grab {
+            // A grab beats the shield, and never damages by itself.
+            if fighters[att].holding_timer <= 0.0 && fighters[def].grabbed_timer <= 0.0 {
+                fighters[att].start_holding(GRAB_HOLD);
+                fighters[def].get_grabbed(GRAB_HOLD);
+                let accent = Vec3::from_array(fighters[att].spec.accent);
+                bursts.push(Burst::spawn_ring(contact, accent));
+            }
+            continue;
+        }
+        if fighters[def].is_countering() {
+            // The counter stance negates the hit and punishes the attacker.
+            let counter_dmg = (kind.data().damage * 0.6 + 7.0) * fighters[def].spec.power;
+            let new_pct = fighters[att].percent + counter_dmg;
+            let kb_speed = (((new_pct / 10.0 + new_pct * counter_dmg / 22.0)
+                * (200.0 / (fighters[att].spec.weight.max(40.0) + 100.0))
+                * 0.58)
+                + 8.0)
+                * 1.1;
+            let away = if fighters[att].body.position.x >= fighters[def].body.position.x {
+                1.0
+            } else {
+                -1.0
+            };
+            let rad = 40.0_f32.to_radians();
+            let kb_vel = Vec3::new(away * rad.cos(), rad.sin(), 0.0) * kb_speed;
+            let swing = fighters[def].alloc_swing_id();
+            let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
+            if fighters[att].apply_hit(swing, counter_dmg, kb_vel, 0.14, hitstun, kb_speed >= 11.5)
+            {
+                fighters[def].hitlag = 0.12;
+                fighters[def].damage_dealt += counter_dmg;
+                let gold = Vec3::new(1.0, 0.86, 0.35);
+                bursts.push(Burst::hit_sparks(contact, kb_vel.normalize(), 1.4, gold));
+                bursts.push(Burst::shockwave_flash(contact, gold, 1.7));
+            }
+            continue;
+        }
         if fighters[def].is_shielding() {
             let push = if fighters[att].body.face_right {
                 1.0

@@ -11,6 +11,7 @@ pub mod gamepad;
 pub mod island;
 pub mod session;
 pub mod solid;
+pub mod specials;
 pub mod stage;
 pub mod ui_screens;
 
@@ -36,6 +37,7 @@ use crate::combat::{resolve_combat, CombatEvent};
 use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
 use crate::gamepad::{GamepadManager, PadActions};
 use crate::session::Session;
+use crate::specials::{resolve_grabs, step_projectiles, Projectile};
 use crate::stage::{build_epic_stage, StageGeometry, StageKind};
 use crate::ui_screens::{
     build_ui, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton, TouchControl, UiAction,
@@ -163,6 +165,8 @@ pub struct ArenaWorld {
     last_intro_stage: i32,
     events: Vec<CombatEvent>,
     bursts: Vec<Burst>,
+    projectiles: Vec<Projectile>,
+    next_projectile_swing: u32,
 }
 
 impl ArenaWorld {
@@ -277,6 +281,8 @@ impl ArenaWorld {
             last_intro_stage: -1,
             events: Vec::new(),
             bursts: Vec::new(),
+            projectiles: Vec::new(),
+            next_projectile_swing: 0x4000_0000,
         };
         world.sync_active_fighters(engine, device, queue)?;
         world.pose_for_menu(queue, engine);
@@ -445,6 +451,7 @@ impl ArenaWorld {
         let _ = self.sync_active_fighters(engine, device, queue);
         self.fighters[0].reset_for_match_stocks(-3.0, true, self.stock_count);
         self.fighters[1].reset_for_match_stocks(3.0, false, self.stock_count);
+        self.projectiles.clear();
         if self.mode == MatchMode::Training {
             self.fighters[1].respawn_percent = self.training_dummy_pct;
             self.fighters[1].percent = self.training_dummy_pct;
@@ -496,6 +503,8 @@ impl ArenaWorld {
                 attack_held: kbd.attack_held || pad.input.attack_held,
                 dodge: kbd.dodge || pad.input.dodge,
                 shield: kbd.shield || pad.input.shield,
+                grab: kbd.grab || pad.input.grab,
+                special: kbd.special || pad.input.special,
             }
         };
 
@@ -539,6 +548,10 @@ impl ArenaWorld {
             attack_held: atk1_held,
             dodge: dodge1,
             shield: shield1,
+            grab: self.just_pressed_keys.contains(&KeyCode::KeyF)
+                || (p1_alt && self.just_pressed_keys.contains(&KeyCode::KeyL)),
+            special: self.just_pressed_keys.contains(&KeyCode::KeyR)
+                || (p1_alt && self.just_pressed_keys.contains(&KeyCode::KeyJ)),
         };
         let i1 = merge(k1, pad0);
 
@@ -569,6 +582,8 @@ impl ArenaWorld {
                 attack_held: atk2_held,
                 dodge: dodge2,
                 shield: shield2,
+                grab: self.just_pressed_keys.contains(&KeyCode::KeyL),
+                special: self.just_pressed_keys.contains(&KeyCode::KeyJ),
             };
             merge(k2, pad1)
         };
@@ -754,7 +769,34 @@ impl ArenaWorld {
                         let ctrl_ok = self.finish_slowmo.is_none();
                         self.fighters[0].step(av0, &self.clips, &self.stage, p1_in, STEP, ctrl_ok);
                         self.fighters[1].step(av1, &self.clips, &self.stage, p2_in, STEP, ctrl_ok);
+                        for (idx, f) in self.fighters.iter_mut().enumerate() {
+                            if let Some(spec) = f.pending_projectile.take() {
+                                self.next_projectile_swing =
+                                    self.next_projectile_swing.wrapping_add(1);
+                                self.projectiles.push(Projectile::launch(
+                                    idx,
+                                    f,
+                                    spec,
+                                    self.next_projectile_swing,
+                                ));
+                            }
+                        }
                         for f in &self.fighters {
+                            if let Some(name) = f.sfx_special {
+                                self.popups.push(FloatingPopup {
+                                    pos: f.body.position + Vec3::Y * 2.0,
+                                    text: name.into(),
+                                    color: [
+                                        f.spec.accent[0],
+                                        f.spec.accent[1],
+                                        f.spec.accent[2],
+                                        1.0,
+                                    ],
+                                    age: 0.0,
+                                    ttl: 0.7,
+                                    big: false,
+                                });
+                            }
                             if let Some(dbl) = f.sfx_jump {
                                 self.sound.play_jump(dbl);
                             }
@@ -795,9 +837,13 @@ impl ArenaWorld {
                             p1_in.jump = false;
                             p1_in.attack = false;
                             p1_in.dodge = false;
+                            p1_in.grab = false;
+                            p1_in.special = false;
                             p2_in.jump = false;
                             p2_in.attack = false;
                             p2_in.dodge = false;
+                            p2_in.grab = false;
+                            p2_in.special = false;
                             first_substep = false;
                         }
 
@@ -811,6 +857,21 @@ impl ArenaWorld {
                             &mut self.events,
                             &mut self.bursts,
                         );
+                        resolve_grabs(&mut self.fighters, &mut self.bursts, STEP);
+                        let proj_hits = step_projectiles(
+                            &mut self.projectiles,
+                            &mut self.fighters,
+                            avs,
+                            STEP,
+                            &mut self.bursts,
+                        );
+                        for hit in &proj_hits {
+                            self.camera.add_trauma(0.18);
+                            self.sound.play_hit(false, false);
+                            if hit.owner == 0 {
+                                self.training_last_hit = hit.damage;
+                            }
+                        }
                         for burst in &self.bursts {
                             engine.spawn_burst(queue, burst);
                         }
@@ -1240,7 +1301,7 @@ impl ArenaWorld {
                 if esc || pause_key {
                     self.screen = Screen::Pause;
                 } else if self.mode == MatchMode::Training {
-                    if self.just_pressed_keys.contains(&KeyCode::KeyR) {
+                    if self.just_pressed_keys.contains(&KeyCode::KeyT) {
                         self.apply_action(UiAction::TrainingReset, engine, device, queue);
                     } else if self.just_pressed_keys.contains(&KeyCode::KeyY) {
                         self.apply_action(UiAction::TrainingCycleDummyPct, engine, device, queue);
@@ -1359,6 +1420,7 @@ impl ArenaWorld {
                 self.popups.clear();
                 self.fighters[0].reset_for_match_stocks(-2.5, true, self.stock_count);
                 self.fighters[1].reset_for_match_stocks(2.5, false, self.stock_count);
+                self.projectiles.clear();
                 self.fighters[1].respawn_percent = self.training_dummy_pct;
                 self.fighters[1].percent = self.training_dummy_pct;
                 let av0 = &self.avatars[self.p1_pick];

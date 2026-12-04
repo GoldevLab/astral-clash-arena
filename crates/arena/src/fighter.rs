@@ -8,6 +8,7 @@ use motor_core::{Avatar, HumanBone, HumanoidClip, HumanoidPose, Rig, SpringSim, 
 use serde::{Deserialize, Serialize};
 
 use crate::solid::SolidProfile;
+use crate::specials::{Kit, ProjectileSpec, ThrowDir};
 use crate::stage::StageGeometry;
 
 pub const STEP: f32 = 1.0 / 60.0;
@@ -45,6 +46,9 @@ pub struct FighterSpec {
     pub air_accel: f32,
     pub power: f32,
     pub accent: [f32; 3],
+    /// Special-move set (R). Defaults to the balanced kit when absent from `fighters.json`.
+    #[serde(default)]
+    pub kit: Kit,
 }
 
 impl FighterSpec {
@@ -61,6 +65,7 @@ impl FighterSpec {
             air_accel: 8.2,
             power: 1.0,
             accent: [0.35, 0.85, 1.0],
+            kit: Kit::Blade,
         }
     }
 }
@@ -76,6 +81,10 @@ pub struct Input {
     pub dodge: bool,
     /// Held shield button. Shield while grounded; with a direction it rolls instead.
     pub shield: bool,
+    /// Just-pressed grab button (F).
+    pub grab: bool,
+    /// Just-pressed special button (R); direction picks neutral/side/up/down.
+    pub special: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +96,11 @@ pub enum MoveKind {
     Nair,
     Uair,
     Dair,
+    Grab,
+    SpecialN,
+    SpecialS,
+    SpecialU,
+    SpecialD,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -173,6 +187,56 @@ impl MoveKind {
                 kb_scale: 0.11,
                 angle_deg: -74.0,
                 hitlag: 0.14,
+            },
+            MoveKind::Grab => MoveData {
+                startup: 0.10,
+                active: 0.10,
+                duration: 0.42,
+                damage: 0.0,
+                base_kb: 0.0,
+                kb_scale: 0.0,
+                angle_deg: 0.0,
+                hitlag: 0.0,
+            },
+            MoveKind::SpecialN => MoveData {
+                startup: 0.16,
+                active: 0.04,
+                duration: 0.42,
+                damage: 0.0,
+                base_kb: 0.0,
+                kb_scale: 0.0,
+                angle_deg: 0.0,
+                hitlag: 0.0,
+            },
+            MoveKind::SpecialS => MoveData {
+                startup: 0.08,
+                active: 0.26,
+                duration: 0.55,
+                damage: 11.0,
+                base_kb: 7.5,
+                kb_scale: 0.09,
+                angle_deg: 34.0,
+                hitlag: 0.10,
+            },
+            MoveKind::SpecialU => MoveData {
+                startup: 0.05,
+                active: 0.28,
+                duration: 0.70,
+                damage: 9.5,
+                base_kb: 6.5,
+                kb_scale: 0.08,
+                angle_deg: 80.0,
+                hitlag: 0.09,
+            },
+            MoveKind::SpecialD => MoveData {
+                startup: 0.06,
+                active: 0.30,
+                duration: 0.62,
+                damage: 9.0,
+                base_kb: 6.0,
+                kb_scale: 0.08,
+                angle_deg: 55.0,
+                hitlag: 0.09,
             },
         }
     }
@@ -305,6 +369,19 @@ pub struct Fighter {
     shield_wish_prev: f32,
     shield_pulse: f32,
     fast_fall_sparked: bool,
+    /// The up special can be used once per airtime.
+    special_up_used: bool,
+    pummel_cd: f32,
+    /// Seconds left holding an opponent (grabber side).
+    pub holding_timer: f32,
+    /// Seconds left being held (victim side).
+    pub grabbed_timer: f32,
+    pub grab_throw: Option<ThrowDir>,
+    pub grab_pummel: bool,
+    /// Projectile to launch this step; consumed by the match loop.
+    pub pending_projectile: Option<ProjectileSpec>,
+    /// Name of the special that just started, for the HUD popup.
+    pub sfx_special: Option<&'static str>,
 
     anim_time: f32,
     next_swing_id: u32,
@@ -364,6 +441,14 @@ impl Fighter {
             shield_wish_prev: 0.0,
             shield_pulse: 0.0,
             fast_fall_sparked: false,
+            special_up_used: false,
+            pummel_cd: 0.0,
+            holding_timer: 0.0,
+            grabbed_timer: 0.0,
+            grab_throw: None,
+            grab_pummel: false,
+            pending_projectile: None,
+            sfx_special: None,
             anim_time: 0.0,
             next_swing_id: 1,
             last_hit_swing: 0,
@@ -423,6 +508,14 @@ impl Fighter {
         self.shield_wish_prev = 0.0;
         self.shield_pulse = 0.0;
         self.fast_fall_sparked = false;
+        self.special_up_used = false;
+        self.pummel_cd = 0.0;
+        self.holding_timer = 0.0;
+        self.grabbed_timer = 0.0;
+        self.grab_throw = None;
+        self.grab_pummel = false;
+        self.pending_projectile = None;
+        self.sfx_special = None;
         self.anim_time = 0.0;
         self.last_hit_swing = 0;
         self.last_evaded_swing = 0;
@@ -480,6 +573,7 @@ impl Fighter {
         self.sfx_swing = None;
         self.sfx_tech = false;
         self.sfx_charge = false;
+        self.sfx_special = None;
 
         if self.invuln > 0.0 {
             self.invuln = (self.invuln - dt).max(0.0);
@@ -530,6 +624,7 @@ impl Fighter {
                 self.body.grounded = false;
                 self.body.on_platform = false;
                 self.body.air_jumps = 1;
+                self.special_up_used = false;
                 self.body.air_dodges = 1;
                 self.percent = self.respawn_percent;
                 self.attack_charge = 0.0;
@@ -552,11 +647,42 @@ impl Fighter {
             return;
         }
 
-        let ctrl = if allow_control {
+        let mut ctrl = if allow_control {
             input
         } else {
             Input::default()
         };
+        if self.holding_timer > 0.0 {
+            // While holding: Q pummels, a direction throws.
+            self.pummel_cd = (self.pummel_cd - dt).max(0.0);
+            if ctrl.attack && self.pummel_cd <= 0.0 {
+                self.grab_pummel = true;
+                self.pummel_cd = 0.35;
+                self.sfx_swing = Some(false);
+            }
+            let facing = if self.body.face_right { 1.0 } else { -1.0 };
+            let throw = if ctrl.up {
+                Some(ThrowDir::Up)
+            } else if ctrl.down {
+                Some(ThrowDir::Down)
+            } else if ctrl.move_x * facing > 0.5 {
+                Some(ThrowDir::Forward)
+            } else if ctrl.move_x * facing < -0.5 {
+                Some(ThrowDir::Back)
+            } else {
+                None
+            };
+            if throw.is_some() {
+                self.grab_throw = throw;
+            }
+            ctrl = Input::default();
+        }
+        if self.grabbed_timer > 0.0 {
+            ctrl = Input::default();
+            self.action = Action::Hitstun { timer: 0.3 };
+            self.body.velocity = Vec3::ZERO;
+            self.shielding = false;
+        }
         self.step_actions_and_physics(stage, ctrl, dt);
         self.animate(avatar, clips, dt);
     }
@@ -722,8 +848,29 @@ impl Fighter {
                 mut timer,
                 swing_id,
             } => {
+                let prev_timer = timer;
                 timer += dt;
                 let data = kind.data();
+                let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                match kind {
+                    MoveKind::SpecialN => {
+                        if prev_timer < data.startup && timer >= data.startup {
+                            self.pending_projectile = Some(self.spec.kit.projectile());
+                            self.burst_ring =
+                                Some(self.body.position + Vec3::new(dir * 0.7, 1.1, 0.0));
+                        }
+                    }
+                    MoveKind::SpecialS => {
+                        if timer >= data.startup && timer <= data.startup + data.active {
+                            self.body.velocity.x = dir * self.spec.kit.dash_speed();
+                            self.burst_trail = true;
+                        }
+                    }
+                    MoveKind::SpecialU if timer <= data.startup + data.active => {
+                        self.burst_trail = true;
+                    }
+                    _ => {}
+                }
                 if timer >= data.duration {
                     self.action = if self.body.grounded {
                         Action::Idle
@@ -788,6 +935,9 @@ impl Fighter {
         if input.dodge && self.body.grounded && (wish_raw != 0.0 || input.down) {
             shield_ok = false;
         }
+        if input.grab || input.special {
+            shield_ok = false;
+        }
         // Holding the shield and flicking the stick rolls that way.
         let roll_from_shield = was_shielding && flick && self.body.grounded;
         if roll_from_shield {
@@ -843,6 +993,54 @@ impl Fighter {
             self.action = Action::Dodge { timer: 0.0, air };
             self.anim_time = 0.0;
             self.sfx_dodge = true;
+        } else if can_act && (input.special || (input.grab && self.body.grounded)) {
+            self.buf_attack = 0.0;
+            self.buf_jump = 0.0;
+            let kind = if !input.special {
+                MoveKind::Grab
+            } else if input.up {
+                MoveKind::SpecialU
+            } else if input.down {
+                MoveKind::SpecialD
+            } else if wish.abs() > 0.35 {
+                MoveKind::SpecialS
+            } else {
+                MoveKind::SpecialN
+            };
+            if wish != 0.0 {
+                self.body.face_right = wish > 0.0;
+            }
+            self.attack_charge = 0.0;
+            let dir = if self.body.face_right { 1.0 } else { -1.0 };
+            match kind {
+                MoveKind::SpecialS => {
+                    self.body.velocity.x = dir * self.spec.kit.dash_speed();
+                    self.burst_dust = Some((self.body.position, -dir, 8));
+                }
+                MoveKind::SpecialU => {
+                    if !self.special_up_used {
+                        self.special_up_used = true;
+                        self.body.velocity.y = self.spec.kit.up_speed();
+                        self.body.velocity.x = wish * 3.2;
+                        self.body.grounded = false;
+                        self.body.on_platform = false;
+                        self.burst_ring = Some(self.body.position + Vec3::Y * 0.4);
+                    }
+                }
+                MoveKind::Grab => self.body.velocity.x *= 0.4,
+                _ => self.body.velocity.x *= 0.3,
+            }
+            let swing_id = self.alloc_swing_id();
+            self.action = Action::Attack {
+                kind,
+                timer: 0.0,
+                swing_id,
+            };
+            self.anim_time = 0.0;
+            self.sfx_swing = Some(!matches!(kind, MoveKind::Grab));
+            if kind != MoveKind::Grab {
+                self.sfx_special = Some(self.spec.kit.move_name(kind));
+            }
         } else if can_act && want_attack {
             self.buf_attack = 0.0;
             self.buf_jump = 0.0;
@@ -885,6 +1083,11 @@ impl Fighter {
                         self.body.velocity.x = dir * 0.8;
                     }
                     MoveKind::Nair | MoveKind::Uair | MoveKind::Dair => {}
+                    MoveKind::Grab
+                    | MoveKind::SpecialN
+                    | MoveKind::SpecialS
+                    | MoveKind::SpecialU
+                    | MoveKind::SpecialD => {}
                 }
                 let swing_id = self.next_swing_id;
                 self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
@@ -1055,6 +1258,7 @@ impl Fighter {
                 self.body.grounded = true;
                 self.body.on_platform = is_plat;
                 self.body.air_jumps = 1;
+                self.special_up_used = false;
                 self.body.air_dodges = 1;
                 if matches!(self.action, Action::Tumble { .. } | Action::Hitstun { .. }) {
                     if input.dodge || self.buf_dodge > 0.0 {
@@ -1099,6 +1303,7 @@ impl Fighter {
                     self.body.velocity = Vec3::new(dir * 3.8, 7.6, 0.0);
                     self.body.face_right = dir > 0.0;
                     self.body.air_jumps = 1;
+                    self.special_up_used = false;
                     self.body.air_dodges = 1;
                     self.invuln = self.invuln.max(0.28);
                     self.ledge_cooldown = 0.65;
@@ -1135,6 +1340,7 @@ impl Fighter {
                     self.body.velocity = Vec3::new(inward * 3.8, 7.6, 0.0);
                     self.body.face_right = inward > 0.0;
                     self.body.air_jumps = 1;
+                    self.special_up_used = false;
                     self.body.air_dodges = 1;
                     self.invuln = self.invuln.max(0.28);
                     self.ledge_cooldown = 0.65;
@@ -1223,6 +1429,49 @@ impl Fighter {
         true
     }
 
+    /// Hands out a fresh hit id for attacks that are not tied to an `Action::Attack` swing.
+    pub fn alloc_swing_id(&mut self) -> u32 {
+        let id = self.next_swing_id;
+        self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
+        id
+    }
+
+    /// True during the active window of a counter stance, which negates melee hits.
+    pub fn is_countering(&self) -> bool {
+        let data = MoveKind::SpecialD.data();
+        matches!(
+            self.action,
+            Action::Attack { kind: MoveKind::SpecialD, timer, .. }
+                if self.spec.kit.counters() && (0.02..=data.startup + data.active).contains(&timer)
+        )
+    }
+
+    /// Starts holding an opponent after a successful grab.
+    pub fn start_holding(&mut self, seconds: f32) {
+        self.holding_timer = seconds;
+        self.grab_throw = None;
+        self.grab_pummel = false;
+        self.pummel_cd = 0.2;
+        self.body.velocity.x = 0.0;
+        self.action = Action::Idle;
+        self.hitlag = 0.05;
+    }
+
+    /// Becomes the held fighter: no control, no shield, pinned by the grabber.
+    pub fn get_grabbed(&mut self, seconds: f32) {
+        self.grabbed_timer = seconds;
+        self.shielding = false;
+        self.attack_charge = 0.0;
+        self.body.velocity = Vec3::ZERO;
+        self.action = Action::Hitstun { timer: 0.3 };
+        self.anim_time = 0.0;
+    }
+
+    /// Ends being held (thrown, broken out, or the grabber is gone).
+    pub fn release_grab(&mut self) {
+        self.grabbed_timer = 0.0;
+    }
+
     pub fn is_shielding(&self) -> bool {
         self.shielding
     }
@@ -1308,6 +1557,16 @@ impl Fighter {
                 MoveKind::DownSweep => clips.down_atk.sample(timer * 1.45, &mut target),
                 MoveKind::Nair => clips.nair.sample(timer, &mut target),
                 MoveKind::Dair => clips.dair.sample(timer * 1.35, &mut target),
+                MoveKind::Grab => clips.jab.sample(timer * 0.8, &mut target),
+                MoveKind::SpecialN | MoveKind::SpecialS => clips.smash.sample(timer, &mut target),
+                MoveKind::SpecialU => clips.up_atk.sample(timer * 1.3, &mut target),
+                MoveKind::SpecialD => {
+                    if self.spec.kit.counters() {
+                        clips.dodge.sample(timer * 0.7, &mut target)
+                    } else {
+                        clips.nair.sample(timer * 1.3, &mut target)
+                    }
+                }
             },
             Action::Hitstun { .. } => clips.hitstun.sample(self.anim_time, &mut target),
             Action::Tumble { .. } => clips.tumble.sample(self.anim_time, &mut target),
@@ -1566,6 +1825,56 @@ impl Fighter {
                     }),
                 ]
             }
+            MoveKind::Grab => {
+                let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.15);
+                let hand = self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 1.2 + dir * 0.9);
+                [
+                    Some(Capsule {
+                        a: chest,
+                        b: hand + dir * 0.35,
+                        radius: 0.34,
+                    }),
+                    None,
+                ]
+            }
+            MoveKind::SpecialN => [None, None],
+            MoveKind::SpecialS => {
+                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.8);
+                [
+                    Some(Capsule {
+                        a: hips,
+                        b: hips + dir * 0.75 + Vec3::Y * 0.5,
+                        radius: 0.5,
+                    }),
+                    None,
+                ]
+            }
+            MoveKind::SpecialU => {
+                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.8);
+                [
+                    Some(Capsule {
+                        a: hips + Vec3::Y * 0.2,
+                        b: hips + Vec3::Y * 1.7 + dir * 0.15,
+                        radius: 0.5,
+                    }),
+                    None,
+                ]
+            }
+            MoveKind::SpecialD => {
+                if self.spec.kit.counters() {
+                    [None, None]
+                } else {
+                    let p = self.body.position;
+                    [
+                        Some(Capsule {
+                            a: p + Vec3::new(-1.15, 0.6, 0.0),
+                            b: p + Vec3::new(1.15, 0.6, 0.0),
+                            radius: 0.55,
+                        }),
+                        None,
+                    ]
+                }
+            }
         };
         Some((kind, swing_id, caps))
     }
@@ -1574,6 +1883,7 @@ impl Fighter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::specials::{resolve_grabs, step_projectiles, Projectile};
     use motor_core::{Skeleton, Transform};
 
     fn dummy_avatar() -> Avatar {
@@ -2414,5 +2724,374 @@ mod tests {
             f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
         assert!(f.shield_fraction() > 0.99, "got {}", f.shield_fraction());
+    }
+
+    fn duel(att_kit: Kit, def_x: f32) -> ([Fighter; 2], StageGeometry, Avatar) {
+        let avatar = dummy_avatar();
+        let stage = StageGeometry::default();
+        let mut spec = FighterSpec::custom("Att".into(), "a".into());
+        spec.kit = att_kit;
+        let att = Fighter::new(&avatar, spec, 0.0, true).unwrap();
+        let def = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Def".into(), "d".into()),
+            def_x,
+            false,
+        )
+        .unwrap();
+        ([att, def], stage, avatar)
+    }
+
+    #[test]
+    fn special_direction_picks_the_move() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let cases = [
+            (Input::default(), MoveKind::SpecialN),
+            (
+                Input {
+                    move_x: 1.0,
+                    ..Default::default()
+                },
+                MoveKind::SpecialS,
+            ),
+            (
+                Input {
+                    up: true,
+                    ..Default::default()
+                },
+                MoveKind::SpecialU,
+            ),
+            (
+                Input {
+                    down: true,
+                    ..Default::default()
+                },
+                MoveKind::SpecialD,
+            ),
+        ];
+        for (dir, want) in cases {
+            let mut f = Fighter::new(
+                &avatar,
+                FighterSpec::custom("T".into(), "t".into()),
+                0.0,
+                true,
+            )
+            .unwrap();
+            f.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input {
+                    special: true,
+                    ..dir
+                },
+                STEP,
+                true,
+            );
+            assert!(
+                matches!(f.action, Action::Attack { kind, .. } if kind == want),
+                "{want:?}"
+            );
+            assert!(f.sfx_special.is_some());
+        }
+    }
+
+    #[test]
+    fn up_special_launches_once_per_airtime() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("T".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        let up = Input {
+            special: true,
+            up: true,
+            ..Default::default()
+        };
+        f.step(&avatar, &clips, &stage, up, STEP, true);
+        assert!(f.body.velocity.y > 8.0);
+        assert!(!f.body.grounded);
+        // Back in the air with the move spent: no second boost.
+        f.action = Action::Fall;
+        f.body.velocity.y = -3.0;
+        f.step(&avatar, &clips, &stage, up, STEP, true);
+        assert!(f.body.velocity.y < 0.0, "vy {}", f.body.velocity.y);
+    }
+
+    #[test]
+    fn neutral_special_spawns_a_projectile() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("T".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                special: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        let mut got = None;
+        for _ in 0..40 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            if let Some(p) = f.pending_projectile.take() {
+                got = Some(p);
+                break;
+            }
+        }
+        assert!(got.is_some());
+    }
+
+    #[test]
+    fn projectile_hits_the_opponent() {
+        let ([att, def], _stage, avatar) = duel(Kit::Striker, 6.0);
+        let mut fighters = [att, def];
+        fighters[0].update_world(&avatar, 0.0);
+        fighters[1].update_world(&avatar, 0.0);
+        let spec = Kit::Striker.projectile();
+        let mut projectiles = vec![Projectile::launch(0, &fighters[0], spec, 77)];
+        let mut bursts = Vec::new();
+        let mut landed = 0;
+        for _ in 0..120 {
+            let hits = step_projectiles(
+                &mut projectiles,
+                &mut fighters,
+                [&avatar, &avatar],
+                STEP,
+                &mut bursts,
+            );
+            landed += hits.len();
+        }
+        assert_eq!(landed, 1);
+        assert!(fighters[1].percent > 0.0);
+        assert!(projectiles.is_empty());
+    }
+
+    #[test]
+    fn shield_absorbs_projectile() {
+        let ([att, mut def], _stage, avatar) = duel(Kit::Blade, 4.0);
+        def.shielding = true;
+        let mut fighters = [att, def];
+        fighters[0].update_world(&avatar, 0.0);
+        fighters[1].update_world(&avatar, 0.0);
+        let mut projectiles = vec![Projectile::launch(
+            0,
+            &fighters[0],
+            Kit::Blade.projectile(),
+            78,
+        )];
+        let mut bursts = Vec::new();
+        for _ in 0..90 {
+            step_projectiles(
+                &mut projectiles,
+                &mut fighters,
+                [&avatar, &avatar],
+                STEP,
+                &mut bursts,
+            );
+        }
+        assert_eq!(fighters[1].percent, 0.0);
+        assert!(fighters[1].shield_fraction() < 1.0);
+    }
+
+    #[test]
+    fn counter_reflects_projectile_back() {
+        let ([att, mut def], _stage, avatar) = duel(Kit::Blade, 3.0);
+        def.spec.kit = Kit::Blade;
+        def.action = Action::Attack {
+            kind: MoveKind::SpecialD,
+            timer: 0.1,
+            swing_id: 5,
+        };
+        let mut fighters = [att, def];
+        fighters[0].update_world(&avatar, 0.0);
+        fighters[1].update_world(&avatar, 0.0);
+        let mut projectiles = vec![Projectile::launch(
+            0,
+            &fighters[0],
+            Kit::Blade.projectile(),
+            79,
+        )];
+        let mut bursts = Vec::new();
+        for _ in 0..40 {
+            step_projectiles(
+                &mut projectiles,
+                &mut fighters,
+                [&avatar, &avatar],
+                STEP,
+                &mut bursts,
+            );
+            // Hold the counter stance open for the test.
+            fighters[1].action = Action::Attack {
+                kind: MoveKind::SpecialD,
+                timer: 0.1,
+                swing_id: 5,
+            };
+            if projectiles.first().is_some_and(|p| p.owner == 1) {
+                break;
+            }
+        }
+        assert_eq!(fighters[1].percent, 0.0);
+        assert!(projectiles
+            .first()
+            .is_some_and(|p| p.owner == 1 && p.vel.x < 0.0));
+    }
+
+    #[test]
+    fn counter_stance_punishes_a_melee_attacker() {
+        let ([mut att, mut def], stage, avatar) = duel(Kit::Blade, 0.65);
+        att.action = Action::Attack {
+            kind: MoveKind::Jab,
+            timer: MoveKind::Jab.data().startup + 0.02,
+            swing_id: 9,
+        };
+        def.action = Action::Attack {
+            kind: MoveKind::SpecialD,
+            timer: 0.1,
+            swing_id: 10,
+        };
+        att.update_world(&avatar, 0.0);
+        def.update_world(&avatar, 0.0);
+        let mut fighters = [att, def];
+        let (mut events, mut bursts) = (Vec::new(), Vec::new());
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [&avatar, &avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        assert_eq!(fighters[1].percent, 0.0);
+        assert!(fighters[0].percent > 5.0, "got {}", fighters[0].percent);
+    }
+
+    #[test]
+    fn grab_beats_shield_and_holds() {
+        let ([mut att, mut def], stage, avatar) = duel(Kit::Blade, 0.65);
+        def.shielding = true;
+        att.action = Action::Attack {
+            kind: MoveKind::Grab,
+            timer: MoveKind::Grab.data().startup + 0.02,
+            swing_id: 21,
+        };
+        att.update_world(&avatar, 0.0);
+        def.update_world(&avatar, 0.0);
+        let mut fighters = [att, def];
+        let (mut events, mut bursts) = (Vec::new(), Vec::new());
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [&avatar, &avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        assert!(fighters[0].holding_timer > 0.0);
+        assert!(fighters[1].grabbed_timer > 0.0);
+        assert!(!fighters[1].is_shielding());
+        assert_eq!(fighters[1].percent, 0.0);
+    }
+
+    #[test]
+    fn throw_launches_in_the_chosen_direction() {
+        for (throw, check) in [
+            (ThrowDir::Forward, 1),
+            (ThrowDir::Back, -1),
+            (ThrowDir::Up, 0),
+        ] {
+            let ([mut att, mut def], _stage, _avatar) = duel(Kit::Blade, 0.9);
+            att.start_holding(2.0);
+            def.get_grabbed(2.0);
+            att.grab_throw = Some(throw);
+            let mut fighters = [att, def];
+            let mut bursts = Vec::new();
+            resolve_grabs(&mut fighters, &mut bursts, STEP);
+            assert!(fighters[1].percent > 0.0);
+            assert_eq!(fighters[0].holding_timer, 0.0);
+            assert_eq!(fighters[1].grabbed_timer, 0.0);
+            let v = fighters[1].body.velocity;
+            assert!(v.y > 1.0);
+            match check {
+                1 => assert!(v.x > 1.0),
+                -1 => assert!(v.x < -1.0),
+                _ => assert!(v.x.abs() < 1.5),
+            }
+        }
+    }
+
+    #[test]
+    fn pummel_adds_damage_and_hold_times_out_into_a_throw() {
+        let ([mut att, mut def], _stage, _avatar) = duel(Kit::Blade, 0.9);
+        att.start_holding(0.05);
+        def.get_grabbed(0.05);
+        att.grab_pummel = true;
+        let mut fighters = [att, def];
+        let mut bursts = Vec::new();
+        resolve_grabs(&mut fighters, &mut bursts, STEP);
+        assert!(fighters[1].percent >= 2.0);
+        for _ in 0..10 {
+            resolve_grabs(&mut fighters, &mut bursts, STEP);
+        }
+        assert_eq!(fighters[0].holding_timer, 0.0);
+        assert!(fighters[1].percent > 4.0);
+    }
+
+    #[test]
+    fn held_fighter_cannot_act_and_stays_pinned() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let ([mut att, mut def], stage, _) = duel(Kit::Blade, 0.9);
+        att.start_holding(2.0);
+        def.get_grabbed(2.0);
+        let mut fighters = [att, def];
+        let mut bursts = Vec::new();
+        for _ in 0..20 {
+            fighters[1].step(
+                &avatar,
+                &clips,
+                &stage,
+                Input {
+                    move_x: 1.0,
+                    attack: true,
+                    ..Default::default()
+                },
+                STEP,
+                true,
+            );
+            resolve_grabs(&mut fighters, &mut bursts, STEP);
+        }
+        assert!(fighters[1].grabbed_timer > 0.0);
+        assert!((fighters[1].body.position.x - 0.85).abs() < 0.01);
+    }
+
+    #[test]
+    fn every_kit_has_names_for_all_specials() {
+        for kit in [Kit::Blade, Kit::Fox, Kit::Sentinel, Kit::Striker] {
+            for kind in [
+                MoveKind::SpecialN,
+                MoveKind::SpecialS,
+                MoveKind::SpecialU,
+                MoveKind::SpecialD,
+            ] {
+                assert!(!kit.move_name(kind).is_empty());
+            }
+            assert!(kit.projectile().damage > 0.0);
+        }
     }
 }

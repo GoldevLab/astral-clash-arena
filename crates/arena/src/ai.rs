@@ -77,6 +77,16 @@ impl CpuBrain {
         let pos = me.body.position;
         let floor = stage.main_floor;
 
+        // Holding the opponent: pummel for a moment, then throw forward.
+        if me.holding_timer > 0.0 {
+            if me.holding_timer < 2.0 {
+                input.move_x = if me.body.face_right { 1.0 } else { -1.0 };
+            } else {
+                input.attack = true;
+            }
+            return input;
+        }
+
         // Ukemi / Tech when tumbling into the ground or a platform on Normal/Rival.
         if matches!(me.action, Action::Tumble { .. })
             && me.body.velocity.y < -2.0
@@ -104,6 +114,11 @@ impl CpuBrain {
             if pos.y < 1.2 && me.body.velocity.y < 1.0 && self.jump_cooldown <= 0.0 {
                 input.jump = true;
                 self.jump_cooldown = 0.28;
+            }
+            // Out of jumps and sinking: use the up special to get back.
+            if pos.y < -0.4 && me.body.velocity.y < -1.0 && me.body.air_jumps == 0 {
+                input.special = true;
+                input.up = true;
             }
             return input;
         }
@@ -186,6 +201,27 @@ impl CpuBrain {
             input.move_x = -dx.signum();
             self.cooldown = 0.48;
             return input;
+        }
+
+        // Specials and grabs: zone with the neutral special, grab a turtling opponent.
+        if self.cooldown <= 0.0 && me.body.grounded {
+            let spec_chance = match diff {
+                Difficulty::Chill => 0.004,
+                Difficulty::Normal => 0.012,
+                Difficulty::Rival => 0.02,
+            };
+            if dist_x > 2.6 && dist_x < 9.0 && dy.abs() < 1.2 && self.rand01() < spec_chance {
+                input.special = true;
+                input.move_x = dx.signum() * 0.2;
+                self.cooldown = 0.9;
+                return input;
+            }
+            if foe.is_shielding() && dist_x < 1.3 && self.rand01() < 0.15 {
+                input.grab = true;
+                input.move_x = 0.0;
+                self.cooldown = 0.6;
+                return input;
+            }
         }
 
         let strike_rate = match diff {

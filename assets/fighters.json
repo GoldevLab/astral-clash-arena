@@ -1,6 +1,7 @@
 [
   {
     "id": "sophia",
+    "kit": "blade",
     "name": "SOPHIA",
     "title": "Aether Blade",
     "vrm": "avatars/sophia.vrm",
@@ -14,6 +15,7 @@
   },
   {
     "id": "kitsaki",
+    "kit": "fox",
     "name": "KITSAKI",
     "title": "Crimson Fox",
     "vrm": "avatars/kitsaki.vrm",
@@ -27,6 +29,7 @@
   },
   {
     "id": "nanami",
+    "kit": "sentinel",
     "name": "NANAMI",
     "title": "Solar Sentinel",
     "vrm": "avatars/nanami.vrm",
@@ -40,6 +43,7 @@
   },
   {
     "id": "nova",
+    "kit": "striker",
     "name": "NOVA",
     "title": "Astral Striker",
     "vrm": "avatars/nova.vrm",
