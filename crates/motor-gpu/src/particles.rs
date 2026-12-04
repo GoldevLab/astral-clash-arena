@@ -22,6 +22,10 @@ pub struct Particles {
     burst_particle_cursor: usize,
     burst_emitter_cursor: usize,
     rng_state: u32,
+    /// Reused when uploading one-shot bursts so each spawn does not allocate (`mem-reuse-collections`).
+    spawn_scratch: Vec<ParticleGpu>,
+    /// Prebuilt dead slots for `clear_bursts` so match reset does not allocate 2k particles.
+    dead_burst_scratch: Vec<ParticleGpu>,
     buffer: wgpu::Buffer,
     emitters: wgpu::Buffer,
     sim_bind: wgpu::BindGroup,
@@ -49,7 +53,12 @@ impl Particles {
         let static_emitters = ordered.len();
         let total_emitters = static_emitters + BURST_EMITTERS;
         let mut emitter_table = vec![<EmitterGpu as bytemuck::Zeroable>::zeroed(); total_emitters];
-        let mut particles = Vec::new();
+        let particle_cap: usize = ordered
+            .iter()
+            .map(|e| e.count.max(1) as usize)
+            .sum::<usize>()
+            + BURST_PARTICLES;
+        let mut particles = Vec::with_capacity(particle_cap);
         for (index, emitter) in ordered.iter().enumerate() {
             emitter_table[index] = EmitterGpu::from_emitter(emitter);
             for k in 0..emitter.count.max(1) {
@@ -62,15 +71,18 @@ impl Particles {
             }
         }
         let static_count = particles.len() as u32;
+        let dead_slot = ParticleGpu {
+            pos_age: [0.0, 0.0, 0.0, DEAD_AGE],
+            vel_life: [0.0, 0.0, 0.0, 1.0],
+            misc: [0.0, 0.0, 1.0, 0.0],
+        };
         particles.reserve(BURST_PARTICLES);
         for _ in 0..BURST_PARTICLES {
-            particles.push(ParticleGpu {
-                pos_age: [0.0, 0.0, 0.0, DEAD_AGE],
-                vel_life: [0.0, 0.0, 0.0, 1.0],
-                misc: [0.0, 0.0, 1.0, 0.0],
-            });
+            particles.push(dead_slot);
         }
         let total_count = particles.len() as u32;
+        let dead_burst_scratch = vec![dead_slot; BURST_PARTICLES];
+        let spawn_scratch = Vec::with_capacity(256);
 
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("particles"),
@@ -213,6 +225,8 @@ impl Particles {
             burst_particle_cursor: 0,
             burst_emitter_cursor: 0,
             rng_state: 0x6D2B_79F5,
+            spawn_scratch,
+            dead_burst_scratch,
             buffer,
             emitters,
             sim_bind,
@@ -257,7 +271,8 @@ impl Particles {
             bytemuck::bytes_of(&emitter_gpu),
         );
 
-        let mut spawned = Vec::with_capacity(count);
+        self.spawn_scratch.clear();
+        self.spawn_scratch.reserve(count);
         for _ in 0..count {
             let angle = self.next_f32() * std::f32::consts::TAU;
             let dist = self.next_f32().sqrt() * burst.radius;
@@ -270,7 +285,7 @@ impl Particles {
             let pos = burst.origin + glam::Vec3::new(angle.cos(), 0.0, angle.sin()) * dist;
             let life = (burst.life * (0.75 + 0.5 * self.next_f32())).max(0.02);
             let seed = self.next_f32();
-            spawned.push(ParticleGpu {
+            self.spawn_scratch.push(ParticleGpu {
                 pos_age: [pos.x, pos.y, pos.z, 0.0],
                 vel_life: [vel.x, vel.y, vel.z, life],
                 misc: [seed, emitter_idx as f32, 1.0, 0.0],
@@ -284,32 +299,24 @@ impl Particles {
         queue.write_buffer(
             &self.buffer,
             ((base + start) * stride) as u64,
-            bytemuck::cast_slice(&spawned[..first_len]),
+            bytemuck::cast_slice(&self.spawn_scratch[..first_len]),
         );
         if first_len < count {
             queue.write_buffer(
                 &self.buffer,
                 (base * stride) as u64,
-                bytemuck::cast_slice(&spawned[first_len..]),
+                bytemuck::cast_slice(&self.spawn_scratch[first_len..]),
             );
         }
         self.burst_particle_cursor = (start + count) % BURST_PARTICLES;
     }
 
     pub fn clear_bursts(&mut self, queue: &wgpu::Queue) {
-        let dead = vec![
-            ParticleGpu {
-                pos_age: [0.0, 0.0, 0.0, DEAD_AGE],
-                vel_life: [0.0, 0.0, 0.0, 1.0],
-                misc: [0.0, 0.0, 1.0, 0.0],
-            };
-            BURST_PARTICLES
-        ];
         let stride = std::mem::size_of::<ParticleGpu>();
         queue.write_buffer(
             &self.buffer,
             (self.static_count as usize * stride) as u64,
-            bytemuck::cast_slice(&dead),
+            bytemuck::cast_slice(&self.dead_burst_scratch),
         );
         self.burst_particle_cursor = 0;
         let _ = self.total_emitters;

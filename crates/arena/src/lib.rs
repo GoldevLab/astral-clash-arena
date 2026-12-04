@@ -793,8 +793,16 @@ impl ArenaWorld {
                                     Kit::Sentinel => 2,
                                     Kit::Striker => 3,
                                 });
-                                for burst in fx::cast(f.spec.kit, kind, f.body.position, facing) {
-                                    engine.spawn_burst(queue, &burst);
+                                let mut cast_bursts = Vec::new();
+                                fx::cast(
+                                    f.spec.kit,
+                                    kind,
+                                    f.body.position,
+                                    facing,
+                                    &mut cast_bursts,
+                                );
+                                for burst in &cast_bursts {
+                                    engine.spawn_burst(queue, burst);
                                 }
                                 self.popups.push(FloatingPopup {
                                     pos: f.body.position + Vec3::Y * 2.0,

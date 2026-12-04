@@ -39,6 +39,11 @@ pub enum CombatEvent {
     },
 }
 
+/// Smash-style knockback magnitude used by melee, projectiles and throws.
+pub(crate) fn smash_knockback(new_pct: f32, damage: f32, weight: f32, base: f32) -> f32 {
+    (new_pct / 10.0 + new_pct * damage / 22.0) * (200.0 / (weight.max(40.0) + 100.0)) * 0.58 + base
+}
+
 /// Squared minimum distance between two 3D line segments `[p1, q1]` and `[p2, q2]`.
 pub fn segment_distance_sq(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> f32 {
     let d1 = q1 - p1;
@@ -136,7 +141,8 @@ pub fn resolve_combat(
     }
 
     // 1. Check attacks in both directions before applying knockback so simultaneous hits trade cleanly.
-    let mut hits: Vec<(usize, usize, MoveKind, u32, Vec3)> = Vec::new();
+    // At most a handful of overlapping hitboxes across two fighters.
+    let mut hits: Vec<(usize, usize, MoveKind, u32, Vec3)> = Vec::with_capacity(8);
     for att in 0..2 {
         let def = 1 - att;
         if !fighters[att].is_alive() || !fighters[def].is_alive() {
@@ -199,11 +205,8 @@ pub fn resolve_combat(
             // The counter stance negates the hit and punishes the attacker.
             let counter_dmg = (kind.data().damage * 0.6 + 7.0) * fighters[def].spec.power;
             let new_pct = fighters[att].percent + counter_dmg;
-            let kb_speed = (((new_pct / 10.0 + new_pct * counter_dmg / 22.0)
-                * (200.0 / (fighters[att].spec.weight.max(40.0) + 100.0))
-                * 0.58)
-                + 8.0)
-                * 1.1;
+            let kb_speed =
+                smash_knockback(new_pct, counter_dmg, fighters[att].spec.weight, 8.0) * 1.1;
             let away = if fighters[att].body.position.x >= fighters[def].body.position.x {
                 1.0
             } else {
@@ -256,11 +259,9 @@ pub fn resolve_combat(
         let new_pct = fighters[def].percent + damage;
 
         // Authentic Smash knockback scaling tuned for our ~15m stage & gravity=28.
-        let kb_speed =
-            (((new_pct / 10.0 + new_pct * damage / 22.0) * (200.0 / (weight + 100.0)) * 0.58
-                + data.base_kb)
-                * (1.0 + data.kb_scale * 0.45))
-                * (1.0 + charge * 0.24);
+        let kb_speed = smash_knockback(new_pct, damage, weight, data.base_kb)
+            * (1.0 + data.kb_scale * 0.45)
+            * (1.0 + charge * 0.24);
 
         let dir_x = if fighters[att].body.face_right {
             1.0
@@ -311,13 +312,14 @@ pub fn resolve_combat(
             } else {
                 0.75
             };
-            bursts.extend(fx::hit(
+            fx::hit(
                 fighters[att].spec.kit,
                 contact,
                 kb_dir,
                 power,
                 false,
-            ));
+                bursts,
+            );
             if lethal {
                 bursts.push(Burst::hit_sparks(
                     contact,
@@ -365,22 +367,23 @@ pub fn resolve_combat(
         }
         let kit = fighters[idx].spec.kit;
         if let Some(pos) = fighters[idx].burst_ring.take() {
-            bursts.extend(fx::ring(kit, pos));
+            fx::ring(kit, pos, bursts);
         }
         if fighters[idx].burst_trail {
             fighters[idx].burst_trail = false;
-            bursts.extend(fx::trail(kit, fighters[idx].body.position + Vec3::Y * 0.85));
+            fx::trail(kit, fighters[idx].body.position + Vec3::Y * 0.85, bursts);
         }
         if fighters[idx].is_alive() {
             let tick = fighters[idx].fx_tick;
             bursts.extend(fx::aura(kit, fighters[idx].body.position, tick));
             if fighters[idx].is_shielding() {
-                bursts.extend(fx::shield(
+                fx::shield(
                     kit,
                     fighters[idx].body.position + Vec3::Y * 0.9,
                     fighters[idx].shield_fraction(),
                     tick,
-                ));
+                    bursts,
+                );
             }
         }
 
@@ -415,7 +418,7 @@ pub fn resolve_combat(
                 0.0,
             );
             bursts.push(Burst::ko_explosion(ko_pos, inward_dir, color));
-            bursts.extend(fx::ko(fighters[idx].spec.kit, ko_pos, inward_dir));
+            fx::ko(fighters[idx].spec.kit, ko_pos, inward_dir, bursts);
             bursts.push(Burst::shockwave_flash(ko_pos, color, 2.2));
             events.push(CombatEvent::Ko {
                 victim: idx,

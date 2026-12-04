@@ -683,7 +683,9 @@ fn shield_raw(kit: Kit, center: Vec3, fraction: f32, tick: u32) -> Vec<Burst> {
     let danger = Vec3::new(1.0, 0.12, 0.1);
     let tint = |c: Vec3| danger.lerp(c, (f * 1.6).min(1.0));
     let radius = 0.5 + 0.4 * f;
-    let mut out = vec![Burst {
+    let dots = 22;
+    let mut out = Vec::with_capacity(1 + dots);
+    out.push(Burst {
         radius: radius * 0.8,
         life: 0.1,
         size_start: radius * 1.1,
@@ -694,8 +696,7 @@ fn shield_raw(kit: Kit, center: Vec3, fraction: f32, tick: u32) -> Vec<Burst> {
         color_end: tint(cool),
         count: 3,
         ..base(center)
-    }];
-    let dots = 22;
+    });
     let spin = tick as f32 * 0.09;
     for i in 0..dots {
         let a = spin + i as f32 / dots as f32 * std::f32::consts::TAU;
@@ -724,43 +725,45 @@ fn tone(mut b: Burst) -> Burst {
     b
 }
 
-fn toned(v: Vec<Burst>) -> Vec<Burst> {
-    v.into_iter().map(tone).collect()
+/// Append toned bursts into a reused output buffer (`mem-reuse-collections`).
+fn append_toned(out: &mut Vec<Burst>, raw: Vec<Burst>) {
+    out.reserve(raw.len());
+    out.extend(raw.into_iter().map(tone));
 }
 
 /// Impact effect when a strike lands. `dir` is the knockback direction.
-pub fn hit(kit: Kit, contact: Vec3, dir: Vec3, power: f32, heavy: bool) -> Vec<Burst> {
-    toned(hit_raw(kit, contact, dir, power, heavy))
+pub fn hit(kit: Kit, contact: Vec3, dir: Vec3, power: f32, heavy: bool, out: &mut Vec<Burst>) {
+    append_toned(out, hit_raw(kit, contact, dir, power, heavy));
 }
 
 /// Movement trail shed while dashing, tumbling or using a mobility special.
-pub fn trail(kit: Kit, pos: Vec3) -> Vec<Burst> {
-    toned(trail_raw(kit, pos))
+pub fn trail(kit: Kit, pos: Vec3, out: &mut Vec<Burst>) {
+    append_toned(out, trail_raw(kit, pos));
 }
 
 /// Ring / pillar effect for double jumps, respawns and shield pulses.
-pub fn ring(kit: Kit, pos: Vec3) -> Vec<Burst> {
-    toned(ring_raw(kit, pos))
+pub fn ring(kit: Kit, pos: Vec3, out: &mut Vec<Burst>) {
+    append_toned(out, ring_raw(kit, pos));
 }
 
 /// A special move starting: a muzzle / burst flash in the move's direction.
-pub fn cast(kit: Kit, kind: MoveKind, pos: Vec3, facing: f32) -> Vec<Burst> {
-    toned(cast_raw(kit, kind, pos, facing))
+pub fn cast(kit: Kit, kind: MoveKind, pos: Vec3, facing: f32, out: &mut Vec<Burst>) {
+    append_toned(out, cast_raw(kit, kind, pos, facing));
 }
 
 /// Trail and glow of a projectile in flight (call every frame).
-pub fn projectile(kit: Kit, pos: Vec3, vel: Vec3, radius: f32, frame: u32) -> Vec<Burst> {
-    toned(projectile_raw(kit, pos, vel, radius, frame))
+pub fn projectile(kit: Kit, pos: Vec3, vel: Vec3, radius: f32, frame: u32, out: &mut Vec<Burst>) {
+    append_toned(out, projectile_raw(kit, pos, vel, radius, frame));
 }
 
 /// Extra flair on a KO, on top of the standard blast.
-pub fn ko(kit: Kit, pos: Vec3, inward: Vec3) -> Vec<Burst> {
-    toned(ko_raw(kit, pos, inward))
+pub fn ko(kit: Kit, pos: Vec3, inward: Vec3, out: &mut Vec<Burst>) {
+    append_toned(out, ko_raw(kit, pos, inward));
 }
 
 /// Shield bubble drawn around a shielding fighter (call every frame while it is up).
-pub fn shield(kit: Kit, center: Vec3, fraction: f32, tick: u32) -> Vec<Burst> {
-    toned(shield_raw(kit, center, fraction, tick))
+pub fn shield(kit: Kit, center: Vec3, fraction: f32, tick: u32, out: &mut Vec<Burst>) {
+    append_toned(out, shield_raw(kit, center, fraction, tick));
 }
 
 /// A faint, constant aura so each fighter has a signature glow. Call every frame.
@@ -792,22 +795,23 @@ mod tests {
     #[test]
     fn every_kit_produces_valid_effects() {
         for kit in KITS {
-            let mut all = hit(kit, Vec3::ZERO, Vec3::X, 1.0, true);
-            all.extend(trail(kit, Vec3::ZERO));
-            all.extend(ring(kit, Vec3::ZERO));
-            all.extend(ko(kit, Vec3::ZERO, Vec3::Y));
-            all.extend(projectile(kit, Vec3::ZERO, Vec3::X * 10.0, 0.4, 3));
+            let mut all = Vec::new();
+            hit(kit, Vec3::ZERO, Vec3::X, 1.0, true, &mut all);
+            trail(kit, Vec3::ZERO, &mut all);
+            ring(kit, Vec3::ZERO, &mut all);
+            ko(kit, Vec3::ZERO, Vec3::Y, &mut all);
+            projectile(kit, Vec3::ZERO, Vec3::X * 10.0, 0.4, 3, &mut all);
             for kind in [
                 MoveKind::SpecialN,
                 MoveKind::SpecialS,
                 MoveKind::SpecialU,
                 MoveKind::SpecialD,
             ] {
-                all.extend(cast(kit, kind, Vec3::ZERO, 1.0));
+                cast(kit, kind, Vec3::ZERO, 1.0, &mut all);
             }
             all.extend(aura(kit, Vec3::ZERO, 0));
-            all.extend(shield(kit, Vec3::ZERO, 1.0, 3));
-            all.extend(shield(kit, Vec3::ZERO, 0.0, 4));
+            shield(kit, Vec3::ZERO, 1.0, 3, &mut all);
+            shield(kit, Vec3::ZERO, 0.0, 4, &mut all);
             assert!(all.len() > 10);
             assert!(all.iter().all(finite), "{kit:?}");
         }
@@ -816,7 +820,8 @@ mod tests {
     #[test]
     fn kits_look_different() {
         let sig = |kit| {
-            let h = hit(kit, Vec3::ZERO, Vec3::X, 1.0, false);
+            let mut h = Vec::new();
+            hit(kit, Vec3::ZERO, Vec3::X, 1.0, false, &mut h);
             (
                 h.len(),
                 h[0].color_end.to_array().map(|c| (c * 100.0) as i32),

@@ -227,15 +227,17 @@ fn render_all_arena_screens() {
         .enumerate()
     {
         let x = -6.0 + i as f32 * 4.0;
-        let mut bursts = fx::hit(kit, Vec3::new(x, 1.6, 0.0), Vec3::X, 1.2, true);
-        bursts.extend(fx::ring(kit, Vec3::new(x, 0.1, 0.0)));
-        bursts.extend(fx::projectile(
+        let mut bursts = Vec::new();
+        fx::hit(kit, Vec3::new(x, 1.6, 0.0), Vec3::X, 1.2, true, &mut bursts);
+        fx::ring(kit, Vec3::new(x, 0.1, 0.0), &mut bursts);
+        fx::projectile(
             kit,
             Vec3::new(x, 0.8, 0.0),
             Vec3::X * 12.0,
             0.4,
             0,
-        ));
+            &mut bursts,
+        );
         for b in &bursts {
             engine.spawn_burst(&queue, b);
         }
@@ -248,8 +250,10 @@ fn render_all_arena_screens() {
         {
             let frac = if i < 2 { 1.0 } else { 0.2 };
             let centre = Vec3::new(-6.0 + i as f32 * 4.0, 3.6, 0.0);
-            for b in fx::shield(kit, centre, frac, t) {
-                engine.spawn_burst(&queue, &b);
+            let mut shield = Vec::new();
+            fx::shield(kit, centre, frac, t, &mut shield);
+            for b in &shield {
+                engine.spawn_burst(&queue, b);
             }
         }
         let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);

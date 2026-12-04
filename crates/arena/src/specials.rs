@@ -7,7 +7,7 @@ use glam::Vec3;
 use motor_core::{Avatar, Burst};
 use serde::{Deserialize, Serialize};
 
-use crate::combat::capsules_overlap;
+use crate::combat::{capsules_overlap, smash_knockback};
 use crate::fighter::{Capsule, Fighter, MoveKind};
 use crate::fx;
 
@@ -178,10 +178,6 @@ pub struct ProjectileHit {
     pub damage: f32,
 }
 
-fn knockback(new_pct: f32, damage: f32, weight: f32, base: f32) -> f32 {
-    (new_pct / 10.0 + new_pct * damage / 22.0) * (200.0 / (weight.max(40.0) + 100.0)) * 0.58 + base
-}
-
 /// Moves projectiles, trails them with sparks, and resolves hits, shields and counters.
 pub fn step_projectiles(
     projectiles: &mut Vec<Projectile>,
@@ -190,7 +186,7 @@ pub fn step_projectiles(
     dt: f32,
     bursts: &mut Vec<Burst>,
 ) -> Vec<ProjectileHit> {
-    let mut hits = Vec::new();
+    let mut hits = Vec::with_capacity(2);
     let mut i = 0;
     while i < projectiles.len() {
         let mut remove = false;
@@ -200,13 +196,14 @@ pub fn step_projectiles(
             p.life -= dt;
             p.age += dt;
             let frame = (p.age * 60.0) as u32;
-            bursts.extend(fx::projectile(
+            fx::projectile(
                 fighters[p.owner].spec.kit,
                 p.pos,
                 p.vel,
                 p.radius,
                 frame,
-            ));
+                bursts,
+            );
             if p.life <= 0.0 || p.pos.x.abs() > 34.0 || p.pos.y.abs() > 34.0 {
                 remove = true;
             }
@@ -255,7 +252,7 @@ pub fn step_projectiles(
                     } else {
                         let new_pct = fighters[def].percent + damage;
                         let kb_speed =
-                            knockback(new_pct, damage, fighters[def].spec.weight, base_kb);
+                            smash_knockback(new_pct, damage, fighters[def].spec.weight, base_kb);
                         let rad = 32.0_f32.to_radians();
                         let kb_dir = Vec3::new(dir_x * rad.cos(), rad.sin(), 0.0);
                         let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
@@ -269,13 +266,14 @@ pub fn step_projectiles(
                             tumble,
                         ) {
                             fighters[owner].damage_dealt += damage;
-                            bursts.extend(fx::hit(
+                            fx::hit(
                                 fighters[owner].spec.kit,
                                 contact,
                                 kb_dir,
                                 1.0,
                                 false,
-                            ));
+                                bursts,
+                            );
                             hits.push(ProjectileHit {
                                 owner,
                                 contact,
@@ -357,7 +355,7 @@ pub fn resolve_grabs(fighters: &mut [Fighter; 2], bursts: &mut Vec<Burst>, dt: f
         };
         let damage = damage * fighters[att].spec.power;
         let new_pct = fighters[def].percent + damage;
-        let kb_speed = knockback(new_pct, damage, fighters[def].spec.weight, base);
+        let kb_speed = smash_knockback(new_pct, damage, fighters[def].spec.weight, base);
         let rad = angle.to_radians();
         let kb_dir = Vec3::new(dir * flip * rad.cos(), rad.sin(), 0.0);
         let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
