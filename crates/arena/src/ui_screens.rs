@@ -60,6 +60,16 @@ pub struct TouchButton {
     pub control: TouchControl,
 }
 
+#[derive(Clone, Debug)]
+pub struct FloatingPopup {
+    pub pos: Vec3,
+    pub text: String,
+    pub color: [f32; 4],
+    pub age: f32,
+    pub ttl: f32,
+    pub big: bool,
+}
+
 pub struct UiFrameOutput {
     pub regions: Vec<HitRegion>,
     pub touch_buttons: Vec<TouchButton>,
@@ -88,7 +98,9 @@ pub struct UiModel<'a> {
     pub ko_banner_timer: f32,
     pub ko_banner_text: &'a str,
     pub winner: Option<usize>,
+    pub scores: [u32; 2],
     pub fighters: &'a [Fighter; 2],
+    pub popups: &'a [FloatingPopup],
     pub frame: &'a FrameView,
     pub stage: &'a StageGeometry,
 }
@@ -1040,6 +1052,21 @@ fn draw_fight(
         }
     }
 
+    // 2b. Floating 3D-projected combat popups (+%, SMASH!, SPIKE!, DODGE!, LEDGE!)
+    for pop in model.popups {
+        let t = (pop.age / pop.ttl.max(0.01)).clamp(0.0, 1.0);
+        let alpha = (1.0 - t * t).clamp(0.0, 1.0);
+        let world_p = pop.pos + Vec3::Y * (t * 1.15);
+        if let Some([sx, sy]) = project_to_screen(model.frame, w, h, world_p) {
+            if sx > 20.0 && sx < w - 20.0 && sy > 52.0 && sy < h - 40.0 {
+                let sz = if pop.big { 24.0 * s } else { 17.0 * s };
+                let col = [pop.color[0], pop.color[1], pop.color[2], alpha];
+                let sh = [0.0, 0.0, 0.0, alpha * 0.88];
+                list.text_shadow(sx, sy, sz, col, sh, Align::Center, &pop.text);
+            }
+        }
+    }
+
     // 3. Bottom P1 & P2 Smash HUD cards!
     let card_w = (290.0 * s).min(w * 0.42);
     let card_h = 88.0 * s;
@@ -1367,6 +1394,16 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         Align::Left,
         "MATCH SUMMARY",
     );
+    if model.scores[0] + model.scores[1] > 0 {
+        list.text(
+            sx + sw - 20.0 * s,
+            sy + 20.0 * s,
+            15.0 * s,
+            GOLD,
+            Align::Right,
+            &format!("SET  {} - {}", model.scores[0], model.scores[1]),
+        );
+    }
 
     for idx in 0..2 {
         let f = &model.fighters[idx];

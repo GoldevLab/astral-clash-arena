@@ -255,10 +255,14 @@ pub struct Fighter {
     pub combo_hits: u32,
     pub combo_timer: f32,
     ledge_cooldown: f32,
+    buf_attack: f32,
+    buf_jump: f32,
+    buf_dodge: f32,
 
     anim_time: f32,
     next_swing_id: u32,
     last_hit_swing: u32,
+    pub last_evaded_swing: u32,
     posed: bool,
     rig: Rig,
     springs: SpringSim,
@@ -298,9 +302,13 @@ impl Fighter {
             combo_hits: 0,
             combo_timer: 0.0,
             ledge_cooldown: 0.0,
+            buf_attack: 0.0,
+            buf_jump: 0.0,
+            buf_dodge: 0.0,
             anim_time: 0.0,
             next_swing_id: 1,
             last_hit_swing: 0,
+            last_evaded_swing: 0,
             posed: false,
             rig,
             springs,
@@ -337,8 +345,12 @@ impl Fighter {
         self.combo_hits = 0;
         self.combo_timer = 0.0;
         self.ledge_cooldown = 0.0;
+        self.buf_attack = 0.0;
+        self.buf_jump = 0.0;
+        self.buf_dodge = 0.0;
         self.anim_time = 0.0;
         self.last_hit_swing = 0;
+        self.last_evaded_swing = 0;
         self.springs.reset();
         self.burst_dust = None;
         self.burst_ring = None;
@@ -395,6 +407,23 @@ impl Fighter {
             if self.combo_timer <= 0.0 {
                 self.combo_hits = 0;
             }
+        }
+        // Buffer edge inputs for 0.12s (~7 frames) so hits/jumps queued during landing or hitlag fire cleanly.
+        const INPUT_BUFFER: f32 = 0.12;
+        if allow_control {
+            if input.dodge {
+                self.buf_dodge = INPUT_BUFFER;
+            }
+            if input.attack {
+                self.buf_attack = INPUT_BUFFER;
+            }
+            if input.jump {
+                self.buf_jump = INPUT_BUFFER;
+            }
+        } else {
+            self.buf_dodge = 0.0;
+            self.buf_attack = 0.0;
+            self.buf_jump = 0.0;
         }
         if self.hitlag > 0.0 {
             self.hitlag = (self.hitlag - dt).max(0.0);
@@ -520,9 +549,15 @@ impl Fighter {
 
         let can_act = !in_stun && !in_attack && !in_dodge && !in_land;
         let wish = input.move_x.clamp(-1.0, 1.0);
+        let want_dodge = input.dodge || self.buf_dodge > 0.0;
+        let want_attack = input.attack || self.buf_attack > 0.0;
+        let want_jump = input.jump || self.buf_jump > 0.0;
 
         // Initiate dodge (roll on ground or directional air-dodge).
-        if can_act && input.dodge && (self.body.grounded || self.body.air_dodges > 0) {
+        if can_act && want_dodge && (self.body.grounded || self.body.air_dodges > 0) {
+            self.buf_dodge = 0.0;
+            self.buf_attack = 0.0;
+            self.buf_jump = 0.0;
             let air = !self.body.grounded;
             if air {
                 self.body.air_dodges -= 1;
@@ -549,7 +584,9 @@ impl Fighter {
             self.action = Action::Dodge { timer: 0.0, air };
             self.anim_time = 0.0;
             self.sfx_dodge = true;
-        } else if can_act && input.attack {
+        } else if can_act && want_attack {
+            self.buf_attack = 0.0;
+            self.buf_jump = 0.0;
             let kind = if !self.body.grounded {
                 if input.down {
                     MoveKind::Dair
@@ -613,8 +650,9 @@ impl Fighter {
                 self.body.on_platform = false;
                 self.body.velocity.y = -2.2;
                 self.action = Action::Fall;
-            } else if input.jump {
+            } else if want_jump {
                 if self.body.grounded {
+                    self.buf_jump = 0.0;
                     self.body.velocity.y = self.spec.jump_speed;
                     self.body.grounded = false;
                     self.body.on_platform = false;
@@ -623,6 +661,7 @@ impl Fighter {
                     self.burst_dust = Some((self.body.position, -wish, 7));
                     self.sfx_jump = Some(false);
                 } else if self.body.air_jumps > 0 {
+                    self.buf_jump = 0.0;
                     self.body.air_jumps -= 1;
                     self.body.velocity.y = self.spec.jump_speed * 0.94;
                     if wish != 0.0 {
@@ -660,6 +699,10 @@ impl Fighter {
             grav *= 1.65;
             self.body.velocity.y = self.body.velocity.y.min(-10.5);
         }
+
+        self.buf_dodge = (self.buf_dodge - dt).max(0.0);
+        self.buf_attack = (self.buf_attack - dt).max(0.0);
+        self.buf_jump = (self.buf_jump - dt).max(0.0);
 
         let prev_pos = self.body.position;
         if self.body.grounded {
@@ -834,6 +877,9 @@ impl Fighter {
         }
         self.hitlag = hitlag;
         self.flash_timer = hitlag + 0.06;
+        self.buf_attack = 0.0;
+        self.buf_jump = 0.0;
+        self.buf_dodge = 0.0;
         self.action = if tumble {
             Action::Tumble { timer: hitstun }
         } else {
@@ -1411,5 +1457,84 @@ mod tests {
         assert!(f.body.velocity.x > 0.0);
         assert_eq!(f.body.air_jumps, 1);
         assert!(f.invuln > 0.0);
+    }
+
+    #[test]
+    fn input_buffer_fires_attack_immediately_after_landing() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.action = Action::Land { timer: 0.06 };
+        // Press attack while still locked in landing recovery.
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                attack: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(matches!(f.action, Action::Land { .. }));
+        // Within 0.12s buffer window, landing finishes and attack fires automatically.
+        for _ in 0..4 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(matches!(f.action, Action::Attack { .. }));
+    }
+
+    #[test]
+    fn dodging_through_active_hitbox_triggers_evade_without_damage() {
+        let avatar = dummy_avatar();
+        let stage = StageGeometry::default();
+        let mut att = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Att".into(), "a".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        let mut def = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Def".into(), "d".into()),
+            0.65,
+            false,
+        )
+        .unwrap();
+        att.action = Action::Attack {
+            kind: MoveKind::Smash,
+            timer: MoveKind::Smash.data().startup + 0.02,
+            swing_id: 7,
+        };
+        def.action = Action::Dodge {
+            timer: 0.08,
+            air: false,
+        };
+        att.update_world(&avatar, 0.0);
+        def.update_world(&avatar, 0.0);
+
+        let mut fighters = [att, def];
+        let mut events = Vec::new();
+        let mut bursts = Vec::new();
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [&avatar, &avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        assert_eq!(fighters[1].percent, 0.0);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, crate::combat::CombatEvent::Evade { evader: 1, .. })));
     }
 }

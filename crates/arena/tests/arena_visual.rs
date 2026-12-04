@@ -6,7 +6,7 @@ use std::path::Path;
 use arena::assets_io::load_all_assets;
 use arena::fighter::STEP;
 use arena::stage::{build_epic_stage, StageGeometry};
-use arena::ui_screens::{Screen, UiAction};
+use arena::ui_screens::{FloatingPopup, Screen, UiAction};
 use arena::ArenaWorld;
 use glam::Vec3;
 use motor_core::Burst;
@@ -143,8 +143,18 @@ fn render_all_arena_screens() {
     // 3. Fight screen with combat clash & sparks + HUD!
     world.begin_match(&mut engine, &device, &queue, true);
     world.fighters[0].percent = 47.0;
+    world.fighters[0].combo_hits = 3;
+    world.fighters[0].combo_timer = 1.2;
     world.fighters[1].percent = 118.0;
     world.fighters[1].stocks = 2;
+    world.popups.push(FloatingPopup {
+        pos: Vec3::new(0.4, 1.5, 0.0),
+        text: "SMASH! +18%".into(),
+        color: [1.0, 0.82, 0.25, 1.0],
+        age: 0.1,
+        ttl: 0.72,
+        big: true,
+    });
     engine.spawn_burst(
         &queue,
         &Burst::hit_sparks(

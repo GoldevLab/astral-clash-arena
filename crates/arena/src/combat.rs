@@ -19,6 +19,10 @@ pub enum CombatEvent {
         heavy: bool,
         meteor: bool,
     },
+    Evade {
+        evader: usize,
+        pos: Vec3,
+    },
     Ko {
         victim: usize,
         killer: usize,
@@ -89,12 +93,32 @@ pub fn resolve_combat(
     let mut hits: Vec<(usize, usize, MoveKind, u32, Vec3)> = Vec::new();
     for att in 0..2 {
         let def = 1 - att;
-        if !fighters[att].is_alive() || !fighters[def].is_vulnerable() {
+        if !fighters[att].is_alive() || !fighters[def].is_alive() {
             continue;
         }
         let Some((kind, swing_id, hitbox)) = fighters[att].active_hitbox(avatars[att]) else {
             continue;
         };
+        if fighters[def].is_dodging() {
+            if fighters[def].last_evaded_swing != swing_id
+                && fighters[def]
+                    .hurtboxes(avatars[def])
+                    .into_iter()
+                    .any(|hb| capsules_overlap(hitbox, hb).is_some())
+            {
+                fighters[def].last_evaded_swing = swing_id;
+                let contact = fighters[def].body.position + Vec3::Y * 0.95;
+                bursts.push(Burst::spawn_ring(contact, Vec3::new(0.24, 0.94, 1.0)));
+                events.push(CombatEvent::Evade {
+                    evader: def,
+                    pos: contact,
+                });
+            }
+            continue;
+        }
+        if !fighters[def].is_vulnerable() {
+            continue;
+        }
         let hurtboxes = fighters[def].hurtboxes(avatars[def]);
         for hb in hurtboxes {
             if let Some(contact) = capsules_overlap(hitbox, hb) {

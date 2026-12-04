@@ -34,7 +34,7 @@ use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
 use crate::session::Session;
 use crate::stage::{build_epic_stage, StageGeometry};
 use crate::ui_screens::{
-    build_ui, HitRegion, Screen, TouchButton, TouchControl, UiAction, UiModel,
+    build_ui, FloatingPopup, HitRegion, Screen, TouchButton, TouchControl, UiAction, UiModel,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -142,6 +142,8 @@ pub struct ArenaWorld {
     pub hit_regions: Vec<HitRegion>,
     pub ui_list: UiList,
     pub sound: SoundEngine,
+    pub scores: [u32; 2],
+    pub popups: Vec<FloatingPopup>,
 
     accum: f32,
     last_intro_stage: i32,
@@ -238,6 +240,8 @@ impl ArenaWorld {
             hit_regions: Vec::new(),
             ui_list: UiList::new(),
             sound: SoundEngine::new(),
+            scores: [0, 0],
+            popups: Vec::new(),
             accum: 0.0,
             last_intro_stage: -1,
             events: Vec::new(),
@@ -385,6 +389,7 @@ impl ArenaWorld {
         self.match_clock = 180.0;
         self.ko_banner_timer = 0.0;
         self.ko_banner_text.clear();
+        self.popups.clear();
         self.winner = None;
         self.screen = if skip_intro {
             Screen::Fight
@@ -415,7 +420,8 @@ impl ArenaWorld {
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowDown))
             || self.is_touch_held(TouchControl::Down);
         let up1 = self.held_keys.contains(&KeyCode::KeyW)
-            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowUp));
+            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowUp))
+            || self.is_touch_held(TouchControl::Jump);
         let atk1 = self.just_pressed_keys.contains(&KeyCode::KeyJ)
             || self.just_pressed_keys.contains(&KeyCode::KeyF)
             || self.just_pressed_keys.contains(&KeyCode::Space)
@@ -498,6 +504,10 @@ impl ArenaWorld {
         if self.ko_banner_timer > 0.0 {
             self.ko_banner_timer = (self.ko_banner_timer - dt).max(0.0);
         }
+        for p in &mut self.popups {
+            p.age += dt;
+        }
+        self.popups.retain(|p| p.age < p.ttl);
 
         match self.screen {
             Screen::Title | Screen::Select => {
@@ -599,6 +609,14 @@ impl ArenaWorld {
                         }
                         if f.sfx_ledge {
                             self.sound.play_ledge();
+                            self.popups.push(FloatingPopup {
+                                pos: f.body.position + Vec3::Y * 1.4,
+                                text: "LEDGE!".into(),
+                                color: [0.42, 0.92, 1.0, 1.0],
+                                age: 0.0,
+                                ttl: 0.55,
+                                big: false,
+                            });
                         }
                     }
                     // Consume edge triggers only on the first substep of the render frame.
@@ -627,9 +645,49 @@ impl ArenaWorld {
                     }
                     for ev in &self.events {
                         match ev {
-                            CombatEvent::Hit { heavy, meteor, .. } => {
+                            CombatEvent::Hit {
+                                contact,
+                                damage,
+                                heavy,
+                                meteor,
+                                ..
+                            } => {
                                 self.camera.add_trauma(if *heavy { 0.42 } else { 0.16 });
                                 self.sound.play_hit(*heavy, *meteor);
+                                let (text, color, big) = if *meteor {
+                                    (
+                                        format!("SPIKE! +{:.0}%", damage),
+                                        [0.30, 0.94, 1.0, 1.0],
+                                        true,
+                                    )
+                                } else if *heavy {
+                                    (
+                                        format!("SMASH! +{:.0}%", damage),
+                                        [1.0, 0.82, 0.25, 1.0],
+                                        true,
+                                    )
+                                } else {
+                                    (format!("+{:.0}%", damage), [0.98, 0.98, 1.0, 1.0], false)
+                                };
+                                self.popups.push(FloatingPopup {
+                                    pos: *contact + Vec3::Y * 0.25,
+                                    text,
+                                    color,
+                                    age: 0.0,
+                                    ttl: if big { 0.72 } else { 0.52 },
+                                    big,
+                                });
+                            }
+                            CombatEvent::Evade { pos, .. } => {
+                                self.sound.play_dodge();
+                                self.popups.push(FloatingPopup {
+                                    pos: *pos + Vec3::Y * 0.25,
+                                    text: "DODGE!".into(),
+                                    color: [0.32, 0.94, 1.0, 1.0],
+                                    age: 0.0,
+                                    ttl: 0.55,
+                                    big: false,
+                                });
                             }
                             CombatEvent::Ko { killer, .. } => {
                                 self.camera.add_trauma(0.85);
@@ -739,7 +797,9 @@ impl ArenaWorld {
             ko_banner_timer: self.ko_banner_timer,
             ko_banner_text: &self.ko_banner_text,
             winner: self.winner,
+            scores: self.scores,
             fighters: &self.fighters,
+            popups: &self.popups,
             frame: &frame,
             stage: &self.stage,
         };
@@ -758,6 +818,7 @@ impl ArenaWorld {
     pub fn finish_match(&mut self, win_idx: usize) {
         let lose_idx = 1 - win_idx;
         self.winner = Some(win_idx);
+        self.scores[win_idx] = self.scores[win_idx].saturating_add(1);
         self.screen = Screen::Victory;
         self.fighters[win_idx].action = Action::Win;
         self.fighters[win_idx].body.position = Vec3::new(0.8, 0.0, 0.0);
