@@ -121,16 +121,22 @@ pub fn resolve_combat(
         } else {
             -1.0
         };
-        let rad = data.angle_deg.to_radians();
+        // Meteor spike (`Dair`) spikes opponents downward in mid-air, or bounces them up off the ground.
+        let eff_angle = if data.angle_deg < 0.0 && fighters[def].body.grounded {
+            68.0
+        } else {
+            data.angle_deg
+        };
+        let rad = eff_angle.to_radians();
         let kb_dir = Vec3::new(dir_x * rad.cos(), rad.sin(), 0.0).normalize();
         let kb_vel = kb_dir * kb_speed;
-        let tumble = kb_speed >= 11.5;
+        let tumble = kb_speed >= 11.5 || matches!(kind, MoveKind::Dair);
         let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
 
         if fighters[def].apply_hit(swing_id, damage, kb_vel, data.hitlag, hitstun, tumble) {
             fighters[att].hitlag = data.hitlag * 0.85;
             fighters[att].damage_dealt += damage;
-            let heavy = matches!(kind, MoveKind::Smash) || kb_speed >= 13.5;
+            let heavy = matches!(kind, MoveKind::Smash | MoveKind::Dair) || kb_speed >= 13.5;
             let accent = Vec3::from_array(fighters[att].spec.accent);
             bursts.push(Burst::hit_sparks(
                 contact,

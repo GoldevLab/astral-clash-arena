@@ -34,10 +34,10 @@ pub fn load_custom_vrm_from_bytes(bytes: &[u8], file_name: &str) -> Result<(Figh
     Ok((spec, avatar))
 }
 
-fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 14]) -> Result<Clips> {
+fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 18]) -> Result<Clips> {
     let mut iter = clip_bytes.into_iter();
     let mut next = || -> Result<motor_core::HumanoidClip> {
-        let (name, bytes) = iter.next().expect("14 clips");
+        let (name, bytes) = iter.next().expect("18 clips");
         parse_mclip(&bytes).with_context(|| format!("loading clip '{name}'"))
     };
     Ok(Clips {
@@ -51,6 +51,10 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 14]) -> Result<Clips> {
         jab: next()?,
         smash: next()?,
         nair: next()?,
+        up_atk: next()?,
+        down_atk: next()?,
+        dair: next()?,
+        dodge: next()?,
         hitstun: next()?,
         tumble: next()?,
         win: next()?,
@@ -58,7 +62,7 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 14]) -> Result<Clips> {
     })
 }
 
-const CLIP_FILES: [&str; 14] = [
+const CLIP_FILES: [&str; 18] = [
     "clips/idle.mclip",
     "clips/walk.mclip",
     "clips/run.mclip",
@@ -69,6 +73,10 @@ const CLIP_FILES: [&str; 14] = [
     "clips/jab.mclip",
     "clips/smash.mclip",
     "clips/nair.mclip",
+    "clips/up_atk.mclip",
+    "clips/down_atk.mclip",
+    "clips/dair.mclip",
+    "clips/dodge.mclip",
     "clips/hitstun.mclip",
     "clips/tumble.mclip",
     "clips/win.mclip",
@@ -109,15 +117,18 @@ pub async fn load_all_assets(
         .iter()
         .enumerate()
         .map(|(i, rel)| {
-            on_progress(0.1 + 0.25 * (i as f32 / 14.0), "Loading animations...");
+            on_progress(
+                0.1 + 0.25 * (i as f32 / CLIP_FILES.len() as f32),
+                "Loading animations...",
+            );
             let bytes = std::fs::read(base.join(rel))
                 .with_context(|| format!("reading {}", base.join(rel).display()))?;
             Ok((*rel, bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    let clip_arr: [(&str, Vec<u8>); 14] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 18] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 14 clip entries"))?;
+        .map_err(|_| anyhow!("expected 18 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);
@@ -191,15 +202,18 @@ pub async fn load_all_assets(
     let specs: Vec<FighterSpec> =
         serde_json::from_str(&json).context("parsing assets/fighters.json")?;
 
-    let mut clip_vec = Vec::with_capacity(14);
+    let mut clip_vec = Vec::with_capacity(CLIP_FILES.len());
     for (i, rel) in CLIP_FILES.iter().enumerate() {
-        on_progress(0.1 + 0.25 * (i as f32 / 14.0), "Loading animations...");
+        on_progress(
+            0.1 + 0.25 * (i as f32 / CLIP_FILES.len() as f32),
+            "Loading animations...",
+        );
         let bytes = fetch_bytes(&format!("assets/{rel}")).await?;
         clip_vec.push((*rel, bytes));
     }
-    let clip_arr: [(&str, Vec<u8>); 14] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 18] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 14 clip entries"))?;
+        .map_err(|_| anyhow!("expected 18 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);

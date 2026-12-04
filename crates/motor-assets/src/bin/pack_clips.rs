@@ -108,6 +108,30 @@ fn main() -> Result<()> {
             looping: true,
             range: None,
         },
+        ClipSpec {
+            out_name: "up_atk",
+            src: "vr:Mma High Kick.fbx",
+            looping: false,
+            range: Some((0.08, 0.72)),
+        },
+        ClipSpec {
+            out_name: "down_atk",
+            src: "vr:Capoeira Ground Spin Kick.fbx",
+            looping: false,
+            range: Some((0.08, 0.85)),
+        },
+        ClipSpec {
+            out_name: "dair",
+            src: "vr:Front Flip To Kick.fbx",
+            looping: false,
+            range: Some((0.12, 0.78)),
+        },
+        ClipSpec {
+            out_name: "dodge",
+            src: "vr:Capoeira Side Step Flip Escape.fbx",
+            looping: false,
+            range: Some((0.04, 0.56)),
+        },
     ];
 
     for spec in specs {

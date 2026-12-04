@@ -51,6 +51,7 @@ pub enum TouchControl {
     Jump,
     Down,
     Attack,
+    Dodge,
 }
 
 pub struct TouchButton {
@@ -1088,10 +1089,11 @@ fn draw_fight(
                 2.0,
                 col,
             );
+            let font_sz = if label.len() > 4 { 14.0 * s } else { 17.0 * s };
             list.text(
                 r.x + r.w * 0.5,
-                r.y + (r.h - 20.0 * s) * 0.5,
-                18.0 * s,
+                r.y + (r.h - font_sz * 1.1) * 0.5,
+                font_sz,
                 WHITE,
                 Align::Center,
                 label,
@@ -1108,7 +1110,14 @@ fn draw_fight(
         );
         add_t(
             w - pad - bsize * 2.0 - 16.0 * s,
-            bottom,
+            bottom - bsize - 10.0 * s,
+            "DODGE",
+            [0.35, 0.92, 1.0, 1.0],
+            TouchControl::Dodge,
+        );
+        add_t(
+            w - pad - bsize * 2.0 - 16.0 * s,
+            bottom + 6.0 * s,
             "DROP",
             MUTED,
             TouchControl::Down,
@@ -1369,9 +1378,9 @@ fn draw_controls_modal(
     );
     for (i, line) in [
         "A / D       Move & Run",
-        "W           Jump / Double Jump",
-        "S           Drop Platform / Fast-Fall",
-        "J / F / Space  Jab / Dash Smash / Air Kick",
+        "W / S       Jump / Drop / Fast-Fall",
+        "J / F / Space  Attack (Jab / Tilt / Air)",
+        "Shift / E / Q  Roll & Air Dodge (i-frames)",
     ]
     .iter()
     .enumerate()
@@ -1379,7 +1388,7 @@ fn draw_controls_modal(
         list.text(
             c1,
             my + (112.0 + i as f32 * 30.0) * s,
-            15.0 * s,
+            13.5 * s,
             WHITE,
             Align::Left,
             line,
@@ -1396,9 +1405,9 @@ fn draw_controls_modal(
     );
     for (i, line) in [
         "Left / Right   Move & Run",
-        "Up Arrow       Jump / Double Jump",
-        "Down Arrow     Drop Platform / Fast-Fall",
-        "K / Enter / RShift  Attack",
+        "Up / Down      Jump / Drop / Fast-Fall",
+        "K / Enter      Attack (Jab / Tilt / Air)",
+        "RShift / /     Roll & Air Dodge (i-frames)",
     ]
     .iter()
     .enumerate()
@@ -1406,7 +1415,7 @@ fn draw_controls_modal(
         list.text(
             c2,
             my + (112.0 + i as f32 * 30.0) * s,
-            15.0 * s,
+            13.5 * s,
             WHITE,
             Align::Left,
             line,
@@ -1415,19 +1424,19 @@ fn draw_controls_modal(
 
     list.text(
         c1,
-        my + 260.0 * s,
+        my + 258.0 * s,
         16.0 * s,
         GOLD,
         Align::Left,
-        "COMBAT TIPS",
+        "MOVESET & TIPS",
     );
     list.text(
         c1,
-        my + 288.0 * s,
-        14.0 * s,
+        my + 286.0 * s,
+        13.5 * s,
         MUTED,
         Align::Left,
-        "Higher % sends fighters flying further! Run + Attack performs heavy Dash Smash.",
+        "W+Atk: Up-Kick Launcher  |  S+Atk: Ground Sweep  |  Air S+Atk: Meteor Spike!",
     );
     list.text(
         c1,

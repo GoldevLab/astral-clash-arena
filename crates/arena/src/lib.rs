@@ -136,6 +136,7 @@ pub struct ArenaWorld {
     pub touch_buttons: Vec<TouchButton>,
     pub touch_jump_pulse: bool,
     pub touch_attack_pulse: bool,
+    pub touch_dodge_pulse: bool,
     pub hit_regions: Vec<HitRegion>,
     pub ui_list: UiList,
 
@@ -229,6 +230,7 @@ impl ArenaWorld {
             touch_buttons: Vec::new(),
             touch_jump_pulse: false,
             touch_attack_pulse: false,
+            touch_dodge_pulse: false,
             hit_regions: Vec::new(),
             ui_list: UiList::new(),
             accum: 0.0,
@@ -405,9 +407,8 @@ impl ArenaWorld {
         let down1 = self.held_keys.contains(&KeyCode::KeyS)
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowDown))
             || self.is_touch_held(TouchControl::Down);
-        let jump1 = self.just_pressed_keys.contains(&KeyCode::KeyW)
-            || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ArrowUp))
-            || self.touch_jump_pulse;
+        let up1 = self.held_keys.contains(&KeyCode::KeyW)
+            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowUp));
         let atk1 = self.just_pressed_keys.contains(&KeyCode::KeyJ)
             || self.just_pressed_keys.contains(&KeyCode::KeyF)
             || self.just_pressed_keys.contains(&KeyCode::Space)
@@ -415,11 +416,22 @@ impl ArenaWorld {
                 && (self.just_pressed_keys.contains(&KeyCode::KeyK)
                     || self.just_pressed_keys.contains(&KeyCode::Enter)))
             || self.touch_attack_pulse;
+        let jump1 = (self.just_pressed_keys.contains(&KeyCode::KeyW)
+            || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ArrowUp))
+            || self.touch_jump_pulse)
+            && !atk1;
+        let dodge1 = self.just_pressed_keys.contains(&KeyCode::ShiftLeft)
+            || self.just_pressed_keys.contains(&KeyCode::KeyE)
+            || self.just_pressed_keys.contains(&KeyCode::KeyQ)
+            || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
+            || self.touch_dodge_pulse;
         let i1 = Input {
             move_x: (right1 as i8 - left1 as i8) as f32,
+            up: up1,
             jump: jump1,
             down: down1,
             attack: atk1,
+            dodge: dodge1,
         };
 
         let i2 = if self.p2_is_cpu {
@@ -427,16 +439,21 @@ impl ArenaWorld {
         } else {
             let left2 = self.held_keys.contains(&KeyCode::ArrowLeft);
             let right2 = self.held_keys.contains(&KeyCode::ArrowRight);
+            let up2 = self.held_keys.contains(&KeyCode::ArrowUp);
             let down2 = self.held_keys.contains(&KeyCode::ArrowDown);
-            let jump2 = self.just_pressed_keys.contains(&KeyCode::ArrowUp);
             let atk2 = self.just_pressed_keys.contains(&KeyCode::KeyK)
-                || self.just_pressed_keys.contains(&KeyCode::Enter)
-                || self.just_pressed_keys.contains(&KeyCode::ShiftRight);
+                || self.just_pressed_keys.contains(&KeyCode::Enter);
+            let jump2 = self.just_pressed_keys.contains(&KeyCode::ArrowUp) && !atk2;
+            let dodge2 = self.just_pressed_keys.contains(&KeyCode::ShiftRight)
+                || self.just_pressed_keys.contains(&KeyCode::Slash)
+                || self.just_pressed_keys.contains(&KeyCode::ControlRight);
             Input {
                 move_x: (right2 as i8 - left2 as i8) as f32,
+                up: up2,
                 jump: jump2,
                 down: down2,
                 attack: atk2,
+                dodge: dodge2,
             }
         };
         (i1, i2)
@@ -656,6 +673,7 @@ impl ArenaWorld {
         self.just_pressed_keys.clear();
         self.touch_jump_pulse = false;
         self.touch_attack_pulse = false;
+        self.touch_dodge_pulse = false;
 
         self.upload_character_visuals(engine, queue);
 
@@ -742,7 +760,9 @@ impl ArenaWorld {
                 [1.0, 1.0, 1.0, 0.0]
             };
             let accent = f.spec.accent;
-            let rim = if f.invuln > 0.0 {
+            let rim = if f.is_dodging() {
+                [0.24, 0.94, 1.0, 0.98]
+            } else if f.invuln > 0.0 {
                 [0.4, 0.9, 1.0, 0.85]
             } else {
                 [accent[0], accent[1], accent[2], 0.42]
@@ -855,6 +875,7 @@ impl ArenaWorld {
                 match b.control {
                     TouchControl::Jump => self.touch_jump_pulse = true,
                     TouchControl::Attack => self.touch_attack_pulse = true,
+                    TouchControl::Dodge => self.touch_dodge_pulse = true,
                     _ => {}
                 }
                 return;

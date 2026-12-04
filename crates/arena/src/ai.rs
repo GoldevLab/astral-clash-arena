@@ -119,25 +119,52 @@ impl CpuBrain {
             input.down = true;
         }
 
-        // 3. Strike when in range.
+        // 3. Dodge incoming close-range attacks on Normal/Rival or strike when in range.
+        let dodge_chance = match diff {
+            Difficulty::Chill => 0.04,
+            Difficulty::Normal => 0.16,
+            Difficulty::Rival => 0.32,
+        };
+        if matches!(foe.action, Action::Attack { .. })
+            && dist_x < 1.9
+            && dy.abs() < 1.3
+            && self.cooldown <= 0.0
+            && self.rand01() < dodge_chance
+        {
+            input.dodge = true;
+            input.move_x = -dx.signum();
+            self.cooldown = 0.48;
+            return input;
+        }
+
         let strike_rate = match diff {
             Difficulty::Chill => 0.38,
             Difficulty::Normal => 0.22,
             Difficulty::Rival => 0.12,
         };
-        if self.cooldown <= 0.0 && dist_x < 1.7 && dy.abs() < 1.35 {
+        if self.cooldown <= 0.0 && dist_x < 1.7 && dy.abs() < 1.55 {
             if !me.body.grounded {
+                if dy < -0.45 && self.rand01() < 0.65 {
+                    input.down = true;
+                }
                 input.attack = true;
                 self.cooldown = strike_rate;
             } else if dist_x < 1.45 {
-                // Mix jab vs smash vs jump-in nair.
                 let r = self.rand01();
-                if r < 0.22 && self.jump_cooldown <= 0.0 {
+                if r < 0.18 && self.jump_cooldown <= 0.0 {
                     input.jump = true;
                     self.jump_cooldown = 0.4;
+                } else if dy > 0.45 && r < 0.48 {
+                    input.up = true;
+                    input.attack = true;
+                    self.cooldown = strike_rate;
+                } else if r < 0.65 && foe.percent < 55.0 {
+                    input.down = true;
+                    input.attack = true;
+                    self.cooldown = strike_rate;
                 } else {
                     input.move_x = dx.signum()
-                        * if foe.percent > 65.0 || r < 0.58 {
+                        * if foe.percent > 65.0 || r < 0.85 {
                             1.0
                         } else {
                             0.0

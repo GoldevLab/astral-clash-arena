@@ -1,5 +1,5 @@
 //! Fighter state machine, two-axis platform physics, moveset frame data,
-//! bone-tracked capsules, and spring bone simulation.
+//! bone-tracked capsules, dodge i-frames, and spring bone simulation.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -15,6 +15,10 @@ const GRAVITY: f32 = 28.0;
 const GROUND_RESPONSE: f32 = 22.0;
 const AIR_RESPONSE: f32 = 8.0;
 const BLEND: f32 = 0.07;
+
+const DODGE_DURATION: f32 = 0.34;
+const DODGE_IFRAME_START: f32 = 0.02;
+const DODGE_IFRAME_END: f32 = 0.24;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FighterSpec {
@@ -52,16 +56,21 @@ impl FighterSpec {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
     pub move_x: f32,
+    pub up: bool,
     pub jump: bool,
     pub down: bool,
     pub attack: bool,
+    pub dodge: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoveKind {
     Jab,
     Smash,
+    UpTilt,
+    DownSweep,
     Nair,
+    Dair,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +108,26 @@ impl MoveKind {
                 angle_deg: 36.0,
                 hitlag: 0.15,
             },
+            MoveKind::UpTilt => MoveData {
+                startup: 0.08,
+                active: 0.14,
+                duration: 0.42,
+                damage: 10.5,
+                base_kb: 6.8,
+                kb_scale: 0.085,
+                angle_deg: 78.0,
+                hitlag: 0.09,
+            },
+            MoveKind::DownSweep => MoveData {
+                startup: 0.09,
+                active: 0.16,
+                duration: 0.48,
+                damage: 11.0,
+                base_kb: 6.2,
+                kb_scale: 0.078,
+                angle_deg: 52.0,
+                hitlag: 0.09,
+            },
             MoveKind::Nair => MoveData {
                 startup: 0.08,
                 active: 0.20,
@@ -108,6 +137,16 @@ impl MoveKind {
                 kb_scale: 0.088,
                 angle_deg: 46.0,
                 hitlag: 0.10,
+            },
+            MoveKind::Dair => MoveData {
+                startup: 0.11,
+                active: 0.16,
+                duration: 0.50,
+                damage: 14.5,
+                base_kb: 7.4,
+                kb_scale: 0.11,
+                angle_deg: -74.0,
+                hitlag: 0.14,
             },
         }
     }
@@ -128,6 +167,10 @@ pub enum Action {
         kind: MoveKind,
         timer: f32,
         swing_id: u32,
+    },
+    Dodge {
+        timer: f32,
+        air: bool,
     },
     Hitstun {
         timer: f32,
@@ -153,6 +196,10 @@ pub struct Clips {
     pub jab: HumanoidClip,
     pub smash: HumanoidClip,
     pub nair: HumanoidClip,
+    pub up_atk: HumanoidClip,
+    pub down_atk: HumanoidClip,
+    pub dair: HumanoidClip,
+    pub dodge: HumanoidClip,
     pub hitstun: HumanoidClip,
     pub tumble: HumanoidClip,
     pub win: HumanoidClip,
@@ -174,6 +221,7 @@ pub struct Body {
     pub grounded: bool,
     pub on_platform: bool,
     pub air_jumps: u8,
+    pub air_dodges: u8,
     pub drop_timer: f32,
 }
 
@@ -186,6 +234,7 @@ impl Body {
             grounded: true,
             on_platform: false,
             air_jumps: 1,
+            air_dodges: 1,
             drop_timer: 0.0,
         }
     }
@@ -285,8 +334,16 @@ impl Fighter {
         !matches!(self.action, Action::RespawnWait { .. }) && self.stocks > 0
     }
 
+    pub fn is_dodging(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Dodge { timer, .. }
+                if (DODGE_IFRAME_START..=DODGE_IFRAME_END).contains(&timer)
+        )
+    }
+
     pub fn is_vulnerable(&self) -> bool {
-        self.is_alive() && self.invuln <= 0.0
+        self.is_alive() && self.invuln <= 0.0 && !self.is_dodging()
     }
 
     /// Steps physics, action states, skeleton pose, and spring bones by `dt`.
@@ -323,6 +380,7 @@ impl Fighter {
                 self.body.grounded = false;
                 self.body.on_platform = false;
                 self.body.air_jumps = 1;
+                self.body.air_dodges = 1;
                 self.percent = 0.0;
                 self.invuln = 1.65;
                 self.action = Action::Fall;
@@ -356,6 +414,7 @@ impl Fighter {
 
         let in_stun = matches!(self.action, Action::Hitstun { .. } | Action::Tumble { .. });
         let in_attack = matches!(self.action, Action::Attack { .. });
+        let in_dodge = matches!(self.action, Action::Dodge { .. });
         let in_land = matches!(self.action, Action::Land { .. });
 
         // Update timers on timed states.
@@ -367,6 +426,18 @@ impl Fighter {
                 } else {
                     Action::Land { timer }
                 };
+            }
+            Action::Dodge { mut timer, air } => {
+                timer += dt;
+                if timer >= DODGE_DURATION {
+                    self.action = if self.body.grounded {
+                        Action::Idle
+                    } else {
+                        Action::Fall
+                    };
+                } else {
+                    self.action = Action::Dodge { timer, air };
+                }
             }
             Action::Attack {
                 kind,
@@ -417,13 +488,47 @@ impl Fighter {
             _ => {}
         }
 
-        let can_act = !in_stun && !in_attack && !in_land;
+        let can_act = !in_stun && !in_attack && !in_dodge && !in_land;
         let wish = input.move_x.clamp(-1.0, 1.0);
 
-        // Initiate attacks.
-        if can_act && input.attack {
+        // Initiate dodge (roll on ground or directional air-dodge).
+        if can_act && input.dodge && (self.body.grounded || self.body.air_dodges > 0) {
+            let air = !self.body.grounded;
+            if air {
+                self.body.air_dodges -= 1;
+                let dir_x = if wish != 0.0 {
+                    wish.signum()
+                } else if self.body.face_right {
+                    1.0
+                } else {
+                    -1.0
+                };
+                self.body.velocity.x = dir_x * 6.5;
+                self.body.velocity.y = if input.up { 5.2 } else { 1.4 };
+            } else {
+                let dir_x = if wish != 0.0 {
+                    wish.signum()
+                } else if self.body.face_right {
+                    -1.0
+                } else {
+                    1.0
+                };
+                self.body.velocity.x = dir_x * 7.6;
+                self.burst_dust = Some((self.body.position, -dir_x, 8));
+            }
+            self.action = Action::Dodge { timer: 0.0, air };
+            self.anim_time = 0.0;
+        } else if can_act && input.attack {
             let kind = if !self.body.grounded {
-                MoveKind::Nair
+                if input.down {
+                    MoveKind::Dair
+                } else {
+                    MoveKind::Nair
+                }
+            } else if input.up {
+                MoveKind::UpTilt
+            } else if input.down {
+                MoveKind::DownSweep
             } else if wish.abs() > 0.35 || self.body.velocity.x.abs() > 2.2 {
                 MoveKind::Smash
             } else {
@@ -434,14 +539,15 @@ impl Fighter {
             }
             let dir = if self.body.face_right { 1.0 } else { -1.0 };
             match kind {
-                MoveKind::Jab => {
-                    self.body.velocity.x = dir * 1.4;
-                }
+                MoveKind::Jab => self.body.velocity.x = dir * 1.4,
                 MoveKind::Smash => {
                     self.body.velocity.x = dir * 5.8;
                     self.burst_dust = Some((self.body.position, -dir, 8));
                 }
-                MoveKind::Nair => {}
+                MoveKind::UpTilt | MoveKind::DownSweep => {
+                    self.body.velocity.x = dir * 0.8;
+                }
+                MoveKind::Nair | MoveKind::Dair => {}
             }
             let swing_id = self.next_swing_id;
             self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
@@ -495,27 +601,29 @@ impl Fighter {
                     self.burst_ring = Some(self.body.position);
                 }
             }
+        } else if in_dodge {
+            let drag = if self.body.grounded { 5.2 } else { 2.8 };
+            self.body.velocity.x *= (-drag * dt).exp();
         } else if in_attack && !self.body.grounded {
-            // Air drift during aerial attacks.
             let target = wish * self.spec.walk_speed * 0.85;
             let follow = 1.0 - (-(AIR_RESPONSE * 0.65) * dt).exp();
             self.body.velocity.x += (target - self.body.velocity.x) * follow;
         } else if in_attack && self.body.grounded {
-            // Ground friction during ground attacks.
             let follow = 1.0 - (-9.5 * dt).exp();
             self.body.velocity.x *= 1.0 - follow;
         } else if in_stun {
-            // Slight DI (Directional Influence) & air drag in hitstun/tumble.
             let drag = if self.body.grounded { 7.5 } else { 1.4 };
-            self.body.velocity.x *= 1.0 - (1.0 - (-drag * dt).exp());
+            self.body.velocity.x *= (-drag * dt).exp();
             if !self.body.grounded {
                 self.body.velocity.x += wish * 3.5 * dt;
             }
         }
 
-        // Fast-fall in air when pressing down (when not in stun).
+        // Fast-fall in air when pressing down (when not in stun or dodging).
         let mut grav = GRAVITY;
-        if !self.body.grounded && !in_stun && input.down && self.body.velocity.y < 1.5 {
+        if matches!(self.action, Action::Dodge { air: true, .. }) {
+            grav *= 0.45;
+        } else if !self.body.grounded && !in_stun && input.down && self.body.velocity.y < 1.5 {
             grav *= 1.65;
             self.body.velocity.y = self.body.velocity.y.min(-10.5);
         }
@@ -578,12 +686,16 @@ impl Fighter {
                 self.body.grounded = true;
                 self.body.on_platform = is_plat;
                 self.body.air_jumps = 1;
+                self.body.air_dodges = 1;
                 if matches!(self.action, Action::Tumble { .. } | Action::Hitstun { .. }) {
-                    // Bounce/tech onto ground cleanly.
                     self.action = Action::Land { timer: 0.14 };
                     self.anim_time = 0.0;
                     self.burst_dust = Some((self.body.position, 0.0, 9));
-                } else if !in_attack && impact > 4.5 {
+                } else if matches!(self.action, Action::Dodge { air: true, .. }) {
+                    self.action = Action::Land { timer: 0.16 };
+                    self.anim_time = 0.0;
+                    self.burst_dust = Some((self.body.position, 0.0, 7));
+                } else if !in_attack && !in_dodge && impact > 4.5 {
                     self.action = Action::Land { timer: 0.09 };
                     self.anim_time = 0.0;
                     self.burst_dust = Some((self.body.position, 0.0, 6));
@@ -591,10 +703,11 @@ impl Fighter {
             }
         }
 
-        // Update locomotion action when not locked in attack/land/stun.
+        // Update locomotion action when not locked in attack/dodge/land/stun.
         if !matches!(
             self.action,
             Action::Attack { .. }
+                | Action::Dodge { .. }
                 | Action::Land { .. }
                 | Action::Hitstun { .. }
                 | Action::Tumble { .. }
@@ -682,10 +795,14 @@ impl Fighter {
             Action::DoubleJump => clips.double_jump.sample(self.anim_time, &mut target),
             Action::Fall => clips.fall.sample(self.anim_time, &mut target),
             Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
+            Action::Dodge { timer, .. } => clips.dodge.sample(timer * 1.4, &mut target),
             Action::Attack { kind, timer, .. } => match kind {
                 MoveKind::Jab => clips.jab.sample(timer, &mut target),
                 MoveKind::Smash => clips.smash.sample(timer, &mut target),
+                MoveKind::UpTilt => clips.up_atk.sample(timer * 1.45, &mut target),
+                MoveKind::DownSweep => clips.down_atk.sample(timer * 1.45, &mut target),
                 MoveKind::Nair => clips.nair.sample(timer, &mut target),
+                MoveKind::Dair => clips.dair.sample(timer * 1.35, &mut target),
             },
             Action::Hitstun { .. } => clips.hitstun.sample(self.anim_time, &mut target),
             Action::Tumble { .. } => clips.tumble.sample(self.anim_time, &mut target),
@@ -693,7 +810,10 @@ impl Fighter {
             Action::Defeat => clips.defeat.sample(self.anim_time, &mut target),
         };
         let blend = match self.action {
-            Action::Attack { .. } | Action::Hitstun { .. } | Action::Tumble { .. } => 0.04,
+            Action::Attack { .. }
+            | Action::Dodge { .. }
+            | Action::Hitstun { .. }
+            | Action::Tumble { .. } => 0.04,
             _ => BLEND,
         };
         let amount = if self.posed {
@@ -709,7 +829,6 @@ impl Fighter {
 
     pub fn pose_portrait(&mut self, avatar: &Avatar) {
         self.pose = HumanoidPose::rest();
-        // Slight confident 3/4 upper-body turn + lowered arms so face & outfit shine cleanly.
         self.pose.rotations[HumanBone::Spine.index()] = Quat::from_rotation_y(-0.14);
         self.pose.rotations[HumanBone::Head.index()] =
             Quat::from_rotation_x(-0.04) * Quat::from_rotation_y(0.18);
@@ -739,7 +858,6 @@ impl Fighter {
         } else {
             -FRAC_PI_2
         };
-        // Micro hitlag vibration when frozen on impact.
         let jitter = if self.hitlag > 0.0 {
             Vec3::new((self.hitlag * 220.0).sin() * 0.045, 0.0, 0.0)
         } else {
@@ -873,6 +991,37 @@ impl Fighter {
                     radius: 0.34,
                 }
             }
+            MoveKind::UpTilt => {
+                let chest = self.bone_world(
+                    avatar,
+                    HumanBone::Chest,
+                    self.body.position + Vec3::Y * 1.15,
+                );
+                let foot = self.bone_world(
+                    avatar,
+                    HumanBone::RightFoot,
+                    self.body.position + Vec3::Y * 1.65 + dir * 0.3,
+                );
+                Capsule {
+                    a: chest,
+                    b: foot + Vec3::Y * 0.35 + dir * 0.2,
+                    radius: 0.34,
+                }
+            }
+            MoveKind::DownSweep => {
+                let hips =
+                    self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.55);
+                let foot = self.bone_world(
+                    avatar,
+                    HumanBone::RightFoot,
+                    self.body.position + Vec3::Y * 0.2 + dir * 0.75,
+                );
+                Capsule {
+                    a: hips - dir * 0.2,
+                    b: foot + dir * 0.38,
+                    radius: 0.32,
+                }
+            }
             MoveKind::Nair => {
                 let hips =
                     self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.9);
@@ -885,6 +1034,20 @@ impl Fighter {
                     a: hips - dir * 0.22,
                     b: foot + dir * 0.24,
                     radius: 0.35,
+                }
+            }
+            MoveKind::Dair => {
+                let hips =
+                    self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.7);
+                let foot = self.bone_world(
+                    avatar,
+                    HumanBone::RightFoot,
+                    self.body.position - Vec3::Y * 0.1 + dir * 0.2,
+                );
+                Capsule {
+                    a: hips,
+                    b: foot - Vec3::Y * 0.32 + dir * 0.18,
+                    radius: 0.36,
                 }
             }
         };
@@ -954,6 +1117,10 @@ mod tests {
             jab: one(false),
             smash: one(false),
             nair: one(false),
+            up_atk: one(false),
+            down_atk: one(false),
+            dair: one(false),
+            dodge: one(false),
             hitstun: one(false),
             tumble: one(true),
             win: one(true),
@@ -1008,5 +1175,148 @@ mod tests {
             "double jump should clear platform height: {peak}"
         );
         assert!(f.body.grounded);
+    }
+
+    #[test]
+    fn dodge_grants_temporary_invulnerability() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                dodge: true,
+                move_x: 1.0,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        for _ in 0..3 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(f.is_dodging());
+        assert!(!f.is_vulnerable());
+        for _ in 0..30 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(f.is_vulnerable());
+    }
+
+    #[test]
+    fn directional_attacks_trigger_and_emit_hitboxes() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let new_fighter = || {
+            Fighter::new(
+                &avatar,
+                FighterSpec::custom("Test".into(), "t".into()),
+                0.0,
+                true,
+            )
+            .unwrap()
+        };
+
+        // 1) Ground UpTilt (W + Attack)
+        let mut up_f = new_fighter();
+        up_f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                up: true,
+                attack: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(matches!(
+            up_f.action,
+            Action::Attack {
+                kind: MoveKind::UpTilt,
+                ..
+            }
+        ));
+        for _ in 0..7 {
+            up_f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(up_f.active_hitbox(&avatar).is_some());
+
+        // 2) Ground DownSweep (S + Attack)
+        let mut sweep_f = new_fighter();
+        sweep_f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                down: true,
+                attack: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(matches!(
+            sweep_f.action,
+            Action::Attack {
+                kind: MoveKind::DownSweep,
+                ..
+            }
+        ));
+        for _ in 0..7 {
+            sweep_f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(sweep_f.active_hitbox(&avatar).is_some());
+
+        // 3) Airborne Meteor Spike Dair (Air + S + Attack)
+        let mut dair_f = new_fighter();
+        dair_f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                jump: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        for _ in 0..6 {
+            dair_f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        dair_f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                down: true,
+                attack: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(matches!(
+            dair_f.action,
+            Action::Attack {
+                kind: MoveKind::Dair,
+                ..
+            }
+        ));
+        for _ in 0..8 {
+            dair_f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(dair_f.active_hitbox(&avatar).is_some());
     }
 }
