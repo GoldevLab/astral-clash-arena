@@ -9,6 +9,9 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+    /// Linear RGBA multiplied into the instance color. White leaves the instance color alone;
+    /// baked meshes (stages) store their painted albedo here.
+    pub color: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +89,9 @@ pub struct Scene {
     pub sun: Sun,
     pub sky: SkyStyle,
     pub emitters: Vec<Emitter>,
+    /// Sphere `(center.xyz, radius)` the shadow map should cover. `None` covers every
+    /// instance; stages with far scenery set it so the shadow stays sharp around the fight.
+    pub shadow_bounds: Option<Vec4>,
 }
 
 impl Scene {
@@ -162,6 +168,7 @@ pub fn flat_stage() -> Scene {
         },
         sky: SkyStyle::default(),
         emitters: Vec::new(),
+        shadow_bounds: None,
     }
 }
 
@@ -283,6 +290,7 @@ fn push_tri(mesh: &mut Mesh, a: Vec3, b: Vec3, c: Vec3) {
             position: p.to_array(),
             normal: normal.to_array(),
             uv,
+            color: [1.0; 4],
         });
     }
     mesh.indices.extend([base, base + 1, base + 2]);
@@ -301,6 +309,7 @@ fn push_quad(mesh: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3) {
             position: p.to_array(),
             normal: normal.to_array(),
             uv,
+            color: [1.0; 4],
         });
     }
     mesh.indices
@@ -331,6 +340,7 @@ fn push_face(mesh: &mut Mesh, normal: Vec3) {
             position: corner.to_array(),
             normal: normal.to_array(),
             uv,
+            color: [1.0; 4],
         });
     }
     mesh.indices
@@ -342,6 +352,7 @@ fn ground_mesh(extent: f32) -> Mesh {
         position: [x, 0.0, z],
         normal: [0.0, 1.0, 0.0],
         uv,
+        color: [1.0; 4],
     };
     Mesh {
         vertices: vec![
@@ -414,6 +425,7 @@ pub fn demo_city() -> Scene {
         },
         sky: SkyStyle::default(),
         emitters,
+        shadow_bounds: None,
     }
 }
 

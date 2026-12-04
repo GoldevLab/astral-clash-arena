@@ -281,7 +281,9 @@ impl Engine {
         });
 
         let instance_stride = std::mem::size_of::<InstanceGpu>() as u64;
-        let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let vertex_attrs = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Float32x4
+        ];
         let instance_attrs = wgpu::vertex_attr_array![
             3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
         ];
@@ -417,7 +419,7 @@ impl Engine {
             sky: scene.sky,
             post: PostSettings::default(),
             wall_occlusion_height: 0.0,
-            bounds: scene.bounds(),
+            bounds: scene.shadow_bounds.unwrap_or_else(|| scene.bounds()),
             width,
             height,
             display_format,
@@ -458,7 +460,7 @@ impl Engine {
             build_scene_batches(device, &self.cull_layout, &self.frame_buf, scene);
         self.sun = scene.sun;
         self.sky = scene.sky;
-        self.bounds = scene.bounds();
+        self.bounds = scene.shadow_bounds.unwrap_or_else(|| scene.bounds());
         self.ground_index_count = scene.ground.indices.len() as u32;
         self.ground_vb = ground_vb;
         self.ground_ib = ground_ib;
@@ -922,6 +924,7 @@ fn build_ground_buffers(device: &wgpu::Device, ground: &Mesh) -> (wgpu::Buffer, 
             position: [0.0; 3],
             normal: [0.0, 1.0, 0.0],
             uv: [0.0; 2],
+            color: [1.0; 4],
         }];
         let empty_i = [0u32; 3];
         let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

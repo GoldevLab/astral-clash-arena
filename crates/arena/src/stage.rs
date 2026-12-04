@@ -1,6 +1,7 @@
 //! Three distinct 3D fighting stages ("Astral Colosseum", "Sky Sanctum", "Solar Forge")
 //! with matching 2D platform collision geometry (main deck, 0/2/3 drop-through platforms, blast zones).
 
+use crate::solid::SolidProfile;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use motor_core::{
     beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, prism_mesh, Emitter,
@@ -13,6 +14,7 @@ pub enum StageKind {
     Colosseum,
     Sanctum,
     Forge,
+    Island,
 }
 
 impl StageKind {
@@ -21,6 +23,7 @@ impl StageKind {
             StageKind::Colosseum => "Astral Colosseum",
             StageKind::Sanctum => "Sky Sanctum",
             StageKind::Forge => "Solar Forge",
+            StageKind::Island => "Sky Island",
         }
     }
 
@@ -29,6 +32,7 @@ impl StageKind {
             StageKind::Colosseum => "COLOSSEUM",
             StageKind::Sanctum => "SANCTUM",
             StageKind::Forge => "FORGE",
+            StageKind::Island => "ISLAND",
         }
     }
 
@@ -36,7 +40,8 @@ impl StageKind {
         match self {
             StageKind::Colosseum => StageKind::Sanctum,
             StageKind::Sanctum => StageKind::Forge,
-            StageKind::Forge => StageKind::Colosseum,
+            StageKind::Forge => StageKind::Island,
+            StageKind::Island => StageKind::Colosseum,
         }
     }
 }
@@ -62,6 +67,10 @@ pub struct StageGeometry {
     pub main_floor: Platform,
     pub platforms: Vec<Platform>,
     pub blast: BlastZones,
+    /// Exact rock collision for stages built from a 3D model. When present it replaces the
+    /// flat `main_floor` for walking, landing, walls and head bumps; `main_floor` then only
+    /// describes the walkable deck for the AI.
+    pub solid: Option<SolidProfile>,
 }
 
 impl Default for StageGeometry {
@@ -98,6 +107,7 @@ impl StageGeometry {
                     bottom: -8.6,
                     top: 11.8,
                 },
+                solid: None,
             },
             StageKind::Sanctum => Self {
                 kind,
@@ -129,6 +139,7 @@ impl StageGeometry {
                     bottom: -8.6,
                     top: 12.4,
                 },
+                solid: None,
             },
             StageKind::Forge => Self {
                 kind,
@@ -144,6 +155,40 @@ impl StageGeometry {
                     bottom: -8.6,
                     top: 11.8,
                 },
+                solid: None,
+            },
+            StageKind::Island => Self {
+                kind,
+                // Flat part of the deck, used by the AI to judge edges and recovery.
+                main_floor: Platform {
+                    min_x: -8.0,
+                    max_x: 8.0,
+                    y: 0.0,
+                },
+                platforms: vec![
+                    Platform {
+                        min_x: -5.9,
+                        max_x: -2.7,
+                        y: 2.15,
+                    },
+                    Platform {
+                        min_x: 2.7,
+                        max_x: 5.9,
+                        y: 2.15,
+                    },
+                    Platform {
+                        min_x: -1.7,
+                        max_x: 1.7,
+                        y: 3.95,
+                    },
+                ],
+                blast: BlastZones {
+                    left: -16.0,
+                    right: 16.0,
+                    bottom: -13.5,
+                    top: 12.6,
+                },
+                solid: Some(crate::island::solid_profile()),
             },
         }
     }
@@ -152,6 +197,9 @@ impl StageGeometry {
 /// Builds the selected 3D arena with distinct deck silhouette, platforms, monument backdrop,
 /// fire braziers, crystals, lighting, and starry sky atmosphere.
 pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
+    if geom.kind == StageKind::Island {
+        return crate::island::build_island_scene(geom);
+    }
     let slab_mesh = beveled_slab_mesh(0.06, 0.16);
     let pillar_mesh = prism_mesh(8, 0.84);
     let spire_mesh = prism_mesh(6, 0.25);
@@ -240,7 +288,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 floor_fog: false,
             },
         ),
-        StageKind::Forge => (
+        StageKind::Forge | StageKind::Island => (
             Vec4::new(0.12, 0.10, 0.11, 1.0),
             Vec4::new(0.085, 0.065, 0.070, 1.0),
             Vec4::new(0.055, 0.040, 0.045, 1.0),
@@ -491,7 +539,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 primary_glow,
             ));
         }
-        StageKind::Forge => {
+        StageKind::Forge | StageKind::Island => {
             // Monumental twin furnace towers + glowing magma core monolith
             for &side in &[-1.0_f32, 1.0] {
                 let px = side * 5.6;
@@ -627,5 +675,6 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
         sun,
         sky,
         emitters,
+        shadow_bounds: None,
     }
 }

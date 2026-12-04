@@ -8,7 +8,9 @@ pub mod camera;
 pub mod combat;
 pub mod fighter;
 pub mod gamepad;
+pub mod island;
 pub mod session;
+pub mod solid;
 pub mod stage;
 pub mod ui_screens;
 
@@ -34,7 +36,7 @@ use crate::combat::{resolve_combat, CombatEvent};
 use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
 use crate::gamepad::{GamepadManager, PadActions};
 use crate::session::Session;
-use crate::stage::{build_epic_stage, StageGeometry};
+use crate::stage::{build_epic_stage, StageGeometry, StageKind};
 use crate::ui_screens::{
     build_ui, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton, TouchControl, UiAction,
     UiModel,
@@ -1580,7 +1582,7 @@ impl ApplicationHandler<InitEvent> for AppRunner {
         {
             let mut progress = |_p: f32, _msg: &str| {};
             let res = pollster::block_on(async move {
-                let stage = StageGeometry::default();
+                let stage = StageGeometry::for_kind(StageKind::Island);
                 let scene = build_epic_stage(&stage);
                 let mut session = Session::open(display, window.clone(), &scene).await?;
                 let assets = load_all_assets(
@@ -1635,7 +1637,7 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                 let mut progress = |p: f32, msg: &str| report_web_progress(p, msg);
                 let res: Result<(Session, ArenaWorld)> = async {
                     report_web_progress(0.02, "Initializing WebGPU...");
-                    let stage = StageGeometry::default();
+                    let stage = StageGeometry::for_kind(StageKind::Island);
                     let scene = build_epic_stage(&stage);
                     let mut session = Session::open(display, window.clone(), &scene).await?;
                     let assets = load_all_assets(None, None, &mut progress).await?;

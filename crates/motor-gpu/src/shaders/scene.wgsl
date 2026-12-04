@@ -11,6 +11,8 @@ struct MeshIn {
     @location(5) c2: vec4f,
     @location(6) c3: vec4f,
     @location(7) color: vec4f,
+    // Per vertex linear albedo, multiplied into the instance color (white for plain meshes).
+    @location(8) vcolor: vec4f,
 }
 
 struct GroundIn {
@@ -70,7 +72,7 @@ fn vs_mesh(in: MeshIn) -> LitOut {
     out.clip = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normal_matrix * in.normal;
-    out.color = in.color;
+    out.color = vec4f(in.color.rgb * in.vcolor.rgb, in.color.a);
     return out;
 }
 
@@ -141,7 +143,9 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4f {
         // Floating arena: blend smoothly down into deep twilight abyss + subtle starry shimmer.
         let down = smoothstep(0.02, -0.35, dir.y);
         color = mix(color, frame.sky_abyss.rgb, down);
-        let sky_mask = smoothstep(-0.18, 0.16, dir.y) * (1.0 - toward_sun);
+        // Daylight skies (bright zenith) wash the stars out.
+        let night = 1.0 - smoothstep(0.12, 0.35, dot(frame.sky_zenith.rgb, vec3f(0.3333)));
+        let sky_mask = smoothstep(-0.18, 0.16, dir.y) * (1.0 - toward_sun) * night;
         if (sky_mask > 0.01) {
             let cell_a = dir * 115.0;
             let id_a = floor(cell_a);

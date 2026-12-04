@@ -164,6 +164,18 @@ fn render_all_arena_screens() {
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_forge.png"));
 
+    // 2d. Sky Island: the model-based stage with exact rock collision.
+    world.apply_action(UiAction::CycleStage, &mut engine, &device, &queue);
+    assert_eq!(world.stage.kind, StageKind::Island);
+    assert!(world.stage.solid.is_some());
+    world.mode = MatchMode::VsCpu;
+    world.begin_match(&mut engine, &device, &queue, true);
+    for _ in 0..90 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_island.png"));
+
     world.apply_action(UiAction::CycleStage, &mut engine, &device, &queue);
     assert_eq!(world.stage.kind, StageKind::Colosseum);
     world.mode = MatchMode::VsCpu;

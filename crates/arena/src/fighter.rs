@@ -7,11 +7,16 @@ use glam::{Mat4, Quat, Vec3};
 use motor_core::{Avatar, HumanBone, HumanoidClip, HumanoidPose, Rig, SpringSim, Transform};
 use serde::{Deserialize, Serialize};
 
+use crate::solid::SolidProfile;
 use crate::stage::StageGeometry;
 
 pub const STEP: f32 = 1.0 / 60.0;
 pub const HEIGHT: f32 = 1.65;
 const GRAVITY: f32 = 28.0;
+/// Half the width of the fighter's body against rock walls.
+const SOLID_HALF_WIDTH: f32 = 0.28;
+/// Tallest bump a fighter walks or drops onto without it counting as a wall.
+const SOLID_STEP_UP: f32 = 0.55;
 const GROUND_RESPONSE: f32 = 22.0;
 const AIR_RESPONSE: f32 = 8.0;
 const BLEND: f32 = 0.07;
@@ -227,6 +232,15 @@ pub struct Capsule {
     pub a: Vec3,
     pub b: Vec3,
     pub radius: f32,
+}
+
+/// What happened while moving against a rock profile this step.
+#[derive(Default)]
+struct SolidMove {
+    /// Surface height the fighter came down on.
+    landed: Option<f32>,
+    /// `(direction, ledge_top)` when a wall stopped the horizontal move.
+    wall: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -520,6 +534,100 @@ impl Fighter {
         };
         self.step_actions_and_physics(stage, ctrl, dt);
         self.animate(avatar, clips, dt);
+    }
+
+    /// Moves the body for one step against the rock profile of a model-based stage:
+    /// slope following, walls, walk-off, landing on the surface and bumping the underside.
+    fn move_on_solid(&mut self, solid: &SolidProfile, prev: Vec3, dt: f32) -> SolidMove {
+        let mut out = SolidMove::default();
+        let mut pos = prev;
+        let on_rock = self.body.grounded && !self.body.on_platform;
+
+        let dx = self.body.velocity.x * dt;
+        if dx != 0.0 {
+            let dir = dx.signum();
+            let nx = pos.x + dx;
+            let lead = nx + dir * SOLID_HALF_WIDTH;
+            let body_blocked = [0.55, 1.1, HEIGHT - 0.1]
+                .iter()
+                .any(|h| solid.is_solid(lead, pos.y + h));
+            let mut blocked = body_blocked;
+            if on_rock {
+                match solid.top_at(nx) {
+                    Some(t) => {
+                        let allow = 1.25 * dx.abs() + 0.12;
+                        if body_blocked || t - pos.y > allow {
+                            blocked = true;
+                        } else {
+                            pos.x = nx;
+                            if pos.y - t > allow {
+                                // The ground falls away faster than a walkable slope.
+                                self.body.grounded = false;
+                            } else {
+                                pos.y = t;
+                            }
+                        }
+                    }
+                    None => {
+                        pos.x = nx;
+                        self.body.grounded = false;
+                    }
+                }
+            } else if !blocked {
+                pos.x = nx;
+            }
+            if blocked {
+                let ledge_top = solid
+                    .top_between(
+                        pos.x + dir * SOLID_HALF_WIDTH,
+                        pos.x + dir * (SOLID_HALF_WIDTH + 0.5),
+                    )
+                    .unwrap_or(pos.y);
+                out.wall = Some((dir, ledge_top));
+                self.body.velocity.x = 0.0;
+            }
+        }
+        if on_rock && self.body.grounded {
+            if let Some(t) = solid.top_at(pos.x) {
+                if (t - pos.y).abs() <= SOLID_STEP_UP {
+                    pos.y = t;
+                }
+            }
+        }
+
+        if !self.body.grounded {
+            let vy = self.body.velocity.y;
+            let mut ny = pos.y + vy * dt;
+            if vy > 0.0 {
+                if let (Some(bottom), Some(top)) = (solid.bottom_at(pos.x), solid.top_at(pos.x)) {
+                    let head_prev = pos.y + HEIGHT;
+                    if bottom < top - 0.05 && head_prev <= bottom + 0.05 && ny + HEIGHT > bottom {
+                        ny = bottom - HEIGHT;
+                        self.body.velocity.y = 0.0;
+                    }
+                }
+            } else if let (Some(top), Some(bottom)) = (solid.top_at(pos.x), solid.bottom_at(pos.x))
+            {
+                if top > bottom + 0.05 && ny <= top && pos.y >= top - SOLID_STEP_UP {
+                    out.landed = Some(top);
+                    ny = top;
+                }
+            }
+            pos.y = ny;
+
+            // Never leave the body inside the rock: pop up onto the surface or undo the move.
+            if out.landed.is_none() && solid.is_solid(pos.x, pos.y + 0.05) {
+                match solid.top_at(pos.x) {
+                    Some(top) if top - pos.y <= 1.0 && self.body.velocity.y <= 0.0 => {
+                        pos.y = top;
+                        out.landed = Some(top);
+                    }
+                    _ => pos = prev,
+                }
+            }
+        }
+        self.body.position = pos;
+        out
     }
 
     fn step_actions_and_physics(&mut self, stage: &StageGeometry, input: Input, dt: f32) {
@@ -823,11 +931,20 @@ impl Fighter {
             self.body.velocity.y -= grav * dt;
         }
 
-        self.body.position.x += self.body.velocity.x * dt;
-        self.body.position.y += self.body.velocity.y * dt;
+        let mut solid_landed: Option<f32> = None;
+        let mut solid_wall: Option<(f32, f32)> = None;
+        if let Some(solid) = stage.solid.as_ref() {
+            let moved = self.move_on_solid(solid, prev_pos, dt);
+            solid_landed = moved.landed;
+            solid_wall = moved.wall;
+        } else {
+            self.body.position.x += self.body.velocity.x * dt;
+            self.body.position.y += self.body.velocity.y * dt;
+        }
 
-        // Check if still supported when walking off a ledge.
-        if self.body.grounded {
+        // Check if still supported when walking off a ledge. Rock stages resolve this
+        // themselves while moving; only soft platforms need the check there.
+        if self.body.grounded && (stage.solid.is_none() || self.body.on_platform) {
             let floor_x_ok = if self.body.on_platform {
                 stage.platforms.iter().any(|p| {
                     (self.body.position.y - p.y).abs() < 0.05
@@ -848,7 +965,10 @@ impl Fighter {
         if !self.body.grounded && self.body.velocity.y <= 0.0 {
             let mut landed: Option<(f32, bool)> = None;
             let main = stage.main_floor;
-            if self.body.position.x >= main.min_x - 0.2
+            if let Some(y) = solid_landed {
+                landed = Some((y, false));
+            } else if stage.solid.is_none()
+                && self.body.position.x >= main.min_x - 0.2
                 && self.body.position.x <= main.max_x + 0.2
                 && prev_pos.y >= main.y - 0.06
                 && self.body.position.y <= main.y
@@ -904,7 +1024,30 @@ impl Fighter {
                     self.anim_time = 0.0;
                     self.burst_dust = Some((self.body.position, 0.0, 6));
                 }
-            } else if !self.body.grounded
+            } else if let (true, Some((dir, ledge_top))) = (stage.solid.is_some(), solid_wall) {
+                // Rock stages: pulling up over any ledge within reach of the fighter's hands.
+                let rise = ledge_top - self.body.position.y;
+                if !in_stun
+                    && !in_attack
+                    && self.ledge_cooldown <= 0.0
+                    && rise > 0.05
+                    && rise <= 1.3
+                {
+                    let edge_x = self.body.position.x + dir * SOLID_HALF_WIDTH;
+                    self.body.position.y = ledge_top + 0.05;
+                    self.body.velocity = Vec3::new(dir * 3.8, 7.6, 0.0);
+                    self.body.face_right = dir > 0.0;
+                    self.body.air_jumps = 1;
+                    self.body.air_dodges = 1;
+                    self.invuln = self.invuln.max(0.28);
+                    self.ledge_cooldown = 0.65;
+                    self.action = Action::Jump;
+                    self.anim_time = 0.0;
+                    self.burst_dust = Some((Vec3::new(edge_x, ledge_top, 0.0), -dir, 7));
+                    self.sfx_ledge = true;
+                }
+            } else if stage.solid.is_none()
+                && !self.body.grounded
                 && !in_stun
                 && !in_attack
                 && self.ledge_cooldown <= 0.0
@@ -1944,5 +2087,149 @@ mod tests {
             "charged smash should exceed uncharged base damage: {}",
             fighters[1].percent
         );
+    }
+
+    fn island_fighter(x: f32) -> (Fighter, StageGeometry) {
+        let avatar = dummy_avatar();
+        let stage = StageGeometry::for_kind(crate::stage::StageKind::Island);
+        let f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            x,
+            true,
+        )
+        .unwrap();
+        (f, stage)
+    }
+
+    #[test]
+    fn island_fighter_follows_the_deck_surface_exactly() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = island_fighter(-6.0);
+        let solid = stage.solid.as_ref().unwrap();
+        let run = Input {
+            move_x: 1.0,
+            ..Input::default()
+        };
+        let mut steps = 0;
+        while f.body.position.x < 6.5 && steps < 1200 {
+            f.step(&avatar, &clips, &stage, run, STEP, true);
+            steps += 1;
+            assert!(
+                f.body.grounded,
+                "fell off the deck at x={}",
+                f.body.position.x
+            );
+            let top = solid.top_at(f.body.position.x).unwrap();
+            assert!(
+                (f.body.position.y - top).abs() < 0.02,
+                "feet {} not on surface {} at x={}",
+                f.body.position.y,
+                top,
+                f.body.position.x
+            );
+        }
+        assert!(f.body.position.x >= 6.5, "never crossed the deck");
+    }
+
+    #[test]
+    fn island_fighter_walks_off_the_tip_and_falls() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = island_fighter(7.0);
+        let run = Input {
+            move_x: 1.0,
+            ..Input::default()
+        };
+        for _ in 0..240 {
+            f.step(&avatar, &clips, &stage, run, STEP, true);
+        }
+        assert!(!f.body.grounded);
+        assert!(
+            f.body.position.y < -3.0,
+            "should be falling, y={}",
+            f.body.position.y
+        );
+    }
+
+    #[test]
+    fn island_hull_blocks_a_fighter_rising_from_below() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = island_fighter(0.0);
+        let solid = stage.solid.as_ref().unwrap();
+        let bottom = solid.bottom_at(0.0).unwrap();
+        f.body.grounded = false;
+        f.body.position = Vec3::new(0.0, bottom - 4.0, 0.0);
+        f.body.velocity = Vec3::new(0.0, 9.0, 0.0);
+        f.body.air_jumps = 0;
+        let mut highest: f32 = f32::MIN;
+        for _ in 0..90 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            highest = highest.max(f.body.position.y + HEIGHT);
+        }
+        assert!(
+            highest <= bottom + 0.06,
+            "head went through the hull: {highest} > {bottom}"
+        );
+        assert!(!solid.is_solid(f.body.position.x, f.body.position.y + 0.8));
+    }
+
+    #[test]
+    fn island_wall_stops_a_fighter_flying_into_the_hull() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = island_fighter(0.0);
+        let solid = stage.solid.as_ref().unwrap();
+        f.body.grounded = false;
+        f.body.air_jumps = 0;
+        f.body.position = Vec3::new(-9.5, -4.5, 0.0);
+        f.body.velocity = Vec3::new(5.0, 0.0, 0.0);
+        let run = Input {
+            move_x: 1.0,
+            ..Input::default()
+        };
+        for _ in 0..120 {
+            f.step(&avatar, &clips, &stage, run, STEP, true);
+            for h in [0.2, 0.8, 1.4] {
+                assert!(
+                    !solid.is_solid(f.body.position.x, f.body.position.y + h),
+                    "body inside rock at ({}, {})",
+                    f.body.position.x,
+                    f.body.position.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn island_ledge_pull_up_returns_a_fighter_to_the_deck() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = island_fighter(0.0);
+        let solid = stage.solid.as_ref().unwrap();
+        let tip = solid.min_x();
+        f.body.grounded = false;
+        f.body.air_jumps = 0;
+        f.body.position = Vec3::new(tip - 0.6, solid.top_at(tip + 0.4).unwrap() - 0.6, 0.0);
+        f.body.velocity = Vec3::new(2.5, -1.0, 0.0);
+        let right = Input {
+            move_x: 1.0,
+            ..Input::default()
+        };
+        let mut vaulted = false;
+        for _ in 0..240 {
+            let input = if vaulted { Input::default() } else { right };
+            f.step(&avatar, &clips, &stage, input, STEP, true);
+            vaulted |= f.sfx_ledge;
+        }
+        assert!(vaulted, "never pulled up over the ledge");
+        assert!(
+            f.body.grounded,
+            "should end up standing, pos {:?}",
+            f.body.position
+        );
+        assert!(f.body.position.y > -0.6);
     }
 }
