@@ -367,6 +367,14 @@ pub fn resolve_combat(
         if fighters[idx].is_alive() {
             let tick = fighters[idx].fx_tick;
             bursts.extend(fx::aura(kit, fighters[idx].body.position, tick));
+            if fighters[idx].is_shielding() {
+                bursts.extend(fx::shield(
+                    kit,
+                    fighters[idx].body.position + Vec3::Y * 0.9,
+                    fighters[idx].shield_fraction(),
+                    tick,
+                ));
+            }
         }
 
         if !fighters[idx].is_alive() {

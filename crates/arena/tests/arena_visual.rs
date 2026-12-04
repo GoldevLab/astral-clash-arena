@@ -240,7 +240,18 @@ fn render_all_arena_screens() {
             engine.spawn_burst(&queue, b);
         }
     }
-    for _ in 0..7 {
+    for t in 0..7 {
+        // Shield bubbles: full on the left pair, nearly broken on the right pair.
+        for (i, kit) in [Kit::Blade, Kit::Fox, Kit::Sentinel, Kit::Striker]
+            .into_iter()
+            .enumerate()
+        {
+            let frac = if i < 2 { 1.0 } else { 0.2 };
+            let centre = Vec3::new(-6.0 + i as f32 * 4.0, 3.6, 0.0);
+            for b in fx::shield(kit, centre, frac, t) {
+                engine.spawn_burst(&queue, &b);
+            }
+        }
         let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
         engine.render(&device, &queue, &frame, &view);
     }

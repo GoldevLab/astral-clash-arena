@@ -1,4 +1,4 @@
-const CACHE_NAME = "astral-clash-v19";
+const CACHE_NAME = "astral-clash-v20";
 
 const PRECACHE_URLS = [
   "./",

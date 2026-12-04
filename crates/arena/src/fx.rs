@@ -675,6 +675,47 @@ fn aura_raw(kit: Kit, pos: Vec3, tick: u32) -> Option<Burst> {
     })
 }
 
+/// Shield bubble: a soft haze plus a rim of bright dots, in the kit color. It shrinks and
+/// turns red as the shield wears down. Call every frame while shielding.
+fn shield_raw(kit: Kit, center: Vec3, fraction: f32, tick: u32) -> Vec<Burst> {
+    let (hot, cool, accent) = palette(kit);
+    let f = fraction.clamp(0.0, 1.0);
+    let danger = Vec3::new(1.0, 0.12, 0.1);
+    let tint = |c: Vec3| danger.lerp(c, (f * 1.6).min(1.0));
+    let radius = 0.5 + 0.4 * f;
+    let mut out = vec![Burst {
+        radius: radius * 0.8,
+        life: 0.1,
+        size_start: radius * 1.1,
+        size_end: radius * 1.1,
+        emissive: 2.4,
+        opacity: 0.3,
+        color_start: tint(cool),
+        color_end: tint(cool),
+        count: 3,
+        ..base(center)
+    }];
+    let dots = 22;
+    let spin = tick as f32 * 0.09;
+    for i in 0..dots {
+        let a = spin + i as f32 / dots as f32 * std::f32::consts::TAU;
+        let p = center + Vec3::new(a.cos() * radius, a.sin() * radius * 1.12, 0.0);
+        out.push(Burst {
+            radius: 0.01,
+            life: 0.12,
+            size_start: 0.08,
+            size_end: 0.06,
+            emissive: 14.0,
+            opacity: 0.95,
+            color_start: tint(hot.lerp(accent, 0.4)),
+            color_end: tint(accent),
+            count: 1,
+            ..base(p)
+        });
+    }
+    out
+}
+
 /// Bloom turns very bright particles white, so compress the high end to keep the kit colors.
 fn tone(mut b: Burst) -> Burst {
     if b.emissive > 8.0 {
@@ -715,6 +756,11 @@ pub fn projectile(kit: Kit, pos: Vec3, vel: Vec3, radius: f32, frame: u32) -> Ve
 /// Extra flair on a KO, on top of the standard blast.
 pub fn ko(kit: Kit, pos: Vec3, inward: Vec3) -> Vec<Burst> {
     toned(ko_raw(kit, pos, inward))
+}
+
+/// Shield bubble drawn around a shielding fighter (call every frame while it is up).
+pub fn shield(kit: Kit, center: Vec3, fraction: f32, tick: u32) -> Vec<Burst> {
+    toned(shield_raw(kit, center, fraction, tick))
 }
 
 /// A faint, constant aura so each fighter has a signature glow. Call every frame.
@@ -760,6 +806,8 @@ mod tests {
                 all.extend(cast(kit, kind, Vec3::ZERO, 1.0));
             }
             all.extend(aura(kit, Vec3::ZERO, 0));
+            all.extend(shield(kit, Vec3::ZERO, 1.0, 3));
+            all.extend(shield(kit, Vec3::ZERO, 0.0, 4));
             assert!(all.len() > 10);
             assert!(all.iter().all(finite), "{kit:?}");
         }
