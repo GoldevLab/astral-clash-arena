@@ -526,6 +526,7 @@ impl Fighter {
         self.pending_projectile = None;
         self.sfx_special = None;
         self.sfx_grab = false;
+        self.run_dust_cd = 0.0;
         self.anim_time = 0.0;
         self.last_hit_swing = 0;
         self.last_evaded_swing = 0;
@@ -1018,18 +1019,21 @@ impl Fighter {
             } else {
                 MoveKind::SpecialN
             };
-            if wish != 0.0 {
-                self.body.face_right = wish > 0.0;
-            }
-            self.attack_charge = 0.0;
-            let dir = if self.body.face_right { 1.0 } else { -1.0 };
-            match kind {
-                MoveKind::SpecialS => {
-                    self.body.velocity.x = dir * self.spec.kit.dash_speed();
-                    self.burst_dust = Some((self.body.position, -dir, 8));
+            // Up special is once per airtime: refuse a second attempt so it does not
+            // lock the fighter into endlag with no recovery boost.
+            let refuse_up = kind == MoveKind::SpecialU && self.special_up_used;
+            if !refuse_up {
+                if wish != 0.0 {
+                    self.body.face_right = wish > 0.0;
                 }
-                MoveKind::SpecialU => {
-                    if !self.special_up_used {
+                self.attack_charge = 0.0;
+                let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                match kind {
+                    MoveKind::SpecialS => {
+                        self.body.velocity.x = dir * self.spec.kit.dash_speed();
+                        self.burst_dust = Some((self.body.position, -dir, 8));
+                    }
+                    MoveKind::SpecialU => {
                         self.special_up_used = true;
                         self.body.velocity.y = self.spec.kit.up_speed();
                         self.body.velocity.x = wish * 3.2;
@@ -1037,20 +1041,20 @@ impl Fighter {
                         self.body.on_platform = false;
                         self.burst_ring = Some(self.body.position + Vec3::Y * 0.4);
                     }
+                    MoveKind::Grab => self.body.velocity.x *= 0.4,
+                    _ => self.body.velocity.x *= 0.3,
                 }
-                MoveKind::Grab => self.body.velocity.x *= 0.4,
-                _ => self.body.velocity.x *= 0.3,
-            }
-            let swing_id = self.alloc_swing_id();
-            self.action = Action::Attack {
-                kind,
-                timer: 0.0,
-                swing_id,
-            };
-            self.anim_time = 0.0;
-            self.sfx_swing = Some(!matches!(kind, MoveKind::Grab));
-            if kind != MoveKind::Grab {
-                self.sfx_special = Some(self.spec.kit.move_name(kind));
+                let swing_id = self.alloc_swing_id();
+                self.action = Action::Attack {
+                    kind,
+                    timer: 0.0,
+                    swing_id,
+                };
+                self.anim_time = 0.0;
+                self.sfx_swing = Some(!matches!(kind, MoveKind::Grab));
+                if kind != MoveKind::Grab {
+                    self.sfx_special = Some(self.spec.kit.move_name(kind));
+                }
             }
         } else if can_act && want_attack {
             self.buf_attack = 0.0;
@@ -1449,6 +1453,11 @@ impl Fighter {
         id
     }
 
+    /// Whether the fighter still has their up special for this airtime.
+    pub fn can_up_special(&self) -> bool {
+        !self.special_up_used
+    }
+
     /// True during the active window of a counter stance, which negates melee hits.
     pub fn is_countering(&self) -> bool {
         let data = MoveKind::SpecialD.data();
@@ -1474,6 +1483,9 @@ impl Fighter {
     /// Becomes the held fighter: no control, no shield, pinned by the grabber.
     pub fn get_grabbed(&mut self, seconds: f32) {
         self.grabbed_timer = seconds;
+        self.holding_timer = 0.0;
+        self.grab_throw = None;
+        self.grab_pummel = false;
         self.shielding = false;
         self.attack_charge = 0.0;
         self.body.velocity = Vec3::ZERO;
@@ -2901,11 +2913,16 @@ mod tests {
         f.step(&avatar, &clips, &stage, up, STEP, true);
         assert!(f.body.velocity.y > 8.0);
         assert!(!f.body.grounded);
-        // Back in the air with the move spent: no second boost.
+        // Back in the air with the move spent: refuse a second attempt entirely.
         f.action = Action::Fall;
         f.body.velocity.y = -3.0;
         f.step(&avatar, &clips, &stage, up, STEP, true);
         assert!(f.body.velocity.y < 0.0, "vy {}", f.body.velocity.y);
+        assert!(
+            matches!(f.action, Action::Fall),
+            "spent up-special must not start endlag"
+        );
+        assert!(!f.can_up_special());
     }
 
     #[test]
@@ -3097,6 +3114,7 @@ mod tests {
             (ThrowDir::Forward, 1),
             (ThrowDir::Back, -1),
             (ThrowDir::Up, 0),
+            (ThrowDir::Down, -2),
         ] {
             let ([mut att, mut def], _stage, _avatar) = duel(Kit::Blade, 0.9);
             att.start_holding(2.0);
@@ -3109,11 +3127,20 @@ mod tests {
             assert_eq!(fighters[0].holding_timer, 0.0);
             assert_eq!(fighters[1].grabbed_timer, 0.0);
             let v = fighters[1].body.velocity;
-            assert!(v.y > 1.0);
             match check {
-                1 => assert!(v.x > 1.0),
-                -1 => assert!(v.x < -1.0),
-                _ => assert!(v.x.abs() < 1.5),
+                1 => {
+                    assert!(v.y > 1.0);
+                    assert!(v.x > 1.0);
+                }
+                -1 => {
+                    assert!(v.y > 1.0);
+                    assert!(v.x < -1.0);
+                }
+                0 => {
+                    assert!(v.y > 1.0);
+                    assert!(v.x.abs() < 1.5);
+                }
+                _ => assert!(v.y < -1.0, "down throw should spike, vy={}", v.y),
             }
         }
     }

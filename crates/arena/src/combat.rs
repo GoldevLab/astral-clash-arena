@@ -182,7 +182,12 @@ pub fn resolve_combat(
     for (att, def, kind, swing_id, contact) in hits {
         if kind == MoveKind::Grab {
             // A grab beats the shield, and never damages by itself.
-            if fighters[att].holding_timer <= 0.0 && fighters[def].grabbed_timer <= 0.0 {
+            // Mutual grabs in the same frame: the first resolved grab wins; the other is ignored.
+            if fighters[att].holding_timer <= 0.0
+                && fighters[att].grabbed_timer <= 0.0
+                && fighters[def].holding_timer <= 0.0
+                && fighters[def].grabbed_timer <= 0.0
+            {
                 fighters[att].start_holding(GRAB_HOLD);
                 fighters[def].get_grabbed(GRAB_HOLD);
                 let accent = Vec3::from_array(fighters[att].spec.accent);

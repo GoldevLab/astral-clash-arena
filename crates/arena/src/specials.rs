@@ -352,7 +352,8 @@ pub fn resolve_grabs(fighters: &mut [Fighter; 2], bursts: &mut Vec<Burst>, dt: f
             ThrowDir::Forward => (38.0_f32, 8.5, 6.0, 1.0),
             ThrowDir::Back => (38.0, 9.5, 7.0, -1.0),
             ThrowDir::Up => (86.0, 8.5, 5.0, 1.0),
-            ThrowDir::Down => (70.0, 6.5, 5.0, 1.0),
+            // Negative angle so the victim is spiked / buried toward the ground.
+            ThrowDir::Down => (-55.0, 6.5, 5.0, 1.0),
         };
         let damage = damage * fighters[att].spec.power;
         let new_pct = fighters[def].percent + damage;

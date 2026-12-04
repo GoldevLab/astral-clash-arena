@@ -115,8 +115,12 @@ impl CpuBrain {
                 input.jump = true;
                 self.jump_cooldown = 0.28;
             }
-            // Out of jumps and sinking: use the up special to get back.
-            if pos.y < -0.4 && me.body.velocity.y < -1.0 && me.body.air_jumps == 0 {
+            // Out of jumps and sinking: use the up special to get back (once per airtime).
+            if pos.y < -0.4
+                && me.body.velocity.y < -1.0
+                && me.body.air_jumps == 0
+                && me.can_up_special()
+            {
                 input.special = true;
                 input.up = true;
             }
