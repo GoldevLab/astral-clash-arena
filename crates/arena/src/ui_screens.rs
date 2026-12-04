@@ -1074,9 +1074,15 @@ fn draw_fight(
 
     // 5. Optional Touch Pad for mobile/tablet PWA users
     if model.show_touch_pad {
-        let bsize = 60.0 * s;
-        let pad = 20.0 * s;
-        let bottom = h - 122.0 * s;
+        let bsize = 58.0 * s;
+        let pad = 16.0 * s;
+        let hud_right_edge = w * 0.70 + card_w * 0.5;
+        let pad_left_edge = w - pad - bsize * 2.0 - 14.0 * s;
+        let bottom = if pad_left_edge < hud_right_edge + 12.0 * s {
+            bot_y - bsize - 18.0 * s
+        } else {
+            h - 122.0 * s
+        };
         let mut add_t = |x: f32, y: f32, label: &str, col: [f32; 4], control: TouchControl| {
             let r = UiRect::new(x, y, bsize, bsize);
             list.rounded_rect(
@@ -1102,21 +1108,21 @@ fn draw_fight(
         };
         add_t(pad, bottom - bsize * 0.5, "<", P1_COL, TouchControl::Left);
         add_t(
-            pad + bsize + 14.0 * s,
+            pad + bsize + 12.0 * s,
             bottom - bsize * 0.5,
             ">",
             P1_COL,
             TouchControl::Right,
         );
         add_t(
-            w - pad - bsize * 2.0 - 16.0 * s,
+            w - pad - bsize * 2.0 - 14.0 * s,
             bottom - bsize - 10.0 * s,
             "DODGE",
             [0.35, 0.92, 1.0, 1.0],
             TouchControl::Dodge,
         );
         add_t(
-            w - pad - bsize * 2.0 - 16.0 * s,
+            w - pad - bsize * 2.0 - 14.0 * s,
             bottom + 6.0 * s,
             "DROP",
             MUTED,
