@@ -363,6 +363,8 @@ pub struct Fighter {
     buf_attack: f32,
     buf_jump: f32,
     buf_dodge: f32,
+    buf_special: f32,
+    buf_grab: f32,
     shielding: bool,
     shield_hp: f32,
     shield_broken: bool,
@@ -441,6 +443,8 @@ impl Fighter {
             buf_attack: 0.0,
             buf_jump: 0.0,
             buf_dodge: 0.0,
+            buf_special: 0.0,
+            buf_grab: 0.0,
             shielding: false,
             shield_hp: SHIELD_MAX,
             shield_broken: false,
@@ -511,6 +515,8 @@ impl Fighter {
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
+        self.buf_special = 0.0;
+        self.buf_grab = 0.0;
         self.shielding = false;
         self.shield_hp = SHIELD_MAX;
         self.shield_broken = false;
@@ -617,10 +623,18 @@ impl Fighter {
             if input.jump {
                 self.buf_jump = INPUT_BUFFER;
             }
+            if input.special {
+                self.buf_special = INPUT_BUFFER;
+            }
+            if input.grab {
+                self.buf_grab = INPUT_BUFFER;
+            }
         } else {
             self.buf_dodge = 0.0;
             self.buf_attack = 0.0;
             self.buf_jump = 0.0;
+            self.buf_special = 0.0;
+            self.buf_grab = 0.0;
         }
         if self.hitlag > 0.0 {
             self.hitlag = (self.hitlag - dt).max(0.0);
@@ -973,12 +987,16 @@ impl Fighter {
         let want_dodge = roll_press || roll_from_shield || self.buf_dodge > 0.0;
         let want_attack = (input.attack || self.buf_attack > 0.0) && !shield_ok;
         let want_jump = input.jump || self.buf_jump > 0.0;
+        let want_special = input.special || self.buf_special > 0.0;
+        let want_grab = (input.grab || self.buf_grab > 0.0) && self.body.grounded;
 
         // Initiate dodge (roll on ground or directional air-dodge).
         if can_act && want_dodge && (self.body.grounded || self.body.air_dodges > 0) {
             self.buf_dodge = 0.0;
             self.buf_attack = 0.0;
             self.buf_jump = 0.0;
+            self.buf_special = 0.0;
+            self.buf_grab = 0.0;
             let air = !self.body.grounded;
             if air {
                 self.body.air_dodges -= 1;
@@ -1005,10 +1023,12 @@ impl Fighter {
             self.action = Action::Dodge { timer: 0.0, air };
             self.anim_time = 0.0;
             self.sfx_dodge = true;
-        } else if can_act && (input.special || (input.grab && self.body.grounded)) {
+        } else if can_act && (want_special || want_grab) {
             self.buf_attack = 0.0;
             self.buf_jump = 0.0;
-            let kind = if !input.special {
+            self.buf_special = 0.0;
+            self.buf_grab = 0.0;
+            let kind = if !want_special {
                 MoveKind::Grab
             } else if input.up {
                 MoveKind::SpecialU
@@ -1059,6 +1079,8 @@ impl Fighter {
         } else if can_act && want_attack {
             self.buf_attack = 0.0;
             self.buf_jump = 0.0;
+            self.buf_special = 0.0;
+            self.buf_grab = 0.0;
             let kind = if !self.body.grounded {
                 if input.down {
                     MoveKind::Dair
@@ -1204,6 +1226,8 @@ impl Fighter {
         self.buf_dodge = (self.buf_dodge - dt).max(0.0);
         self.buf_attack = (self.buf_attack - dt).max(0.0);
         self.buf_jump = (self.buf_jump - dt).max(0.0);
+        self.buf_special = (self.buf_special - dt).max(0.0);
+        self.buf_grab = (self.buf_grab - dt).max(0.0);
 
         let prev_pos = self.body.position;
         if self.body.grounded {
@@ -1437,6 +1461,8 @@ impl Fighter {
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
+        self.buf_special = 0.0;
+        self.buf_grab = 0.0;
         self.action = if tumble {
             Action::Tumble { timer: hitstun }
         } else {
@@ -1553,6 +1579,8 @@ impl Fighter {
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
+        self.buf_special = 0.0;
+        self.buf_grab = 0.0;
         self.action = Action::Hitstun { timer: 0.9 };
         self.anim_time = 0.0;
         true
@@ -1567,6 +1595,8 @@ impl Fighter {
         self.hitlag = hitlag;
         self.flash_timer = hitlag + 0.04;
         self.buf_attack = 0.0;
+        self.buf_special = 0.0;
+        self.buf_grab = 0.0;
         self.action = if self.body.grounded {
             Action::Land { timer: 0.14 }
         } else {
@@ -2374,6 +2404,73 @@ mod tests {
             f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
         assert!(matches!(f.action, Action::Attack { .. }));
+    }
+
+    #[test]
+    fn input_buffer_fires_special_and_grab_after_landing() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.action = Action::Land { timer: 0.06 };
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                special: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(matches!(f.action, Action::Land { .. }));
+        for _ in 0..4 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(matches!(
+            f.action,
+            Action::Attack {
+                kind: MoveKind::SpecialN,
+                ..
+            }
+        ));
+
+        let mut g = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        g.action = Action::Land { timer: 0.06 };
+        g.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                grab: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        for _ in 0..4 {
+            g.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(matches!(
+            g.action,
+            Action::Attack {
+                kind: MoveKind::Grab,
+                ..
+            }
+        ));
     }
 
     #[test]

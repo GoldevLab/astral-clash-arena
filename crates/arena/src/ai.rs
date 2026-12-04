@@ -147,13 +147,19 @@ impl CpuBrain {
             let to_guard = guard_x - pos.x;
             if to_guard.abs() > 0.35 {
                 input.move_x = to_guard.signum() * 0.9;
-            } else if (foe.body.position.x - pos.x).abs() < 1.55
-                && (foe.body.position.y - pos.y).abs() < 1.5
-                && self.cooldown <= 0.0
-            {
-                input.move_x = (foe.body.position.x - pos.x).signum();
-                input.attack = true;
-                self.cooldown = 0.22;
+            } else if self.cooldown <= 0.0 {
+                let foe_dx = foe.body.position.x - pos.x;
+                let foe_dy = foe.body.position.y - pos.y;
+                if foe_dx.abs() < 1.55 && foe_dy.abs() < 1.5 {
+                    input.move_x = foe_dx.signum();
+                    input.attack = true;
+                    self.cooldown = 0.22;
+                } else if foe_dx.abs() < 3.2 && foe_dy.abs() < 1.8 && me.body.grounded {
+                    // Side special off the ledge to catch recovering foes.
+                    input.special = true;
+                    input.move_x = foe_dx.signum();
+                    self.cooldown = 0.7;
+                }
             }
             return input;
         }
@@ -207,20 +213,41 @@ impl CpuBrain {
             return input;
         }
 
-        // Specials and grabs: zone with the neutral special, grab a turtling opponent.
+        // Specials and grabs: zone with projectiles, dash in with side-B, counter or burst,
+        // and grab a turtling opponent.
         if self.cooldown <= 0.0 && me.body.grounded {
             let spec_chance = match diff {
                 Difficulty::Chill => 0.004,
-                Difficulty::Normal => 0.012,
-                Difficulty::Rival => 0.02,
+                Difficulty::Normal => 0.014,
+                Difficulty::Rival => 0.028,
             };
+            // Mid-range dash special to close space.
+            if dist_x > 1.8 && dist_x < 4.8 && dy.abs() < 1.1 && self.rand01() < spec_chance * 1.4 {
+                input.special = true;
+                input.move_x = dx.signum();
+                self.cooldown = 0.85;
+                return input;
+            }
+            // Neutral special as a zoning tool.
             if dist_x > 2.6 && dist_x < 9.0 && dy.abs() < 1.2 && self.rand01() < spec_chance {
                 input.special = true;
                 input.move_x = dx.signum() * 0.2;
                 self.cooldown = 0.9;
                 return input;
             }
-            if foe.is_shielding() && dist_x < 1.3 && self.rand01() < 0.15 {
+            // Down special: counter when the foe is swinging, otherwise a burst at point-blank.
+            if dist_x < 1.6
+                && dy.abs() < 1.2
+                && self.rand01() < spec_chance * 1.1
+                && (matches!(foe.action, Action::Attack { .. }) || dist_x < 1.15)
+            {
+                input.special = true;
+                input.down = true;
+                input.move_x = 0.0;
+                self.cooldown = 0.75;
+                return input;
+            }
+            if foe.is_shielding() && dist_x < 1.3 && self.rand01() < 0.18 {
                 input.grab = true;
                 input.move_x = 0.0;
                 self.cooldown = 0.6;
