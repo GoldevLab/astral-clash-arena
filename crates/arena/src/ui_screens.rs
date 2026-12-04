@@ -47,6 +47,8 @@ pub enum UiAction {
     CycleMode,
     CycleStage,
     CycleStocks,
+    TrainingReset,
+    TrainingCycleDummyPct,
     SelectSlot(usize), // 0 = P1, 1 = P2
     PickFighter(usize),
     RandomFighter(usize),
@@ -117,6 +119,7 @@ pub struct UiModel<'a> {
     pub sudden_death: bool,
     pub training_last_hit: f32,
     pub training_max_combo: u32,
+    pub training_dummy_pct: f32,
 
     pub intro_elapsed: f32,
     pub match_clock: f32,
@@ -272,7 +275,11 @@ pub fn build_ui(
         let tx = (model.width - tw) * 0.5;
         let ty = if model.screen == Screen::Fight {
             if model.mode == MatchMode::Training {
-                88.0 * s
+                if model.width < 620.0 {
+                    120.0 * s
+                } else {
+                    88.0 * s
+                }
             } else {
                 60.0 * s
             }
@@ -1262,12 +1269,18 @@ fn draw_fight(
                 model.training_last_hit, model.training_max_combo
             )
         } else {
-            "PRACTICE  ·  AUTO-RESPAWN  ·  TECH WITH DODGE".to_string()
+            "PRACTICE  ·  HOLD ATK: CHARGE SMASH  ·  R RESET".to_string()
         };
-        let pill_w = (measure(12.0 * s, &info) + 28.0 * s).min(w - 140.0 * s);
+        let pill_y = if w < 620.0 { 90.0 * s } else { 58.0 * s };
+        let max_pw = if w < 620.0 {
+            w - 32.0 * s
+        } else {
+            w - 140.0 * s
+        };
+        let pill_w = (measure(12.0 * s, &info) + 28.0 * s).min(max_pw);
         list.rounded_rect(
             w * 0.5 - pill_w * 0.5,
-            58.0 * s,
+            pill_y,
             pill_w,
             24.0 * s,
             12.0,
@@ -1277,7 +1290,7 @@ fn draw_fight(
         );
         list.text(
             w * 0.5,
-            64.0 * s,
+            pill_y + 6.0 * s,
             11.5 * s,
             [0.78, 0.94, 1.0, 1.0],
             Align::Center,
@@ -1312,6 +1325,42 @@ fn draw_fight(
         if model.muted { MUTED } else { GOLD },
         UiAction::ToggleMute,
     );
+    if model.mode == MatchMode::Training {
+        let dmg_label = format!("DMG: {:.0}%", model.training_dummy_pct);
+        let (reset_rect, dmg_rect) = if w < 620.0 {
+            (
+                UiRect::new(w - 196.0 * s, 54.0 * s, 74.0 * s, 30.0 * s),
+                UiRect::new(w - 116.0 * s, 54.0 * s, 100.0 * s, 30.0 * s),
+            )
+        } else {
+            (
+                UiRect::new(w - 328.0 * s, 14.0 * s, 82.0 * s, 34.0 * s),
+                UiRect::new(w - 238.0 * s, 14.0 * s, 96.0 * s, 34.0 * s),
+            )
+        };
+        button(
+            list,
+            regions,
+            model.cursor,
+            reset_rect,
+            "RESET",
+            12.0 * s,
+            false,
+            P1_COL,
+            UiAction::TrainingReset,
+        );
+        button(
+            list,
+            regions,
+            model.cursor,
+            dmg_rect,
+            &dmg_label,
+            12.0 * s,
+            false,
+            GOLD,
+            UiAction::TrainingCycleDummyPct,
+        );
+    }
     button(
         list,
         regions,
@@ -1957,7 +2006,7 @@ fn draw_controls_modal(
             12.5 * s,
             MUTED,
             Align::Left,
-            "W+Atk: Up-Air  |  S+Atk: Spike  |  Land+Dodge: Tech",
+            "Hold Atk: Charge Smash · S+Atk: Spike · Land+Dodge: Tech",
         );
         list.text(
             c1,
@@ -1965,7 +2014,7 @@ fn draw_controls_modal(
             12.0 * s,
             MUTED,
             Align::Left,
-            "Gamepad: A/Y Jump · X/B Atk · LB/RB Dodge · G Stage",
+            "Pad: A Jump · X/B Atk · LB Dodge | Training: R Reset · Y %",
         );
     } else {
         let c2 = mx + mw * 0.52;
@@ -2021,7 +2070,7 @@ fn draw_controls_modal(
             13.0 * s,
             MUTED,
             Align::Left,
-            "W+Atk: Up-Air · S+Atk: Spike · Land+Dodge: Tech · R: Random · G: Stage",
+            "Hold Atk: Charge Smash · W+Atk: Up-Air · S+Atk: Spike · Land+Dodge: Tech",
         );
         list.text(
             c1,
@@ -2029,7 +2078,7 @@ fn draw_controls_modal(
             13.0 * s,
             MUTED,
             Align::Left,
-            "Gamepad (USB/BT): Stick/D-Pad Move · A/Y Jump · X/B Atk · LB/RB Dodge · Start Pause",
+            "Gamepad: Stick Move · A/Y Jump · X/B Atk · LB Dodge | Training: R Reset · Y %",
         );
     }
 
@@ -2142,6 +2191,7 @@ mod tests {
                         sudden_death: false,
                         training_last_hit: 17.5,
                         training_max_combo: 3,
+                        training_dummy_pct: 50.0,
                         intro_elapsed: 0.0,
                         match_clock: 180.0,
                         ko_banner_timer: 0.0,
@@ -2155,7 +2205,7 @@ mod tests {
                         stage: &stage,
                     };
                     let out = build_ui(&model, &|px, txt| txt.len() as f32 * px * 0.55, &mut list);
-                    for r in out.regions {
+                    for (i, r) in out.regions.iter().enumerate() {
                         assert!(
                             r.rect.x >= 0.0
                                 && r.rect.y >= 0.0
@@ -2164,6 +2214,20 @@ mod tests {
                             "hit region out of viewport {w}x{h} ({mode:?}) on {screen:?}: {:?}",
                             r.rect
                         );
+                        for (j, r2) in out.regions.iter().enumerate().skip(i + 1) {
+                            let overlap_x =
+                                r.rect.x < r2.rect.x + r2.rect.w && r.rect.x + r.rect.w > r2.rect.x;
+                            let overlap_y =
+                                r.rect.y < r2.rect.y + r2.rect.h && r.rect.y + r.rect.h > r2.rect.y;
+                            assert!(
+                                !(overlap_x && overlap_y),
+                                "overlapping hit regions {i} ({:?}) & {j} ({:?}) in {w}x{h} ({mode:?}) on {screen:?}: {:?} vs {:?}",
+                                r.action,
+                                r2.action,
+                                r.rect,
+                                r2.rect
+                            );
+                        }
                     }
                 }
             }

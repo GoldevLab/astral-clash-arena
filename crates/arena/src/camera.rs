@@ -12,6 +12,7 @@ pub struct CameraRig {
     pub eye: Vec3,
     pub look: Vec3,
     shake_trauma: f32,
+    impact_zoom: f32,
     rng_phase: f32,
 }
 
@@ -27,6 +28,7 @@ impl CameraRig {
             eye: Vec3::new(0.0, 3.2, 13.0),
             look: Vec3::new(0.0, 1.3, 0.0),
             shake_trauma: 0.0,
+            impact_zoom: 0.0,
             rng_phase: 0.0,
         }
     }
@@ -35,10 +37,15 @@ impl CameraRig {
         self.shake_trauma = (self.shake_trauma + amount).clamp(0.0, 1.0);
     }
 
+    pub fn add_impact_zoom(&mut self, amount: f32) {
+        self.impact_zoom = (self.impact_zoom + amount).clamp(0.0, 1.0);
+    }
+
     pub fn snap_fight(&mut self) {
         self.eye = Vec3::new(0.0, 2.3, 12.2);
         self.look = Vec3::new(0.0, 1.35, 0.0);
         self.shake_trauma = 0.0;
+        self.impact_zoom = 0.0;
     }
 
     /// Orbit around the floating sanctuary for the Title & Select menus.
@@ -54,6 +61,7 @@ impl CameraRig {
         self.look = self.look.lerp(target_look, follow);
         self.eye = self.eye.lerp(target_eye, follow);
         self.shake_trauma = (self.shake_trauma - dt * 2.5).max(0.0);
+        self.impact_zoom = (self.impact_zoom - dt * 4.0).max(0.0);
     }
 
     /// Cinematic crane fly-in from the colosseum arches down into combat framing.
@@ -68,6 +76,7 @@ impl CameraRig {
         self.eye = start_eye.lerp(end_eye, s);
         self.look = start_look.lerp(end_look, s);
         self.shake_trauma = (self.shake_trauma - dt * 2.5).max(0.0);
+        self.impact_zoom = (self.impact_zoom - dt * 4.0).max(0.0);
     }
 
     /// Tracks both fighters cleanly, zooming out when apart and closing in during brawls.
@@ -89,9 +98,14 @@ impl CameraRig {
         let span_x = (max_x - min_x).max(3.4);
         let span_y = (max_y - min_y).max(2.2);
 
-        let dist = (span_x * 1.18 + span_y * 1.35 + 4.8).clamp(8.2, 18.5);
+        self.impact_zoom *= (-5.5 * dt).exp();
+        if self.impact_zoom < 0.002 {
+            self.impact_zoom = 0.0;
+        }
+        let base_dist = (span_x * 1.18 + span_y * 1.35 + 4.8).clamp(8.2, 18.5);
+        let dist = (base_dist * (1.0 - self.impact_zoom * 0.24)).clamp(6.8, 18.5);
         let target_look = Vec3::new(mid_x * 0.85, mid_y, 0.0);
-        let target_eye = target_look + Vec3::new(0.0, 0.85 + (dist - 8.2) * 0.10, dist);
+        let target_eye = target_look + Vec3::new(0.0, 0.85 + (dist - 8.2).max(0.0) * 0.10, dist);
 
         let follow = 1.0 - (-6.5 * dt).exp();
         self.look = self.look.lerp(target_look, follow);
@@ -109,6 +123,7 @@ impl CameraRig {
         self.look = self.look.lerp(target_look, follow);
         self.eye = self.eye.lerp(target_eye, follow);
         self.shake_trauma = (self.shake_trauma - dt * 3.0).max(0.0);
+        self.impact_zoom = (self.impact_zoom - dt * 4.0).max(0.0);
     }
 
     pub fn frame_view(&self, width: u32, height: u32, time: f32, dt: f32) -> FrameView {

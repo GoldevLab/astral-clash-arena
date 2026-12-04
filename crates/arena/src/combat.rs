@@ -16,8 +16,10 @@ pub enum CombatEvent {
         contact: Vec3,
         kb_dir: Vec3,
         damage: f32,
+        charge: f32,
         heavy: bool,
         meteor: bool,
+        lethal: bool,
     },
     Evade {
         evader: usize,
@@ -177,16 +179,23 @@ pub fn resolve_combat(
 
     for (att, def, kind, swing_id, contact) in hits {
         let data = kind.data();
+        let charge = if matches!(kind, MoveKind::Smash) {
+            fighters[att].attack_charge
+        } else {
+            0.0
+        };
+        let charge_mult = 1.0 + charge * 0.42;
         let power = fighters[att].spec.power;
-        let damage = data.damage * power;
+        let damage = data.damage * power * charge_mult;
         let weight = fighters[def].spec.weight.max(40.0);
         let new_pct = fighters[def].percent + damage;
 
         // Authentic Smash knockback scaling tuned for our ~15m stage & gravity=28.
         let kb_speed =
-            ((new_pct / 10.0 + new_pct * damage / 22.0) * (200.0 / (weight + 100.0)) * 0.58
+            (((new_pct / 10.0 + new_pct * damage / 22.0) * (200.0 / (weight + 100.0)) * 0.58
                 + data.base_kb)
-                * (1.0 + data.kb_scale * 0.45);
+                * (1.0 + data.kb_scale * 0.45))
+                * (1.0 + charge * 0.24);
 
         let dir_x = if fighters[att].body.face_right {
             1.0
@@ -203,10 +212,19 @@ pub fn resolve_combat(
         let kb_dir = Vec3::new(dir_x * rad.cos(), rad.sin(), 0.0).normalize();
         let kb_vel = kb_dir * kb_speed;
         let tumble = kb_speed >= 11.5 || matches!(kind, MoveKind::Dair);
+        let meteor = matches!(kind, MoveKind::Dair) && data.angle_deg < 0.0 && eff_angle < 0.0;
+        let lethal = (new_pct >= 92.0 && kb_speed >= 15.2)
+            || (meteor && new_pct >= 45.0)
+            || (charge >= 0.70 && new_pct >= 60.0 && kb_speed >= 14.5);
+        let hitlag = if lethal {
+            data.hitlag.max(0.24)
+        } else {
+            data.hitlag
+        };
         let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
 
-        if fighters[def].apply_hit(swing_id, damage, kb_vel, data.hitlag, hitstun, tumble) {
-            fighters[att].hitlag = data.hitlag * 0.85;
+        if fighters[def].apply_hit(swing_id, damage, kb_vel, hitlag, hitstun, tumble) {
+            fighters[att].hitlag = if lethal { hitlag } else { hitlag * 0.85 };
             fighters[att].damage_dealt += damage;
             if fighters[att].combo_timer > 0.0 {
                 fighters[att].combo_hits = fighters[att].combo_hits.saturating_add(1);
@@ -219,16 +237,36 @@ pub fn resolve_combat(
             fighters[def].combo_hits = 0;
             fighters[def].combo_damage = 0.0;
             fighters[def].combo_timer = 0.0;
-            let meteor = matches!(kind, MoveKind::Dair) && data.angle_deg < 0.0 && eff_angle < 0.0;
             let heavy = matches!(kind, MoveKind::Smash | MoveKind::Dair) || kb_speed >= 13.5;
             let accent = Vec3::from_array(fighters[att].spec.accent);
             bursts.push(Burst::hit_sparks(
                 contact,
                 kb_dir,
-                if heavy { 1.4 } else { 0.75 },
-                accent,
+                if lethal {
+                    2.0
+                } else if heavy {
+                    1.4
+                } else {
+                    0.75
+                },
+                if lethal {
+                    Vec3::new(1.0, 0.86, 0.30)
+                } else {
+                    accent
+                },
             ));
-            if heavy {
+            if lethal {
+                bursts.push(Burst::shockwave_flash(
+                    contact,
+                    Vec3::new(1.0, 0.25, 0.22),
+                    2.2,
+                ));
+                bursts.push(Burst::shockwave_flash(
+                    contact,
+                    Vec3::new(1.0, 0.88, 0.32),
+                    1.5,
+                ));
+            } else if heavy {
                 bursts.push(Burst::shockwave_flash(contact, accent, 1.35));
             }
             events.push(CombatEvent::Hit {
@@ -238,8 +276,10 @@ pub fn resolve_combat(
                 contact,
                 kb_dir,
                 damage,
+                charge,
                 heavy,
                 meteor,
+                lethal,
             });
         }
     }

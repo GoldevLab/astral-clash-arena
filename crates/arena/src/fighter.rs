@@ -19,6 +19,7 @@ const BLEND: f32 = 0.07;
 const DODGE_DURATION: f32 = 0.34;
 const DODGE_IFRAME_START: f32 = 0.02;
 const DODGE_IFRAME_END: f32 = 0.24;
+const SMASH_CHARGE_MAX: f32 = 0.65;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FighterSpec {
@@ -60,6 +61,7 @@ pub struct Input {
     pub jump: bool,
     pub down: bool,
     pub attack: bool,
+    pub attack_held: bool,
     pub dodge: bool,
 }
 
@@ -174,6 +176,9 @@ pub enum Action {
     Land {
         timer: f32,
     },
+    ChargeSmash {
+        timer: f32,
+    },
     Attack {
         kind: MoveKind,
         timer: f32,
@@ -260,6 +265,8 @@ pub struct Fighter {
     pub hitlag: f32,
     pub invuln: f32,
     pub flash_timer: f32,
+    pub attack_charge: f32,
+    pub respawn_percent: f32,
     pub damage_dealt: f32,
     pub kos: u32,
     pub peak_percent: f32,
@@ -270,6 +277,7 @@ pub struct Fighter {
     buf_attack: f32,
     buf_jump: f32,
     buf_dodge: f32,
+    fast_fall_sparked: bool,
 
     anim_time: f32,
     next_swing_id: u32,
@@ -294,6 +302,7 @@ pub struct Fighter {
     pub sfx_ledge: bool,
     pub sfx_swing: Option<bool>,
     pub sfx_tech: bool,
+    pub sfx_charge: bool,
 }
 
 impl Fighter {
@@ -310,6 +319,8 @@ impl Fighter {
             hitlag: 0.0,
             invuln: 0.0,
             flash_timer: 0.0,
+            attack_charge: 0.0,
+            respawn_percent: 0.0,
             damage_dealt: 0.0,
             kos: 0,
             peak_percent: 0.0,
@@ -320,6 +331,7 @@ impl Fighter {
             buf_attack: 0.0,
             buf_jump: 0.0,
             buf_dodge: 0.0,
+            fast_fall_sparked: false,
             anim_time: 0.0,
             next_swing_id: 1,
             last_hit_swing: 0,
@@ -341,6 +353,7 @@ impl Fighter {
             sfx_ledge: false,
             sfx_swing: None,
             sfx_tech: false,
+            sfx_charge: false,
         })
     }
 
@@ -360,6 +373,8 @@ impl Fighter {
         self.hitlag = 0.0;
         self.invuln = 0.0;
         self.flash_timer = 0.0;
+        self.attack_charge = 0.0;
+        self.respawn_percent = 0.0;
         self.damage_dealt = 0.0;
         self.kos = 0;
         self.peak_percent = 0.0;
@@ -370,6 +385,7 @@ impl Fighter {
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
+        self.fast_fall_sparked = false;
         self.anim_time = 0.0;
         self.last_hit_swing = 0;
         self.last_evaded_swing = 0;
@@ -382,6 +398,14 @@ impl Fighter {
         self.sfx_ledge = false;
         self.sfx_swing = None;
         self.sfx_tech = false;
+        self.sfx_charge = false;
+    }
+
+    pub fn is_charging_smash(&self) -> f32 {
+        match self.action {
+            Action::ChargeSmash { timer } => (timer / SMASH_CHARGE_MAX).clamp(0.0, 1.0),
+            _ => 0.0,
+        }
     }
 
     pub fn is_alive(&self) -> bool {
@@ -418,6 +442,7 @@ impl Fighter {
         self.sfx_ledge = false;
         self.sfx_swing = None;
         self.sfx_tech = false;
+        self.sfx_charge = false;
 
         if self.invuln > 0.0 {
             self.invuln = (self.invuln - dt).max(0.0);
@@ -467,7 +492,9 @@ impl Fighter {
                 self.body.on_platform = false;
                 self.body.air_jumps = 1;
                 self.body.air_dodges = 1;
-                self.percent = 0.0;
+                self.percent = self.respawn_percent;
+                self.attack_charge = 0.0;
+                self.fast_fall_sparked = false;
                 self.invuln = 1.65;
                 self.action = Action::Fall;
                 self.anim_time = 0.0;
@@ -499,7 +526,7 @@ impl Fighter {
         self.body.drop_timer = (self.body.drop_timer - dt).max(0.0);
 
         let in_stun = matches!(self.action, Action::Hitstun { .. } | Action::Tumble { .. });
-        let in_attack = matches!(self.action, Action::Attack { .. });
+        let in_charge = matches!(self.action, Action::ChargeSmash { .. });
         let in_dodge = matches!(self.action, Action::Dodge { .. });
         let in_land = matches!(self.action, Action::Land { .. });
 
@@ -512,6 +539,38 @@ impl Fighter {
                 } else {
                     Action::Land { timer }
                 };
+            }
+            Action::ChargeSmash { timer } => {
+                let next_t = timer + dt;
+                if input.attack_held && next_t < SMASH_CHARGE_MAX {
+                    self.action = Action::ChargeSmash { timer: next_t };
+                    if (next_t / 0.14).floor() > (timer / 0.14).floor() {
+                        let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                        self.burst_dust = Some((self.body.position, -dir, 3));
+                    }
+                } else {
+                    let charge = if timer <= 0.045 && !input.attack_held {
+                        0.0
+                    } else {
+                        (next_t / SMASH_CHARGE_MAX).clamp(0.0, 1.0)
+                    };
+                    self.attack_charge = charge;
+                    let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                    self.body.velocity.x = dir * (5.8 + charge * 2.2);
+                    self.burst_dust = Some((self.body.position, -dir, 8 + (charge * 6.0) as u32));
+                    if charge >= 0.45 {
+                        self.burst_ring = Some(self.body.position + Vec3::Y * 0.7);
+                    }
+                    let swing_id = self.next_swing_id;
+                    self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
+                    self.action = Action::Attack {
+                        kind: MoveKind::Smash,
+                        timer: 0.0,
+                        swing_id,
+                    };
+                    self.anim_time = 0.0;
+                    self.sfx_swing = Some(true);
+                }
             }
             Action::Dodge { mut timer, air } => {
                 timer += dt;
@@ -574,7 +633,11 @@ impl Fighter {
             _ => {}
         }
 
-        let can_act = !in_stun && !in_attack && !in_dodge && !in_land;
+        let in_attack = matches!(
+            self.action,
+            Action::Attack { .. } | Action::ChargeSmash { .. }
+        );
+        let can_act = !in_stun && !in_attack && !in_dodge && !in_land && !in_charge;
         let wish = input.move_x.clamp(-1.0, 1.0);
         let want_dodge = input.dodge || self.buf_dodge > 0.0;
         let want_attack = input.attack || self.buf_attack > 0.0;
@@ -634,30 +697,39 @@ impl Fighter {
             if wish != 0.0 {
                 self.body.face_right = wish > 0.0;
             }
-            let dir = if self.body.face_right { 1.0 } else { -1.0 };
-            match kind {
-                MoveKind::Jab => self.body.velocity.x = dir * 1.4,
-                MoveKind::Smash => {
-                    self.body.velocity.x = dir * 5.8;
-                    self.burst_dust = Some((self.body.position, -dir, 8));
+            if matches!(kind, MoveKind::Smash) && input.attack_held {
+                self.attack_charge = 0.0;
+                self.body.velocity.x *= 0.25;
+                self.action = Action::ChargeSmash { timer: 0.0 };
+                self.anim_time = 0.0;
+                self.sfx_charge = true;
+            } else {
+                self.attack_charge = 0.0;
+                let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                match kind {
+                    MoveKind::Jab => self.body.velocity.x = dir * 1.4,
+                    MoveKind::Smash => {
+                        self.body.velocity.x = dir * 5.8;
+                        self.burst_dust = Some((self.body.position, -dir, 8));
+                    }
+                    MoveKind::UpTilt | MoveKind::DownSweep => {
+                        self.body.velocity.x = dir * 0.8;
+                    }
+                    MoveKind::Nair | MoveKind::Uair | MoveKind::Dair => {}
                 }
-                MoveKind::UpTilt | MoveKind::DownSweep => {
-                    self.body.velocity.x = dir * 0.8;
-                }
-                MoveKind::Nair | MoveKind::Uair | MoveKind::Dair => {}
+                let swing_id = self.next_swing_id;
+                self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
+                self.action = Action::Attack {
+                    kind,
+                    timer: 0.0,
+                    swing_id,
+                };
+                self.anim_time = 0.0;
+                self.sfx_swing = Some(matches!(
+                    kind,
+                    MoveKind::Smash | MoveKind::Dair | MoveKind::DownSweep
+                ));
             }
-            let swing_id = self.next_swing_id;
-            self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
-            self.action = Action::Attack {
-                kind,
-                timer: 0.0,
-                swing_id,
-            };
-            self.anim_time = 0.0;
-            self.sfx_swing = Some(matches!(
-                kind,
-                MoveKind::Smash | MoveKind::Dair | MoveKind::DownSweep
-            ));
         } else if can_act {
             // Horizontal steering.
             if wish != 0.0 {
@@ -731,6 +803,13 @@ impl Fighter {
         } else if !self.body.grounded && !in_stun && input.down && self.body.velocity.y < 1.5 {
             grav *= 1.65;
             self.body.velocity.y = self.body.velocity.y.min(-10.5);
+            if !self.fast_fall_sparked {
+                self.fast_fall_sparked = true;
+                self.burst_dust = Some((self.body.position + Vec3::Y * 0.4, 0.0, 5));
+            }
+        }
+        if self.body.grounded || self.body.velocity.y > 0.5 {
+            self.fast_fall_sparked = false;
         }
 
         self.buf_dodge = (self.buf_dodge - dt).max(0.0);
@@ -866,7 +945,8 @@ impl Fighter {
         // Update locomotion action when not locked in attack/dodge/land/stun.
         if !matches!(
             self.action,
-            Action::Attack { .. }
+            Action::ChargeSmash { .. }
+                | Action::Attack { .. }
                 | Action::Dodge { .. }
                 | Action::Land { .. }
                 | Action::Hitstun { .. }
@@ -926,6 +1006,7 @@ impl Fighter {
         }
         self.hitlag = hitlag;
         self.flash_timer = hitlag + 0.06;
+        self.attack_charge = 0.0;
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
@@ -975,6 +1056,11 @@ impl Fighter {
             Action::DoubleJump => clips.double_jump.sample(self.anim_time, &mut target),
             Action::Fall => clips.fall.sample(self.anim_time, &mut target),
             Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
+            Action::ChargeSmash { timer } => {
+                clips
+                    .smash
+                    .sample(0.08 + (timer * 22.0).sin() * 0.012, &mut target);
+            }
             Action::Dodge { timer, .. } => clips.dodge.sample(timer * 1.4, &mut target),
             Action::Attack { kind, timer, .. } => match kind {
                 MoveKind::Jab => clips.jab.sample(timer, &mut target),
@@ -991,6 +1077,7 @@ impl Fighter {
         };
         let blend = match self.action {
             Action::Attack { .. }
+            | Action::ChargeSmash { .. }
             | Action::Dodge { .. }
             | Action::Hitstun { .. }
             | Action::Tumble { .. } => 0.04,
@@ -1774,5 +1861,88 @@ mod tests {
         assert!(matches!(f.action, Action::Dodge { air: false, .. }));
         assert!(f.invuln >= 0.20);
         assert!(f.body.velocity.x > 5.0);
+    }
+
+    #[test]
+    fn charged_smash_scales_damage_and_knockback() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut att = Fighter::new(
+            &avatar,
+            FighterSpec::custom("A".into(), "a".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        let mut def = Fighter::new(
+            &avatar,
+            FighterSpec::custom("B".into(), "b".into()),
+            0.7,
+            false,
+        )
+        .unwrap();
+
+        att.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                move_x: 1.0,
+                attack: true,
+                attack_held: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(att.sfx_charge);
+        assert!(matches!(att.action, Action::ChargeSmash { .. }));
+        for _ in 0..24 {
+            att.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input {
+                    move_x: 1.0,
+                    attack_held: true,
+                    ..Default::default()
+                },
+                STEP,
+                true,
+            );
+        }
+        assert!(att.is_charging_smash() > 0.5);
+        // Release attack to unleash charged Smash.
+        att.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        assert!(matches!(
+            att.action,
+            Action::Attack {
+                kind: MoveKind::Smash,
+                ..
+            }
+        ));
+        assert!(att.attack_charge > 0.5);
+
+        // Advance to active frames and resolve combat against defender.
+        for _ in 0..10 {
+            att.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            def.update_world(&avatar, STEP);
+        }
+        let mut fighters = [att, def];
+        let mut events = Vec::new();
+        let mut bursts = Vec::new();
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [&avatar, &avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        assert!(
+            fighters[1].percent > MoveKind::Smash.data().damage * 1.2,
+            "charged smash should exceed uncharged base damage: {}",
+            fighters[1].percent
+        );
     }
 }

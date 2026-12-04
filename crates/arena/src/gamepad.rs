@@ -77,6 +77,7 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
     // Triggers/Bumpers: 4=LB, 5=RB, 6=LT, 7=RT, 8=Select, 9=Start
     let stick_jump_edge = ay < -0.62 && prev_ay >= -0.62;
     let attack = edge(1) || edge(2);
+    let attack_held = held(1) || held(2);
     let jump = (edge(0) || edge(3) || edge(12) || stick_jump_edge) && !attack;
     let dodge = edge(4) || edge(5) || edge(6) || edge(7);
 
@@ -98,6 +99,7 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
             jump,
             down,
             attack,
+            attack_held,
             dodge,
         },
         confirm,

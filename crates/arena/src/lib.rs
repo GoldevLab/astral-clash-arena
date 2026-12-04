@@ -124,6 +124,8 @@ pub struct ArenaWorld {
     pub sudden_death: bool,
     pub training_last_hit: f32,
     pub training_max_combo: u32,
+    pub training_dummy_pct: f32,
+    finish_slowmo: Option<(usize, f32)>,
 
     pub fighters: [Fighter; 2],
     pub cpu: CpuBrain,
@@ -240,6 +242,8 @@ impl ArenaWorld {
             sudden_death: false,
             training_last_hit: 0.0,
             training_max_combo: 0,
+            training_dummy_pct: 0.0,
+            finish_slowmo: None,
             fighters: [f0, f1],
             cpu: CpuBrain::new(),
             screen: Screen::Title,
@@ -439,9 +443,14 @@ impl ArenaWorld {
         let _ = self.sync_active_fighters(engine, device, queue);
         self.fighters[0].reset_for_match_stocks(-3.0, true, self.stock_count);
         self.fighters[1].reset_for_match_stocks(3.0, false, self.stock_count);
+        if self.mode == MatchMode::Training {
+            self.fighters[1].respawn_percent = self.training_dummy_pct;
+            self.fighters[1].percent = self.training_dummy_pct;
+        }
         self.sudden_death = false;
         self.training_last_hit = 0.0;
         self.training_max_combo = 0;
+        self.finish_slowmo = None;
         self.intro_elapsed = if skip_intro { 3.4 } else { 0.0 };
         self.match_clock = 180.0;
         self.ko_banner_timer = 0.0;
@@ -482,6 +491,7 @@ impl ArenaWorld {
                 jump: (kbd.jump || pad.input.jump) && !(kbd.attack || pad.input.attack),
                 down: kbd.down || pad.input.down,
                 attack: kbd.attack || pad.input.attack,
+                attack_held: kbd.attack_held || pad.input.attack_held,
                 dodge: kbd.dodge || pad.input.dodge,
             }
         };
@@ -505,6 +515,13 @@ impl ArenaWorld {
                 && (self.just_pressed_keys.contains(&KeyCode::KeyK)
                     || self.just_pressed_keys.contains(&KeyCode::Enter)))
             || self.touch_attack_pulse;
+        let atk1_held = self.held_keys.contains(&KeyCode::KeyJ)
+            || self.held_keys.contains(&KeyCode::KeyF)
+            || self.held_keys.contains(&KeyCode::Space)
+            || (p1_alt
+                && (self.held_keys.contains(&KeyCode::KeyK)
+                    || self.held_keys.contains(&KeyCode::Enter)))
+            || self.is_touch_held(TouchControl::Attack);
         let jump1 = (self.just_pressed_keys.contains(&KeyCode::KeyW)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ArrowUp))
             || self.touch_jump_pulse)
@@ -520,6 +537,7 @@ impl ArenaWorld {
             jump: jump1,
             down: down1,
             attack: atk1,
+            attack_held: atk1_held,
             dodge: dodge1,
         };
         let i1 = merge(k1, pad0);
@@ -533,6 +551,8 @@ impl ArenaWorld {
             let down2 = self.held_keys.contains(&KeyCode::ArrowDown);
             let atk2 = self.just_pressed_keys.contains(&KeyCode::KeyK)
                 || self.just_pressed_keys.contains(&KeyCode::Enter);
+            let atk2_held =
+                self.held_keys.contains(&KeyCode::KeyK) || self.held_keys.contains(&KeyCode::Enter);
             let jump2 = self.just_pressed_keys.contains(&KeyCode::ArrowUp) && !atk2;
             let dodge2 = self.just_pressed_keys.contains(&KeyCode::ShiftRight)
                 || self.just_pressed_keys.contains(&KeyCode::Slash)
@@ -543,6 +563,7 @@ impl ArenaWorld {
                 jump: jump2,
                 down: down2,
                 attack: atk2,
+                attack_held: atk2_held,
                 dodge: dodge2,
             };
             merge(k2, pad1)
@@ -677,210 +698,265 @@ impl ArenaWorld {
                 }
             }
             Screen::Fight => {
-                let (mut p1_in, mut p2_in) = self.read_human_inputs();
-                if self.mode != MatchMode::Training && !self.sudden_death {
-                    self.match_clock = (self.match_clock - dt).max(0.0);
+                let mut sim_dt = dt;
+                if let Some((win, ref mut rem)) = self.finish_slowmo {
+                    *rem -= dt;
+                    if *rem <= 0.0 {
+                        self.finish_slowmo = None;
+                        self.finish_match(win);
+                        sim_dt = 0.0;
+                    } else {
+                        sim_dt = dt * 0.26;
+                    }
                 }
-                self.accum += dt;
-                let mut first_substep = true;
-                while self.accum >= STEP {
-                    self.accum -= STEP;
-                    match self.mode {
-                        MatchMode::VsCpu => {
-                            p2_in = self.cpu.decide(
-                                &self.fighters[1],
-                                &self.fighters[0],
-                                &self.stage,
-                                self.difficulty,
-                                STEP,
-                            );
-                        }
-                        MatchMode::Training => {
-                            p2_in = self
-                                .cpu
-                                .decide_training(&self.fighters[1], &self.stage, STEP);
-                        }
-                        MatchMode::Local2P => {}
+                if self.screen == Screen::Fight {
+                    let (mut p1_in, mut p2_in) = self.read_human_inputs();
+                    if self.mode != MatchMode::Training
+                        && !self.sudden_death
+                        && self.finish_slowmo.is_none()
+                    {
+                        self.match_clock = (self.match_clock - sim_dt).max(0.0);
                     }
-                    let av0 = &self.avatars[self.p1_pick];
-                    let av1 = &self.avatars[self.p2_pick];
-                    self.fighters[0].step(av0, &self.clips, &self.stage, p1_in, STEP, true);
-                    self.fighters[1].step(av1, &self.clips, &self.stage, p2_in, STEP, true);
-                    for f in &self.fighters {
-                        if let Some(dbl) = f.sfx_jump {
-                            self.sound.play_jump(dbl);
-                        }
-                        if f.sfx_dodge {
-                            self.sound.play_dodge();
-                        }
-                        if let Some(heavy) = f.sfx_swing {
-                            self.sound.play_swing(heavy);
-                        }
-                        if f.sfx_ledge {
-                            self.sound.play_ledge();
-                            self.popups.push(FloatingPopup {
-                                pos: f.body.position + Vec3::Y * 1.4,
-                                text: "LEDGE!".into(),
-                                color: [0.42, 0.92, 1.0, 1.0],
-                                age: 0.0,
-                                ttl: 0.55,
-                                big: false,
-                            });
-                        }
-                        if f.sfx_tech {
-                            self.sound.play_tech();
-                            self.popups.push(FloatingPopup {
-                                pos: f.body.position + Vec3::Y * 1.4,
-                                text: "TECH!".into(),
-                                color: [0.35, 0.96, 0.72, 1.0],
-                                age: 0.0,
-                                ttl: 0.65,
-                                big: false,
-                            });
-                        }
-                    }
-                    // Consume edge triggers only on the first substep of the render frame.
-                    if first_substep {
-                        p1_in.jump = false;
-                        p1_in.attack = false;
-                        p1_in.dodge = false;
-                        p2_in.jump = false;
-                        p2_in.attack = false;
-                        p2_in.dodge = false;
-                        first_substep = false;
-                    }
-
-                    self.events.clear();
-                    self.bursts.clear();
-                    let avs = [&self.avatars[self.p1_pick], &self.avatars[self.p2_pick]];
-                    resolve_combat(
-                        &mut self.fighters,
-                        avs,
-                        &self.stage,
-                        &mut self.events,
-                        &mut self.bursts,
-                    );
-                    for burst in &self.bursts {
-                        engine.spawn_burst(queue, burst);
-                    }
-                    for ev in &self.events {
-                        match ev {
-                            CombatEvent::Hit {
-                                attacker,
-                                contact,
-                                damage,
-                                heavy,
-                                meteor,
-                                ..
-                            } => {
-                                if *attacker == 0 {
-                                    self.training_last_hit = *damage;
-                                    self.training_max_combo =
-                                        self.training_max_combo.max(self.fighters[0].combo_hits);
-                                }
-                                self.camera.add_trauma(if *heavy { 0.42 } else { 0.16 });
-                                self.sound.play_hit(*heavy, *meteor);
-                                let (text, color, big) = if *meteor {
-                                    (
-                                        format!("SPIKE! +{:.0}%", damage),
-                                        [0.30, 0.94, 1.0, 1.0],
-                                        true,
-                                    )
-                                } else if *heavy {
-                                    (
-                                        format!("SMASH! +{:.0}%", damage),
-                                        [1.0, 0.82, 0.25, 1.0],
-                                        true,
-                                    )
-                                } else {
-                                    (format!("+{:.0}%", damage), [0.98, 0.98, 1.0, 1.0], false)
-                                };
-                                self.popups.push(FloatingPopup {
-                                    pos: *contact + Vec3::Y * 0.25,
-                                    text,
-                                    color,
-                                    age: 0.0,
-                                    ttl: if big { 0.72 } else { 0.52 },
-                                    big,
-                                });
+                    self.accum += sim_dt;
+                    let mut first_substep = true;
+                    while self.accum >= STEP {
+                        self.accum -= STEP;
+                        match self.mode {
+                            MatchMode::VsCpu => {
+                                p2_in = self.cpu.decide(
+                                    &self.fighters[1],
+                                    &self.fighters[0],
+                                    &self.stage,
+                                    self.difficulty,
+                                    STEP,
+                                );
                             }
-                            CombatEvent::Evade { pos, .. } => {
+                            MatchMode::Training => {
+                                p2_in =
+                                    self.cpu
+                                        .decide_training(&self.fighters[1], &self.stage, STEP);
+                            }
+                            MatchMode::Local2P => {}
+                        }
+                        let av0 = &self.avatars[self.p1_pick];
+                        let av1 = &self.avatars[self.p2_pick];
+                        let ctrl_ok = self.finish_slowmo.is_none();
+                        self.fighters[0].step(av0, &self.clips, &self.stage, p1_in, STEP, ctrl_ok);
+                        self.fighters[1].step(av1, &self.clips, &self.stage, p2_in, STEP, ctrl_ok);
+                        for f in &self.fighters {
+                            if let Some(dbl) = f.sfx_jump {
+                                self.sound.play_jump(dbl);
+                            }
+                            if f.sfx_dodge {
                                 self.sound.play_dodge();
+                            }
+                            if f.sfx_charge {
+                                self.sound.play_charge();
+                            }
+                            if let Some(heavy) = f.sfx_swing {
+                                self.sound.play_swing(heavy);
+                            }
+                            if f.sfx_ledge {
+                                self.sound.play_ledge();
                                 self.popups.push(FloatingPopup {
-                                    pos: *pos + Vec3::Y * 0.25,
-                                    text: "DODGE!".into(),
-                                    color: [0.32, 0.94, 1.0, 1.0],
+                                    pos: f.body.position + Vec3::Y * 1.4,
+                                    text: "LEDGE!".into(),
+                                    color: [0.42, 0.92, 1.0, 1.0],
                                     age: 0.0,
                                     ttl: 0.55,
                                     big: false,
                                 });
                             }
-                            CombatEvent::Clash { pos } => {
-                                self.camera.add_trauma(0.32);
-                                self.sound.play_clash();
+                            if f.sfx_tech {
+                                self.sound.play_tech();
                                 self.popups.push(FloatingPopup {
-                                    pos: *pos + Vec3::Y * 0.35,
-                                    text: "CLASH!".into(),
-                                    color: [1.0, 0.88, 0.30, 1.0],
+                                    pos: f.body.position + Vec3::Y * 1.4,
+                                    text: "TECH!".into(),
+                                    color: [0.35, 0.96, 0.72, 1.0],
                                     age: 0.0,
                                     ttl: 0.65,
-                                    big: true,
+                                    big: false,
                                 });
                             }
-                            CombatEvent::Ko { victim, killer, .. } => {
-                                self.camera.add_trauma(0.85);
-                                self.sound.play_ko();
-                                if self.mode == MatchMode::Training {
-                                    self.fighters[*victim].stocks = self.stock_count.max(1);
-                                    self.fighters[*victim].action =
-                                        Action::RespawnWait { timer: 0.40 };
-                                } else {
-                                    self.ko_banner_timer = 1.45;
-                                    self.ko_banner_text =
-                                        format!("K.O.!  {}", self.fighters[*killer].spec.name);
+                        }
+                        // Consume edge triggers only on the first substep of the render frame.
+                        if first_substep {
+                            p1_in.jump = false;
+                            p1_in.attack = false;
+                            p1_in.dodge = false;
+                            p2_in.jump = false;
+                            p2_in.attack = false;
+                            p2_in.dodge = false;
+                            first_substep = false;
+                        }
+
+                        self.events.clear();
+                        self.bursts.clear();
+                        let avs = [&self.avatars[self.p1_pick], &self.avatars[self.p2_pick]];
+                        resolve_combat(
+                            &mut self.fighters,
+                            avs,
+                            &self.stage,
+                            &mut self.events,
+                            &mut self.bursts,
+                        );
+                        for burst in &self.bursts {
+                            engine.spawn_burst(queue, burst);
+                        }
+                        for ev in &self.events {
+                            match ev {
+                                CombatEvent::Hit {
+                                    attacker,
+                                    contact,
+                                    damage,
+                                    charge,
+                                    heavy,
+                                    meteor,
+                                    lethal,
+                                    ..
+                                } => {
+                                    if *attacker == 0 {
+                                        self.training_last_hit = *damage;
+                                        self.training_max_combo = self
+                                            .training_max_combo
+                                            .max(self.fighters[0].combo_hits);
+                                    }
+                                    if *lethal {
+                                        self.camera.add_trauma(0.68);
+                                        self.camera.add_impact_zoom(0.48);
+                                        self.sound.play_lethal_hit();
+                                    } else {
+                                        self.camera.add_trauma(if *heavy { 0.42 } else { 0.16 });
+                                        if *charge >= 0.45 {
+                                            self.camera.add_impact_zoom(0.24);
+                                        }
+                                        self.sound.play_hit(*heavy, *meteor);
+                                    }
+                                    let (text, color, big) = if *meteor {
+                                        (
+                                            format!("SPIKE! +{:.0}%", damage),
+                                            [0.30, 0.94, 1.0, 1.0],
+                                            true,
+                                        )
+                                    } else if *lethal {
+                                        (
+                                            format!("FINISH! +{:.0}%", damage),
+                                            [1.0, 0.34, 0.28, 1.0],
+                                            true,
+                                        )
+                                    } else if *charge >= 0.45 {
+                                        (
+                                            format!("CHARGED! +{:.0}%", damage),
+                                            [1.0, 0.88, 0.28, 1.0],
+                                            true,
+                                        )
+                                    } else if *heavy {
+                                        (
+                                            format!("SMASH! +{:.0}%", damage),
+                                            [1.0, 0.82, 0.25, 1.0],
+                                            true,
+                                        )
+                                    } else {
+                                        (format!("+{:.0}%", damage), [0.98, 0.98, 1.0, 1.0], false)
+                                    };
+                                    self.popups.push(FloatingPopup {
+                                        pos: *contact + Vec3::Y * 0.25,
+                                        text,
+                                        color,
+                                        age: 0.0,
+                                        ttl: if big { 0.78 } else { 0.52 },
+                                        big,
+                                    });
+                                }
+                                CombatEvent::Evade { pos, .. } => {
+                                    self.sound.play_dodge();
+                                    self.popups.push(FloatingPopup {
+                                        pos: *pos + Vec3::Y * 0.25,
+                                        text: "DODGE!".into(),
+                                        color: [0.32, 0.94, 1.0, 1.0],
+                                        age: 0.0,
+                                        ttl: 0.55,
+                                        big: false,
+                                    });
+                                }
+                                CombatEvent::Clash { pos } => {
+                                    self.camera.add_trauma(0.32);
+                                    self.sound.play_clash();
+                                    self.popups.push(FloatingPopup {
+                                        pos: *pos + Vec3::Y * 0.35,
+                                        text: "CLASH!".into(),
+                                        color: [1.0, 0.88, 0.30, 1.0],
+                                        age: 0.0,
+                                        ttl: 0.65,
+                                        big: true,
+                                    });
+                                }
+                                CombatEvent::Ko { victim, killer, .. } => {
+                                    self.camera.add_trauma(0.85);
+                                    self.sound.play_ko();
+                                    if self.mode == MatchMode::Training {
+                                        self.fighters[*victim].stocks = self.stock_count.max(1);
+                                        if *victim == 1 {
+                                            self.fighters[*victim].respawn_percent =
+                                                self.training_dummy_pct;
+                                        }
+                                        self.fighters[*victim].action =
+                                            Action::RespawnWait { timer: 0.40 };
+                                    } else if self.fighters[*victim].stocks == 0 {
+                                        self.ko_banner_timer = 1.25;
+                                        self.ko_banner_text = "GAME!".into();
+                                    } else {
+                                        self.ko_banner_timer = 1.45;
+                                        self.ko_banner_text =
+                                            format!("K.O.!  {}", self.fighters[*killer].spec.name);
+                                    }
                                 }
                             }
                         }
-                    }
 
+                        if self.mode != MatchMode::Training
+                            && self.finish_slowmo.is_none()
+                            && (self.fighters[0].stocks == 0 || self.fighters[1].stocks == 0)
+                        {
+                            let win = if self.fighters[0].stocks > 0 { 0 } else { 1 };
+                            self.finish_slowmo = Some((win, 0.80));
+                            break;
+                        }
+                    }
                     if self.mode != MatchMode::Training
-                        && (self.fighters[0].stocks == 0 || self.fighters[1].stocks == 0)
+                        && !self.sudden_death
+                        && self.finish_slowmo.is_none()
+                        && self.match_clock <= 0.0
+                        && self.screen == Screen::Fight
                     {
-                        let win = if self.fighters[0].stocks > 0 { 0 } else { 1 };
-                        self.finish_match(win);
-                        break;
-                    }
-                }
-                if self.mode != MatchMode::Training
-                    && !self.sudden_death
-                    && self.match_clock <= 0.0
-                    && self.screen == Screen::Fight
-                {
-                    if self.fighters[0].stocks != self.fighters[1].stocks {
-                        let win = if self.fighters[0].stocks > self.fighters[1].stocks {
-                            0
+                        if self.fighters[0].stocks != self.fighters[1].stocks {
+                            let win = if self.fighters[0].stocks > self.fighters[1].stocks {
+                                0
+                            } else {
+                                1
+                            };
+                            self.finish_match(win);
                         } else {
-                            1
-                        };
-                        self.finish_match(win);
-                    } else {
-                        self.enter_sudden_death(engine, queue);
+                            self.enter_sudden_death(engine, queue);
+                        }
+                    }
+
+                    if self.screen == Screen::Fight {
+                        let p0 = self.fighters[0].body.position;
+                        let p1 = self.fighters[1].body.position;
+                        let focus_center =
+                            Vec3::new((p0.x + p1.x) * 0.5, ((p0.y + p1.y) * 0.5).max(0.5), 0.0);
+                        let focus_r = ((p0 - p1).length() * 0.5 + 3.0).clamp(5.0, 13.0);
+                        engine.set_shadow_focus(focus_center, focus_r);
+                        self.camera.update_fight(
+                            p0,
+                            p1,
+                            self.fighters[0].is_alive(),
+                            self.fighters[1].is_alive(),
+                            dt,
+                        );
                     }
                 }
-
-                let p0 = self.fighters[0].body.position;
-                let p1 = self.fighters[1].body.position;
-                let focus_center =
-                    Vec3::new((p0.x + p1.x) * 0.5, ((p0.y + p1.y) * 0.5).max(0.5), 0.0);
-                let focus_r = ((p0 - p1).length() * 0.5 + 3.0).clamp(5.0, 13.0);
-                engine.set_shadow_focus(focus_center, focus_r);
-                self.camera.update_fight(
-                    p0,
-                    p1,
-                    self.fighters[0].is_alive(),
-                    self.fighters[1].is_alive(),
-                    dt,
-                );
             }
             Screen::Pause => {
                 // World stays frozen cleanly while pause menu overlays!
@@ -944,6 +1020,7 @@ impl ArenaWorld {
             sudden_death: self.sudden_death,
             training_last_hit: self.training_last_hit,
             training_max_combo: self.training_max_combo,
+            training_dummy_pct: self.training_dummy_pct,
             intro_elapsed: self.intro_elapsed,
             match_clock: self.match_clock,
             ko_banner_timer: self.ko_banner_timer,
@@ -1035,15 +1112,26 @@ impl ArenaWorld {
             } else {
                 0.0
             };
+            let charge = f.is_charging_smash();
+            let charge_pulse = 0.5 + 0.5 * (self.time * 26.0).sin();
             let flash = if f.flash_timer > 0.0 {
                 [1.0, 0.96, 0.9, 0.85]
+            } else if charge > 0.0 {
+                [
+                    1.0,
+                    0.86,
+                    0.24,
+                    (0.14 + 0.34 * charge) * (0.55 + 0.45 * charge_pulse),
+                ]
             } else if f.invuln > 0.0 {
                 [0.45, 0.94, 1.0, 0.24 * invuln_pulse]
             } else {
                 [1.0, 1.0, 1.0, 0.0]
             };
             let accent = f.spec.accent;
-            let rim = if f.is_dodging() {
+            let rim = if charge > 0.0 {
+                [1.0, 0.88, 0.28, 0.72 + 0.28 * charge_pulse]
+            } else if f.is_dodging() {
                 [0.24, 0.94, 1.0, 0.98]
             } else if f.invuln > 0.0 {
                 [0.42, 0.94, 1.0, 0.72 + 0.28 * invuln_pulse]
@@ -1140,6 +1228,12 @@ impl ArenaWorld {
             Screen::Fight => {
                 if esc || pause_key {
                     self.screen = Screen::Pause;
+                } else if self.mode == MatchMode::Training {
+                    if self.just_pressed_keys.contains(&KeyCode::KeyR) {
+                        self.apply_action(UiAction::TrainingReset, engine, device, queue);
+                    } else if self.just_pressed_keys.contains(&KeyCode::KeyY) {
+                        self.apply_action(UiAction::TrainingCycleDummyPct, engine, device, queue);
+                    }
                 }
             }
             Screen::Pause => {
@@ -1247,6 +1341,43 @@ impl ArenaWorld {
                     5 => 1,
                     _ => 3,
                 };
+            }
+            UiAction::TrainingReset => {
+                self.training_last_hit = 0.0;
+                self.training_max_combo = 0;
+                self.popups.clear();
+                self.fighters[0].reset_for_match_stocks(-2.5, true, self.stock_count);
+                self.fighters[1].reset_for_match_stocks(2.5, false, self.stock_count);
+                self.fighters[1].respawn_percent = self.training_dummy_pct;
+                self.fighters[1].percent = self.training_dummy_pct;
+                let av0 = &self.avatars[self.p1_pick];
+                let av1 = &self.avatars[self.p2_pick];
+                self.fighters[0].step(av0, &self.clips, &self.stage, Input::default(), STEP, false);
+                self.fighters[1].step(av1, &self.clips, &self.stage, Input::default(), STEP, false);
+                engine.spawn_burst(
+                    queue,
+                    &Burst::spawn_ring(Vec3::new(-2.5, 0.6, 0.0), Vec3::new(0.24, 0.90, 1.0)),
+                );
+                engine.spawn_burst(
+                    queue,
+                    &Burst::spawn_ring(Vec3::new(2.5, 0.6, 0.0), Vec3::new(1.0, 0.34, 0.48)),
+                );
+                self.camera.snap_fight();
+                self.set_toast("TRAINING RESET", [0.35, 0.94, 1.0, 1.0], 1.4);
+            }
+            UiAction::TrainingCycleDummyPct => {
+                self.training_dummy_pct = match self.training_dummy_pct as i32 {
+                    0 => 50.0,
+                    50 => 100.0,
+                    _ => 0.0,
+                };
+                self.fighters[1].respawn_percent = self.training_dummy_pct;
+                self.fighters[1].percent = self.training_dummy_pct;
+                self.set_toast(
+                    format!("DUMMY DAMAGE: {:.0}%", self.training_dummy_pct),
+                    [1.0, 0.84, 0.28, 1.0],
+                    1.6,
+                );
             }
             UiAction::SelectSlot(slot) => {
                 self.active_slot = slot.min(1);
