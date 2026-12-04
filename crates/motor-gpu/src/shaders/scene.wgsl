@@ -128,6 +128,33 @@ fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
     return out;
 }
 
+fn sky_hash(p: vec2f) -> f32 {
+    return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453);
+}
+
+fn sky_noise(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(sky_hash(i), sky_hash(i + vec2f(1.0, 0.0)), u.x),
+        mix(sky_hash(i + vec2f(0.0, 1.0)), sky_hash(i + vec2f(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+fn sky_fbm(p: vec2f) -> f32 {
+    var v = 0.0;
+    var a = 0.5;
+    var q = p;
+    for (var i = 0; i < 4; i = i + 1) {
+        v = v + a * sky_noise(q);
+        q = q * 2.03 + vec2f(1.7, 9.2);
+        a = a * 0.5;
+    }
+    return v;
+}
+
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4f {
     let far = frame.inv_view_proj * vec4f(in.ndc, 1.0, 1.0);
@@ -145,6 +172,20 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4f {
         color = mix(color, frame.sky_abyss.rgb, down);
         // Daylight skies (bright zenith) wash the stars out.
         let night = 1.0 - smoothstep(0.12, 0.35, dot(frame.sky_zenith.rgb, vec3f(0.3333)));
+        let day = 1.0 - night;
+        if (day > 0.01 && dir.y > -0.06) {
+            // Daylight dressing: a warm bloom around the sun and wind-combed cirrus streaks.
+            let warm = pow(toward_sun, 5.0) * smoothstep(0.55, 0.0, dir.y);
+            color = color + vec3f(1.0, 0.78, 0.5) * warm * 0.28 * day;
+            let p = dir.xz / (max(dir.y, 0.0) + 0.3);
+            let drift = vec2f(frame.clock.x * 0.006, 0.0);
+            let uv = vec2f(p.x * 0.8, p.y * 2.8) + drift;
+            let cirrus = sky_fbm(uv * 1.7) * 0.65 + sky_fbm(uv * 3.9 + 7.3) * 0.35;
+            let band = smoothstep(0.50, 0.82, cirrus) * smoothstep(-0.04, 0.22, dir.y)
+                * (1.0 - smoothstep(0.55, 0.95, dir.y));
+            let lit = mix(vec3f(0.93, 0.96, 1.0), vec3f(1.0, 0.95, 0.86), pow(toward_sun, 3.0));
+            color = mix(color, lit, band * 0.5 * day);
+        }
         let sky_mask = smoothstep(-0.18, 0.16, dir.y) * (1.0 - toward_sun) * night;
         if (sky_mask > 0.01) {
             let cell_a = dir * 115.0;
