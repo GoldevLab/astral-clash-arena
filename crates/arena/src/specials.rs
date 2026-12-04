@@ -241,12 +241,18 @@ pub fn step_projectiles(
                     } else if fighters[def].is_dodging() || !fighters[def].is_vulnerable() {
                         // Passes through an invulnerable fighter.
                     } else if fighters[def].is_shielding() {
-                        fighters[def].absorb_shield_hit(swing_id, damage, dir_x);
+                        let broke = fighters[def].absorb_shield_hit(swing_id, damage, dir_x);
+                        fighters[def].sfx_shield = Some(broke);
                         bursts.push(Burst::hit_sparks(
                             contact,
                             Vec3::new(dir_x, 0.2, 0.0),
-                            0.5,
+                            if broke { 1.1 } else { 0.7 },
                             color,
+                        ));
+                        bursts.push(Burst::shockwave_flash(
+                            contact,
+                            color,
+                            if broke { 1.6 } else { 0.8 },
                         ));
                         remove = true;
                     } else {
@@ -370,8 +376,17 @@ pub fn resolve_grabs(fighters: &mut [Fighter; 2], bursts: &mut Vec<Burst>, dt: f
         ) {
             fighters[att].damage_dealt += damage;
             fighters[att].hitlag = 0.08;
-            bursts.push(Burst::hit_sparks(pin + Vec3::Y, kb_dir, 1.1, accent));
-            bursts.push(Burst::shockwave_flash(pin + Vec3::Y, accent, 1.0));
+            fighters[att].sfx_throw = true;
+            bursts.push(Burst::hit_sparks(pin + Vec3::Y, kb_dir, 1.35, accent));
+            bursts.push(Burst::shockwave_flash(pin + Vec3::Y, accent, 1.35));
+            fx::hit(
+                fighters[att].spec.kit,
+                pin + Vec3::Y,
+                kb_dir,
+                1.1,
+                true,
+                bursts,
+            );
         }
     }
 }

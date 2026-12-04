@@ -852,6 +852,9 @@ impl ArenaWorld {
                                     big: false,
                                 });
                             }
+                            if let Some(heavy) = f.sfx_land {
+                                self.sound.play_land(heavy);
+                            }
                         }
                         // Consume edge triggers only on the first substep of the render frame.
                         if first_substep {
@@ -884,6 +887,11 @@ impl ArenaWorld {
                             }
                         }
                         resolve_grabs(&mut self.fighters, &mut self.bursts, STEP);
+                        for f in &mut self.fighters {
+                            if std::mem::take(&mut f.sfx_throw) {
+                                self.sound.play_throw();
+                            }
+                        }
                         let proj_hits = step_projectiles(
                             &mut self.projectiles,
                             &mut self.fighters,
@@ -896,6 +904,15 @@ impl ArenaWorld {
                             self.sound.play_hit(false, false);
                             if hit.owner == 0 {
                                 self.training_last_hit = hit.damage;
+                            }
+                        }
+                        // Projectile shield absorbs set this after combat melee shield events.
+                        for f in &mut self.fighters {
+                            if let Some(broke) = f.sfx_shield.take() {
+                                self.sound.play_shield(broke);
+                                if broke {
+                                    self.camera.add_trauma(0.4);
+                                }
                             }
                         }
                         for burst in &self.bursts {
@@ -965,6 +982,20 @@ impl ArenaWorld {
                                         ttl: if big { 0.78 } else { 0.52 },
                                         big,
                                     });
+                                }
+                                CombatEvent::Shield { contact, broke } => {
+                                    self.sound.play_shield(*broke);
+                                    self.camera.add_trauma(if *broke { 0.45 } else { 0.12 });
+                                    if *broke {
+                                        self.popups.push(FloatingPopup {
+                                            pos: *contact + Vec3::Y * 0.35,
+                                            text: "SHIELD BREAK!".into(),
+                                            color: [1.0, 0.55, 0.2, 1.0],
+                                            age: 0.0,
+                                            ttl: 0.8,
+                                            big: true,
+                                        });
+                                    }
                                 }
                                 CombatEvent::Evade { pos, .. } => {
                                     self.sound.play_dodge();

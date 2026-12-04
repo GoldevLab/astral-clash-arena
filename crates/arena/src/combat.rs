@@ -23,6 +23,10 @@ pub enum CombatEvent {
         meteor: bool,
         lethal: bool,
     },
+    Shield {
+        contact: Vec3,
+        broke: bool,
+    },
     Evade {
         evader: usize,
         pos: Vec3,
@@ -238,12 +242,18 @@ pub fn resolve_combat(
             bursts.push(Burst::hit_sparks(
                 contact,
                 Vec3::new(push, 0.25, 0.0).normalize(),
-                0.6,
+                if broke { 1.2 } else { 0.75 },
                 accent,
             ));
+            bursts.push(Burst::shockwave_flash(
+                contact,
+                accent,
+                if broke { 1.8 } else { 0.85 },
+            ));
             if broke {
-                bursts.push(Burst::shockwave_flash(contact, accent, 1.3));
+                bursts.push(Burst::spawn_ring(contact, accent));
             }
+            events.push(CombatEvent::Shield { contact, broke });
             continue;
         }
         let data = kind.data();
@@ -317,15 +327,15 @@ pub fn resolve_combat(
                 contact,
                 kb_dir,
                 power,
-                false,
+                heavy || lethal,
                 bursts,
             );
-            if lethal {
-                bursts.push(Burst::hit_sparks(
+            if heavy || lethal {
+                bursts.push(Burst::hit_sparks(contact, kb_dir, power, accent));
+                bursts.push(Burst::shockwave_flash(
                     contact,
-                    kb_dir,
-                    power,
-                    Vec3::new(1.0, 0.86, 0.30),
+                    accent,
+                    if lethal { 2.0 } else { 1.35 },
                 ));
             }
             if lethal {

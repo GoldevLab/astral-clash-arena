@@ -263,26 +263,26 @@ impl Burst {
     /// Bright directional impact sparks when a strike lands.
     pub fn hit_sparks(origin: Vec3, dir: Vec3, power: f32, accent: Vec3) -> Self {
         let dir = dir.normalize_or_zero();
-        let speed = 5.5 + power * 4.5;
+        let speed = 6.5 + power * 5.5;
         Self {
             origin,
-            radius: 0.12,
+            radius: 0.16,
             velocity: dir * speed,
-            speed_jitter: 4.5 + power * 2.5,
-            force: Vec3::new(0.0, -7.0, 0.0),
-            drag: 2.2,
-            life: 0.28 + power * 0.14,
-            size_start: 0.06 + power * 0.03,
-            size_end: 0.01,
-            stretch: 0.055,
-            turbulence: 1.5,
-            emissive: 38.0,
+            speed_jitter: 5.5 + power * 3.0,
+            force: Vec3::new(0.0, -8.0, 0.0),
+            drag: 2.0,
+            life: 0.34 + power * 0.16,
+            size_start: 0.08 + power * 0.04,
+            size_end: 0.015,
+            stretch: 0.07,
+            turbulence: 1.8,
+            emissive: 42.0,
             opacity: 1.0,
             breakup: 0.0,
             bounce: 0.0,
             color_start: Vec3::new(1.0, 0.96, 0.80).lerp(accent, 0.35),
             color_end: Vec3::new(1.0, 0.28, 0.04).lerp(accent, 0.5),
-            count: (28.0 + power * 28.0) as u32,
+            count: (40.0 + power * 36.0) as u32,
         }
     }
 
@@ -290,23 +290,23 @@ impl Burst {
     pub fn shockwave_flash(origin: Vec3, color: Vec3, scale: f32) -> Self {
         Self {
             origin,
-            radius: 0.04,
+            radius: 0.05,
             velocity: Vec3::ZERO,
-            speed_jitter: 0.4 * scale,
+            speed_jitter: 0.5 * scale,
             force: Vec3::ZERO,
-            drag: 4.0,
-            life: 0.16,
-            size_start: 0.18 * scale,
-            size_end: 0.85 * scale,
+            drag: 3.6,
+            life: 0.2,
+            size_start: 0.22 * scale,
+            size_end: 1.1 * scale,
             stretch: 0.0,
             turbulence: 0.0,
-            emissive: 6.5,
-            opacity: 0.55,
-            breakup: 0.35,
+            emissive: 7.5,
+            opacity: 0.62,
+            breakup: 0.4,
             bounce: 0.0,
             color_start: Vec3::new(1.0, 0.94, 0.82),
             color_end: color,
-            count: 2,
+            count: 3,
         }
     }
 

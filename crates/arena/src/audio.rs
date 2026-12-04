@@ -195,23 +195,45 @@ mod imp {
         }
 
         pub fn play_jump(&mut self, double_jump: bool) {
-            let Some((ctx, _)) = self.ensure_ctx() else {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
                 return;
             };
             let t = ctx.current_time();
             if double_jump {
-                tone(ctx, OscillatorType::Sine, 360.0, 760.0, t, 0.14, 0.08);
+                tone(ctx, OscillatorType::Sine, 380.0, 920.0, t, 0.15, 0.09);
                 tone(
                     ctx,
                     OscillatorType::Triangle,
-                    540.0,
-                    980.0,
+                    560.0,
+                    1180.0,
                     t + 0.02,
-                    0.11,
+                    0.12,
+                    0.06,
+                );
+                tone(ctx, OscillatorType::Sine, 220.0, 140.0, t, 0.08, 0.05);
+            } else {
+                tone(ctx, OscillatorType::Sine, 200.0, 520.0, t, 0.12, 0.08);
+                tone(
+                    ctx,
+                    OscillatorType::Triangle,
+                    320.0,
+                    640.0,
+                    t + 0.015,
+                    0.09,
+                    0.04,
+                );
+            }
+            if let Some(buf) = noise {
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Highpass,
+                    900.0,
+                    2400.0,
+                    t,
+                    0.06,
                     0.05,
                 );
-            } else {
-                tone(ctx, OscillatorType::Sine, 210.0, 460.0, t, 0.11, 0.07);
             }
         }
 
@@ -225,22 +247,89 @@ mod imp {
                     ctx,
                     buf,
                     BiquadFilterType::Bandpass,
-                    1800.0,
-                    700.0,
+                    2200.0,
+                    500.0,
                     t,
+                    0.16,
                     0.14,
-                    0.12,
+                );
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Highpass,
+                    2800.0,
+                    900.0,
+                    t,
+                    0.08,
+                    0.07,
                 );
             }
-            tone(ctx, OscillatorType::Sine, 580.0, 260.0, t, 0.10, 0.05);
+            tone(ctx, OscillatorType::Sine, 720.0, 180.0, t, 0.11, 0.06);
+            tone(
+                ctx,
+                OscillatorType::Triangle,
+                980.0,
+                420.0,
+                t + 0.02,
+                0.08,
+                0.04,
+            );
         }
 
         pub fn play_ledge(&mut self) {
-            let Some((ctx, _)) = self.ensure_ctx() else {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
                 return;
             };
             let t = ctx.current_time();
-            tone(ctx, OscillatorType::Triangle, 480.0, 720.0, t, 0.09, 0.08);
+            tone(ctx, OscillatorType::Triangle, 420.0, 780.0, t, 0.10, 0.09);
+            tone(ctx, OscillatorType::Sine, 180.0, 90.0, t, 0.08, 0.06);
+            if let Some(buf) = noise {
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Lowpass,
+                    1600.0,
+                    400.0,
+                    t,
+                    0.07,
+                    0.07,
+                );
+            }
+        }
+
+        /// Soft thud when feet hit the stage after a fall.
+        pub fn play_land(&mut self, heavy: bool) {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            let (f0, vol, noise_vol) = if heavy {
+                (140.0, 0.12, 0.14)
+            } else {
+                (190.0, 0.08, 0.09)
+            };
+            tone(ctx, OscillatorType::Sine, f0, f0 * 0.45, t, 0.10, vol);
+            tone(
+                ctx,
+                OscillatorType::Triangle,
+                f0 * 2.2,
+                f0,
+                t,
+                0.07,
+                vol * 0.55,
+            );
+            if let Some(buf) = noise {
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Lowpass,
+                    1800.0,
+                    280.0,
+                    t,
+                    0.09,
+                    noise_vol,
+                );
+            }
         }
 
         pub fn play_swing(&mut self, heavy: bool) {
@@ -250,14 +339,27 @@ mod imp {
             let t = ctx.current_time();
             if let Some(buf) = noise {
                 let (f0, f1, dur, vol) = if heavy {
-                    (950.0, 260.0, 0.15, 0.11)
+                    (1100.0, 220.0, 0.18, 0.14)
                 } else {
-                    (1750.0, 620.0, 0.09, 0.075)
+                    (2100.0, 540.0, 0.10, 0.09)
                 };
                 noise_burst(ctx, buf, BiquadFilterType::Bandpass, f0, f1, t, dur, vol);
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Highpass,
+                    if heavy { 900.0 } else { 1600.0 },
+                    400.0,
+                    t,
+                    dur * 0.7,
+                    vol * 0.45,
+                );
             }
             if heavy {
-                tone(ctx, OscillatorType::Sine, 190.0, 95.0, t, 0.11, 0.05);
+                tone(ctx, OscillatorType::Sine, 160.0, 70.0, t, 0.14, 0.07);
+                tone(ctx, OscillatorType::Sawtooth, 90.0, 40.0, t, 0.12, 0.05);
+            } else {
+                tone(ctx, OscillatorType::Sine, 520.0, 180.0, t, 0.07, 0.035);
             }
         }
 
@@ -304,36 +406,111 @@ mod imp {
                 return;
             };
             let t = ctx.current_time();
-            tone(ctx, OscillatorType::Sine, 260.0, 120.0, t, 0.10, 0.09);
+            tone(ctx, OscillatorType::Sine, 240.0, 90.0, t, 0.12, 0.11);
+            tone(ctx, OscillatorType::Triangle, 380.0, 160.0, t, 0.09, 0.07);
             if let Some(buf) = noise {
                 noise_burst(
                     ctx,
                     buf,
                     BiquadFilterType::Lowpass,
+                    1600.0,
+                    220.0,
+                    t,
+                    0.10,
+                    0.11,
+                );
+            }
+        }
+
+        /// Throw release: whoosh + body impact.
+        pub fn play_throw(&mut self) {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            tone(ctx, OscillatorType::Sawtooth, 180.0, 70.0, t, 0.14, 0.10);
+            tone(ctx, OscillatorType::Triangle, 640.0, 220.0, t, 0.11, 0.07);
+            if let Some(buf) = noise {
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Bandpass,
                     1400.0,
-                    300.0,
+                    380.0,
+                    t,
+                    0.12,
+                    0.12,
+                );
+            }
+        }
+
+        /// Shield absorbs a hit (soft) or shatters (broke).
+        pub fn play_shield(&mut self, broke: bool) {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            if broke {
+                tone(ctx, OscillatorType::Sawtooth, 520.0, 90.0, t, 0.28, 0.16);
+                tone(ctx, OscillatorType::Triangle, 1280.0, 240.0, t, 0.22, 0.12);
+                tone(ctx, OscillatorType::Sine, 90.0, 40.0, t, 0.2, 0.14);
+                if let Some(buf) = noise {
+                    noise_burst(
+                        ctx,
+                        buf,
+                        BiquadFilterType::Bandpass,
+                        4200.0,
+                        500.0,
+                        t,
+                        0.24,
+                        0.2,
+                    );
+                }
+            } else {
+                tone(ctx, OscillatorType::Triangle, 880.0, 420.0, t, 0.09, 0.08);
+                tone(ctx, OscillatorType::Sine, 1280.0, 760.0, t, 0.07, 0.05);
+                if let Some(buf) = noise {
+                    noise_burst(
+                        ctx,
+                        buf,
+                        BiquadFilterType::Highpass,
+                        2600.0,
+                        900.0,
+                        t,
+                        0.07,
+                        0.08,
+                    );
+                }
+            }
+        }
+
+        pub fn play_tech(&mut self) {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            tone(ctx, OscillatorType::Triangle, 700.0, 1320.0, t, 0.12, 0.11);
+            tone(
+                ctx,
+                OscillatorType::Sine,
+                1040.0,
+                1680.0,
+                t + 0.03,
+                0.11,
+                0.08,
+            );
+            if let Some(buf) = noise {
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Bandpass,
+                    2400.0,
+                    800.0,
                     t,
                     0.08,
                     0.08,
                 );
             }
-        }
-
-        pub fn play_tech(&mut self) {
-            let Some((ctx, _)) = self.ensure_ctx() else {
-                return;
-            };
-            let t = ctx.current_time();
-            tone(ctx, OscillatorType::Triangle, 660.0, 1180.0, t, 0.11, 0.10);
-            tone(
-                ctx,
-                OscillatorType::Sine,
-                990.0,
-                1480.0,
-                t + 0.03,
-                0.10,
-                0.07,
-            );
         }
 
         pub fn play_charge(&mut self) {
@@ -427,48 +604,83 @@ mod imp {
             };
             let t = ctx.current_time();
             if meteor {
-                // Sharp downward meteor spike crunch + sub-bass punch.
-                tone(ctx, OscillatorType::Sawtooth, 320.0, 52.0, t, 0.24, 0.18);
-                tone(ctx, OscillatorType::Triangle, 880.0, 140.0, t, 0.16, 0.12);
+                // Sharp downward meteor spike: sub punch + glass crunch + air rush.
+                tone(ctx, OscillatorType::Sawtooth, 360.0, 48.0, t, 0.26, 0.20);
+                tone(ctx, OscillatorType::Triangle, 980.0, 120.0, t, 0.18, 0.14);
+                tone(ctx, OscillatorType::Sine, 80.0, 36.0, t, 0.22, 0.16);
                 if let Some(buf) = noise {
                     noise_burst(
                         ctx,
                         buf,
                         BiquadFilterType::Lowpass,
-                        3600.0,
-                        420.0,
+                        4200.0,
+                        320.0,
                         t,
-                        0.20,
                         0.22,
+                        0.24,
+                    );
+                    noise_burst(
+                        ctx,
+                        buf,
+                        BiquadFilterType::Highpass,
+                        3200.0,
+                        900.0,
+                        t,
+                        0.12,
+                        0.12,
                     );
                 }
             } else if heavy {
-                tone(ctx, OscillatorType::Triangle, 195.0, 48.0, t, 0.20, 0.20);
-                tone(ctx, OscillatorType::Square, 420.0, 110.0, t, 0.11, 0.09);
+                // Smash: deep thud + mid crack + bright sparkle.
+                tone(ctx, OscillatorType::Sine, 90.0, 40.0, t, 0.22, 0.18);
+                tone(ctx, OscillatorType::Triangle, 210.0, 55.0, t, 0.18, 0.16);
+                tone(ctx, OscillatorType::Square, 520.0, 140.0, t, 0.12, 0.09);
+                tone(
+                    ctx,
+                    OscillatorType::Sine,
+                    1680.0,
+                    620.0,
+                    t + 0.015,
+                    0.10,
+                    0.07,
+                );
                 if let Some(buf) = noise {
                     noise_burst(
                         ctx,
                         buf,
                         BiquadFilterType::Lowpass,
-                        3000.0,
-                        480.0,
+                        3400.0,
+                        380.0,
                         t,
-                        0.16,
-                        0.19,
+                        0.18,
+                        0.22,
+                    );
+                    noise_burst(
+                        ctx,
+                        buf,
+                        BiquadFilterType::Bandpass,
+                        2800.0,
+                        700.0,
+                        t,
+                        0.1,
+                        0.12,
                     );
                 }
             } else {
-                tone(ctx, OscillatorType::Triangle, 240.0, 78.0, t, 0.10, 0.13);
+                // Light hit: snappy tick + body thump.
+                tone(ctx, OscillatorType::Triangle, 280.0, 70.0, t, 0.11, 0.12);
+                tone(ctx, OscillatorType::Sine, 140.0, 60.0, t, 0.09, 0.08);
+                tone(ctx, OscillatorType::Sine, 1480.0, 720.0, t, 0.06, 0.05);
                 if let Some(buf) = noise {
                     noise_burst(
                         ctx,
                         buf,
                         BiquadFilterType::Bandpass,
-                        2400.0,
-                        900.0,
+                        2600.0,
+                        700.0,
                         t,
-                        0.08,
-                        0.13,
+                        0.09,
+                        0.14,
                     );
                 }
             }
@@ -800,9 +1012,12 @@ mod imp {
         pub fn play_jump(&mut self, _double_jump: bool) {}
         pub fn play_dodge(&mut self) {}
         pub fn play_ledge(&mut self) {}
+        pub fn play_land(&mut self, _heavy: bool) {}
         pub fn play_swing(&mut self, _heavy: bool) {}
         pub fn play_special(&mut self, _voice: u8) {}
         pub fn play_grab(&mut self) {}
+        pub fn play_throw(&mut self) {}
+        pub fn play_shield(&mut self, _broke: bool) {}
         pub fn play_tech(&mut self) {}
         pub fn play_charge(&mut self) {}
         pub fn play_lethal_hit(&mut self) {}

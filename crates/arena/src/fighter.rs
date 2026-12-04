@@ -386,6 +386,9 @@ pub struct Fighter {
     pub sfx_special: Option<&'static str>,
     /// Set when a grab connects; the game loop consumes it to play the sound.
     pub sfx_grab: bool,
+    pub sfx_throw: bool,
+    /// Some(broke) when a shield absorbs a hit this frame.
+    pub sfx_shield: Option<bool>,
     /// Seconds until the next puff of running dust.
     run_dust_cd: f32,
     /// Frame counter for ambient effects.
@@ -414,6 +417,8 @@ pub struct Fighter {
     pub sfx_ledge: bool,
     pub sfx_swing: Option<bool>,
     pub sfx_tech: bool,
+    /// Set when landing with enough impact for a thud SFX.
+    pub sfx_land: Option<bool>,
     pub sfx_charge: bool,
 }
 
@@ -460,6 +465,8 @@ impl Fighter {
             pending_projectile: None,
             sfx_special: None,
             sfx_grab: false,
+            sfx_throw: false,
+            sfx_shield: None,
             run_dust_cd: 0.0,
             fx_tick: 0,
             anim_time: 0.0,
@@ -483,6 +490,7 @@ impl Fighter {
             sfx_ledge: false,
             sfx_swing: None,
             sfx_tech: false,
+            sfx_land: None,
             sfx_charge: false,
         })
     }
@@ -532,6 +540,8 @@ impl Fighter {
         self.pending_projectile = None;
         self.sfx_special = None;
         self.sfx_grab = false;
+        self.sfx_throw = false;
+        self.sfx_shield = None;
         self.run_dust_cd = 0.0;
         self.anim_time = 0.0;
         self.last_hit_swing = 0;
@@ -545,6 +555,7 @@ impl Fighter {
         self.sfx_ledge = false;
         self.sfx_swing = None;
         self.sfx_tech = false;
+        self.sfx_land = None;
         self.sfx_charge = false;
     }
 
@@ -589,8 +600,11 @@ impl Fighter {
         self.sfx_ledge = false;
         self.sfx_swing = None;
         self.sfx_tech = false;
+        self.sfx_land = None;
         self.sfx_charge = false;
         self.sfx_special = None;
+        self.sfx_throw = false;
+        self.sfx_shield = None;
         self.fx_tick = self.fx_tick.wrapping_add(1);
 
         if self.invuln > 0.0 {
@@ -1319,16 +1333,20 @@ impl Fighter {
                     } else {
                         self.action = Action::Land { timer: 0.14 };
                         self.anim_time = 0.0;
-                        self.burst_dust = Some((self.body.position, 0.0, 9));
+                        self.burst_dust = Some((self.body.position, 0.0, 12));
+                        self.sfx_land = Some(true);
                     }
                 } else if matches!(self.action, Action::Dodge { air: true, .. }) {
                     self.action = Action::Land { timer: 0.16 };
                     self.anim_time = 0.0;
-                    self.burst_dust = Some((self.body.position, 0.0, 7));
-                } else if !in_attack && !in_dodge && impact > 4.5 {
+                    self.burst_dust = Some((self.body.position, 0.0, 10));
+                    self.sfx_land = Some(false);
+                } else if !in_attack && !in_dodge && impact > 3.2 {
                     self.action = Action::Land { timer: 0.09 };
                     self.anim_time = 0.0;
-                    self.burst_dust = Some((self.body.position, 0.0, 6));
+                    let heavy = impact > 7.0;
+                    self.burst_dust = Some((self.body.position, 0.0, if heavy { 10 } else { 7 }));
+                    self.sfx_land = Some(heavy);
                 }
             } else if let (true, Some((dir, ledge_top))) = (stage.solid.is_some(), solid_wall) {
                 // Rock stages: pulling up over any ledge within reach of the fighter's hands.
