@@ -1332,6 +1332,48 @@ enum InitEvent {
     Failed(String),
 }
 
+/// Deduplicates left-button presses so winit's chorded `pointermove` button events
+/// while held down and synthetic mouse events right after touch taps never double-fire UI actions.
+#[derive(Clone, Copy, Debug)]
+struct PointerDedup {
+    left_down: bool,
+    last_touch_time: f32,
+    last_click_time: f32,
+}
+
+impl Default for PointerDedup {
+    fn default() -> Self {
+        Self {
+            left_down: false,
+            last_touch_time: -10.0,
+            last_click_time: -10.0,
+        }
+    }
+}
+
+impl PointerDedup {
+    fn on_mouse_left(&mut self, pressed: bool, now: f32) -> bool {
+        if pressed {
+            let duplicate = self.left_down
+                || (now - self.last_touch_time) < 0.25
+                || (now - self.last_click_time) < 0.035;
+            self.left_down = true;
+            if duplicate {
+                return false;
+            }
+            self.last_click_time = now;
+            true
+        } else {
+            self.left_down = false;
+            false
+        }
+    }
+
+    fn on_touch_start(&mut self, now: f32) {
+        self.last_touch_time = now;
+    }
+}
+
 struct AppRunner {
     args: LaunchArgs,
     #[allow(dead_code)]
@@ -1340,6 +1382,7 @@ struct AppRunner {
     session: Option<Session>,
     world: Option<ArenaWorld>,
     clock: Clock,
+    pointer: PointerDedup,
     init_started: bool,
     fatal: Option<String>,
 }
@@ -1536,18 +1579,24 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                 }
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state,
                 button: MouseButton::Left,
                 ..
             } => {
-                if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
-                    w.handle_pointer_click(
-                        w.cursor[0],
-                        w.cursor[1],
-                        &mut s.engine,
-                        &s.device,
-                        &s.queue,
-                    );
+                let now = self.world.as_ref().map(|w| w.time).unwrap_or(0.0);
+                if self
+                    .pointer
+                    .on_mouse_left(state == ElementState::Pressed, now)
+                {
+                    if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
+                        w.handle_pointer_click(
+                            w.cursor[0],
+                            w.cursor[1],
+                            &mut s.engine,
+                            &s.device,
+                            &s.queue,
+                        );
+                    }
                 }
             }
             WindowEvent::Touch(touch) => {
@@ -1557,6 +1606,7 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                     let y = touch.location.y as f32;
                     match touch.phase {
                         TouchPhase::Started => {
+                            self.pointer.on_touch_start(w.time);
                             w.active_touches.insert(touch.id, [x, y]);
                             w.handle_pointer_click(x, y, &mut s.engine, &s.device, &s.queue);
                         }
@@ -1708,6 +1758,7 @@ pub fn run_native(args: LaunchArgs) -> Result<()> {
         session: None,
         world: None,
         clock: Clock::new(),
+        pointer: PointerDedup::default(),
         init_started: false,
         fatal: None,
     };
@@ -1738,8 +1789,36 @@ pub fn wasm_main() {
         session: None,
         world: None,
         clock: Clock::new(),
+        pointer: PointerDedup::default(),
         init_started: false,
         fatal: None,
     };
     event_loop.spawn_app(runner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PointerDedup;
+
+    #[test]
+    fn pointer_dedup_suppresses_chorded_press_and_touch_ghost_click() {
+        let mut p = PointerDedup::default();
+        // Fresh initial click fires cleanly even near t=0.
+        assert!(p.on_mouse_left(true, 0.05));
+        // Duplicate pressed without release (e.g. winit chorded pointermove) is suppressed.
+        assert!(!p.on_mouse_left(true, 0.06));
+        // Releasing and quickly firing another synthetic press in same frame is suppressed.
+        assert!(!p.on_mouse_left(false, 0.06));
+        assert!(!p.on_mouse_left(true, 0.06));
+        // After release and normal human delay, next click fires cleanly.
+        assert!(!p.on_mouse_left(false, 0.12));
+        assert!(p.on_mouse_left(true, 0.25));
+        assert!(!p.on_mouse_left(false, 0.26));
+
+        // Synthetic mouse click right after a touch tap is suppressed until the window passes.
+        p.on_touch_start(1.0);
+        assert!(!p.on_mouse_left(true, 1.05));
+        assert!(!p.on_mouse_left(false, 1.06));
+        assert!(p.on_mouse_left(true, 1.35));
+    }
 }
