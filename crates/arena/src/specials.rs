@@ -123,9 +123,9 @@ impl Kit {
     /// Kit from a fighter id in `fighters.json`; unknown ids get the balanced kit.
     pub fn from_id(id: &str) -> Self {
         match id {
-            "kitsaki" => Kit::Fox,
-            "nanami" => Kit::Sentinel,
-            "nova" => Kit::Striker,
+            "vexa" => Kit::Fox,
+            "solaris" => Kit::Sentinel,
+            "astryx" => Kit::Striker,
             _ => Kit::Blade,
         }
     }

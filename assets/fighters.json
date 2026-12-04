@@ -1,10 +1,10 @@
 [
   {
-    "id": "sophia",
+    "id": "aethra",
     "kit": "blade",
-    "name": "SOPHIA",
+    "name": "AETHRA",
     "title": "Aether Blade",
-    "vrm": "avatars/sophia.vrm",
+    "vrm": "avatars/aethra.vrm",
     "weight": 100.0,
     "walk_speed": 4.6,
     "run_speed": 6.8,
@@ -14,9 +14,9 @@
     "accent": [0.22, 0.74, 0.97]
   },
   {
-    "id": "kitsaki",
+    "id": "vexa",
     "kit": "fox",
-    "name": "KITSAKI",
+    "name": "VEXA",
     "title": "Crimson Fox",
     "vrm": "avatars/kitsaki.vrm",
     "weight": 88.0,
@@ -28,11 +28,11 @@
     "accent": [0.96, 0.45, 0.71]
   },
   {
-    "id": "nanami",
+    "id": "solaris",
     "kit": "sentinel",
-    "name": "NANAMI",
+    "name": "SOLARIS",
     "title": "Solar Sentinel",
-    "vrm": "avatars/nanami.vrm",
+    "vrm": "avatars/solaris.vrm",
     "weight": 118.0,
     "walk_speed": 4.1,
     "run_speed": 6.1,
@@ -42,11 +42,11 @@
     "accent": [0.98, 0.75, 0.14]
   },
   {
-    "id": "nova",
+    "id": "astryx",
     "kit": "striker",
-    "name": "NOVA",
+    "name": "ASTRYX",
     "title": "Astral Striker",
-    "vrm": "avatars/nova.vrm",
+    "vrm": "avatars/astryx.vrm",
     "weight": 94.0,
     "walk_speed": 4.9,
     "run_speed": 7.2,

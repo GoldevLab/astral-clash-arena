@@ -246,6 +246,18 @@ fn render_all_arena_screens() {
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_fx.png"));
 
+    // 3c. The other two fighters, mid-fight.
+    world.p1_pick = 2;
+    world.p2_pick = 3;
+    world.begin_match(&mut engine, &device, &queue, true);
+    for _ in 0..140 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_fight2.png"));
+    world.p1_pick = 0;
+    world.p2_pick = 1;
+
     // 4. Victory screen.
     world.fighters[0].kos = 2;
     world.fighters[0].damage_dealt = 248.0;

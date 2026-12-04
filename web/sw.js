@@ -1,4 +1,4 @@
-const CACHE_NAME = "astral-clash-v17";
+const CACHE_NAME = "astral-clash-v18";
 
 const PRECACHE_URLS = [
   "./",
@@ -28,10 +28,10 @@ const PRECACHE_URLS = [
   "./assets/clips/tumble.mclip",
   "./assets/clips/win.mclip",
   "./assets/clips/defeat.mclip",
-  "./assets/avatars/sophia.vrm",
+  "./assets/avatars/aethra.vrm",
   "./assets/avatars/kitsaki.vrm",
-  "./assets/avatars/nanami.vrm",
-  "./assets/avatars/nova.vrm"
+  "./assets/avatars/solaris.vrm",
+  "./assets/avatars/astryx.vrm"
 ];
 
 self.addEventListener("install", (event) => {
