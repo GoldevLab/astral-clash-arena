@@ -1,0 +1,1452 @@
+//! Complete game UI screens & Smash-style HUD built with `motor_gpu::UiList`.
+//! Every button outputs a clickable `HitRegion` so mouse, touch, and keyboard navigation all work.
+
+use glam::{Vec3, Vec4};
+use motor_core::FrameView;
+use motor_gpu::{Align, UiList, UiRect, UiTextureId};
+
+use crate::ai::Difficulty;
+use crate::fighter::{Fighter, FighterSpec};
+use crate::stage::StageGeometry;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Title,
+    Select,
+    Intro,
+    Fight,
+    Pause,
+    Victory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiAction {
+    PlayVsCpu,
+    Play2P,
+    OpenSelect,
+    ToggleControls,
+    ToggleDifficulty,
+    ToggleP2Kind,
+    SelectSlot(usize), // 0 = P1, 1 = P2
+    PickFighter(usize),
+    RequestCustomVrm(usize),
+    StartMatch,
+    BackToTitle,
+    Resume,
+    RestartMatch,
+    TogglePause,
+    ToggleTouchPad,
+    Rematch,
+}
+
+pub struct HitRegion {
+    pub rect: UiRect,
+    pub action: UiAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchControl {
+    Left,
+    Right,
+    Jump,
+    Down,
+    Attack,
+}
+
+pub struct TouchButton {
+    pub rect: UiRect,
+    pub control: TouchControl,
+}
+
+pub struct UiFrameOutput {
+    pub regions: Vec<HitRegion>,
+    pub touch_buttons: Vec<TouchButton>,
+}
+
+pub struct UiModel<'a> {
+    pub screen: Screen,
+    pub show_controls: bool,
+    pub show_touch_pad: bool,
+    pub width: f32,
+    pub height: f32,
+    pub cursor: [f32; 2],
+    pub time: f32,
+
+    pub specs: &'a [FighterSpec],
+    pub portraits: &'a [UiTextureId],
+    pub p1_pick: usize,
+    pub p2_pick: usize,
+    pub active_slot: usize,
+    pub p2_is_cpu: bool,
+    pub difficulty: Difficulty,
+
+    pub intro_elapsed: f32,
+    pub match_clock: f32,
+    pub ko_banner_timer: f32,
+    pub ko_banner_text: &'a str,
+    pub winner: Option<usize>,
+    pub fighters: &'a [Fighter; 2],
+    pub frame: &'a FrameView,
+    pub stage: &'a StageGeometry,
+}
+
+const P1_COL: [f32; 4] = [0.22, 0.85, 1.0, 1.0];
+const P2_COL: [f32; 4] = [1.0, 0.28, 0.45, 1.0];
+const GOLD: [f32; 4] = [1.0, 0.82, 0.28, 1.0];
+const WHITE: [f32; 4] = [0.97, 0.98, 1.0, 1.0];
+const MUTED: [f32; 4] = [0.72, 0.77, 0.86, 1.0];
+const PANEL_BG: [f32; 4] = [0.04, 0.055, 0.095, 0.88];
+const PANEL_DARK: [f32; 4] = [0.02, 0.03, 0.06, 0.94];
+const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.75];
+
+fn scale_ui(w: f32, h: f32) -> f32 {
+    (h / 720.0).min(w / 1280.0).clamp(0.55, 1.45)
+}
+
+fn hovered(r: UiRect, cursor: [f32; 2]) -> bool {
+    r.contains(cursor[0], cursor[1])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn button(
+    list: &mut UiList,
+    regions: &mut Vec<HitRegion>,
+    cursor: [f32; 2],
+    rect: UiRect,
+    label: &str,
+    font_px: f32,
+    primary: bool,
+    accent: [f32; 4],
+    action: UiAction,
+) {
+    let over = hovered(rect, cursor);
+    let pad = if over { 2.0 } else { 0.0 };
+    let r = UiRect::new(
+        rect.x - pad,
+        rect.y - pad * 0.5,
+        rect.w + pad * 2.0,
+        rect.h + pad,
+    );
+    let (top, bot, border) = if primary {
+        if over {
+            (
+                [accent[0] * 0.95, accent[1] * 0.88, accent[2] * 0.65, 0.98],
+                [accent[0] * 0.72, accent[1] * 0.54, accent[2] * 0.35, 0.98],
+                [1.0, 1.0, 1.0, 0.85],
+            )
+        } else {
+            (
+                [accent[0] * 0.76, accent[1] * 0.68, accent[2] * 0.45, 0.95],
+                [accent[0] * 0.48, accent[1] * 0.36, accent[2] * 0.25, 0.95],
+                [accent[0], accent[1], accent[2], 0.85],
+            )
+        }
+    } else if over {
+        (
+            [0.14, 0.19, 0.31, 0.95],
+            [0.08, 0.11, 0.20, 0.95],
+            [accent[0], accent[1], accent[2], 0.95],
+        )
+    } else {
+        (
+            [0.06, 0.085, 0.14, 0.88],
+            [0.035, 0.05, 0.09, 0.88],
+            [0.36, 0.48, 0.72, 0.50],
+        )
+    };
+    list.gradient_rect(r.x, r.y, r.w, r.h, 12.0, top, bot, 2.0, border);
+    let tx = r.x + r.w * 0.5;
+    let ty = r.y + (r.h - font_px) * 0.5 - font_px * 0.08;
+    let txt_col = if primary && over {
+        [0.05, 0.04, 0.03, 1.0]
+    } else {
+        WHITE
+    };
+    if primary && over {
+        list.text(tx, ty, font_px, txt_col, Align::Center, label);
+    } else {
+        list.text_shadow(tx, ty, font_px, txt_col, SHADOW, Align::Center, label);
+    }
+    regions.push(HitRegion { rect: r, action });
+}
+
+fn percent_color(pct: f32) -> [f32; 4] {
+    if pct < 40.0 {
+        WHITE
+    } else if pct < 85.0 {
+        let t = (pct - 40.0) / 45.0;
+        [1.0, 0.94 - t * 0.32, 0.85 - t * 0.65, 1.0]
+    } else if pct < 130.0 {
+        let t = (pct - 85.0) / 45.0;
+        [1.0, 0.62 - t * 0.42, 0.20 - t * 0.12, 1.0]
+    } else {
+        [1.0, 0.14, 0.22, 1.0]
+    }
+}
+
+fn project_to_screen(frame: &FrameView, w: f32, h: f32, pos: Vec3) -> Option<[f32; 2]> {
+    let clip = frame.proj * frame.view * Vec4::from((pos, 1.0));
+    if clip.w <= 0.01 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    Some([(ndc.x * 0.5 + 0.5) * w, (0.5 - ndc.y * 0.5) * h])
+}
+
+pub fn build_ui(
+    model: &UiModel<'_>,
+    measure: &dyn Fn(f32, &str) -> f32,
+    list: &mut UiList,
+) -> UiFrameOutput {
+    list.clear();
+    let mut regions = Vec::new();
+    let mut touch_buttons = Vec::new();
+    let s = scale_ui(model.width, model.height);
+
+    match model.screen {
+        Screen::Title => draw_title(model, s, list, &mut regions),
+        Screen::Select => draw_select(model, s, measure, list, &mut regions),
+        Screen::Intro => draw_intro(model, s, list),
+        Screen::Fight => draw_fight(model, s, list, &mut regions, &mut touch_buttons),
+        Screen::Pause => {
+            draw_fight(model, s, list, &mut Vec::new(), &mut Vec::new());
+            draw_pause(model, s, list, &mut regions);
+        }
+        Screen::Victory => draw_victory(model, s, list, &mut regions),
+    }
+
+    if model.show_controls {
+        draw_controls_modal(model, s, list, &mut regions);
+    }
+
+    UiFrameOutput {
+        regions,
+        touch_buttons,
+    }
+}
+
+fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
+    let w = model.width;
+    let h = model.height;
+    let pad_x = (w * 0.055).max(28.0);
+    let card_w = (430.0 * s).min(w - pad_x * 2.0);
+    let top_y = (h * 0.14).max(32.0);
+
+    // Subtle dark gradient panel behind title & buttons for crystal legibility over live 3D arena.
+    list.gradient_rect(
+        pad_x - 22.0 * s,
+        top_y - 18.0 * s,
+        card_w + 44.0 * s,
+        490.0 * s,
+        20.0,
+        [0.03, 0.045, 0.085, 0.84],
+        [0.02, 0.025, 0.055, 0.72],
+        1.5,
+        [0.42, 0.62, 0.95, 0.35],
+    );
+
+    // Eyebrow badge
+    list.rounded_rect(
+        pad_x,
+        top_y,
+        246.0 * s,
+        28.0 * s,
+        14.0,
+        [0.14, 0.25, 0.48, 0.92],
+        1.0,
+        [0.35, 0.78, 1.0, 0.7],
+    );
+    list.text(
+        pad_x + 123.0 * s,
+        top_y + 6.0 * s,
+        13.0 * s,
+        [0.55, 0.90, 1.0, 1.0],
+        Align::Center,
+        "WEBGPU 3D PLATFORM FIGHTER",
+    );
+
+    // Title
+    list.text_shadow(
+        pad_x,
+        top_y + 42.0 * s,
+        58.0 * s,
+        WHITE,
+        [0.0, 0.05, 0.18, 0.9],
+        Align::Left,
+        "ASTRAL",
+    );
+    list.text_shadow(
+        pad_x,
+        top_y + 98.0 * s,
+        58.0 * s,
+        GOLD,
+        [0.12, 0.04, 0.0, 0.9],
+        Align::Left,
+        "CLASH",
+    );
+    list.text(
+        pad_x,
+        top_y + 166.0 * s,
+        17.0 * s,
+        MUTED,
+        Align::Left,
+        "Astral Colosseum  |  3 Stocks  |  Real-Time Spring VRM",
+    );
+
+    let bx = pad_x;
+    let bw = card_w;
+    let bh = 54.0 * s;
+    let gap = 14.0 * s;
+    let mut by = top_y + 214.0 * s;
+
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(bx, by, bw, bh),
+        "PLAY  VS  CPU",
+        21.0 * s,
+        true,
+        GOLD,
+        UiAction::PlayVsCpu,
+    );
+    by += bh + gap;
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(bx, by, bw, bh),
+        "2P  LOCAL  VERSUS",
+        19.0 * s,
+        false,
+        P1_COL,
+        UiAction::Play2P,
+    );
+    by += bh + gap;
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(bx, by, bw, bh),
+        "FIGHTERS  &  CUSTOM  .VRM",
+        18.0 * s,
+        false,
+        [0.65, 0.45, 1.0, 1.0],
+        UiAction::OpenSelect,
+    );
+    by += bh + gap;
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(bx, by, bw, 46.0 * s),
+        "CONTROLS  &  MOVE  LIST",
+        17.0 * s,
+        false,
+        MUTED,
+        UiAction::ToggleControls,
+    );
+
+    // Bottom bar
+    list.rounded_rect(
+        w * 0.5 - 260.0 * s,
+        h - 46.0 * s,
+        520.0 * s,
+        32.0 * s,
+        16.0,
+        [0.03, 0.04, 0.08, 0.78],
+        1.0,
+        [0.4, 0.55, 0.8, 0.3],
+    );
+    list.text(
+        w * 0.5,
+        h - 38.0 * s,
+        14.0 * s,
+        MUTED,
+        Align::Center,
+        "Drag & drop any .vrm file onto the window to play with custom avatars",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_stat_bar(
+    list: &mut UiList,
+    x: f32,
+    y: f32,
+    w: f32,
+    s: f32,
+    label: &str,
+    norm: f32,
+    col: [f32; 4],
+) {
+    list.text(x, y, 12.5 * s, MUTED, Align::Left, label);
+    let label_off = (w * 0.42).clamp(48.0 * s, 76.0 * s);
+    let bx = x + label_off;
+    let bw = (w - label_off - 4.0).max(24.0);
+    let bh = 10.0 * s;
+    list.rounded_rect(
+        bx,
+        y + 3.0 * s,
+        bw,
+        bh,
+        5.0,
+        [0.1, 0.13, 0.22, 0.9],
+        0.0,
+        [0.0; 4],
+    );
+    list.rounded_rect(
+        bx,
+        y + 3.0 * s,
+        bw * norm.clamp(0.1, 1.0),
+        bh,
+        5.0,
+        col,
+        0.0,
+        [0.0; 4],
+    );
+}
+
+fn draw_select(
+    model: &UiModel<'_>,
+    s: f32,
+    measure: &dyn Fn(f32, &str) -> f32,
+    list: &mut UiList,
+    regions: &mut Vec<HitRegion>,
+) {
+    let w = model.width;
+    let h = model.height;
+    let m = 24.0 * s;
+
+    // Top bar
+    list.rect(0.0, 0.0, w, 72.0 * s, [0.02, 0.03, 0.06, 0.85]);
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(m, 16.0 * s, 118.0 * s, 40.0 * s),
+        "BACK",
+        16.0 * s,
+        false,
+        MUTED,
+        UiAction::BackToTitle,
+    );
+    list.text_shadow(
+        m + 142.0 * s,
+        20.0 * s,
+        30.0 * s,
+        WHITE,
+        SHADOW,
+        Align::Left,
+        "SELECT  FIGHTER",
+    );
+
+    let mode_label = if model.p2_is_cpu {
+        "MODE: 1P VS CPU"
+    } else {
+        "MODE: 2P LOCAL"
+    };
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(w - 410.0 * s - m, 16.0 * s, 195.0 * s, 40.0 * s),
+        mode_label,
+        15.0 * s,
+        false,
+        P2_COL,
+        UiAction::ToggleP2Kind,
+    );
+    if model.p2_is_cpu {
+        let diff_label = format!("CPU: {}", model.difficulty.label());
+        button(
+            list,
+            regions,
+            model.cursor,
+            UiRect::new(w - 200.0 * s - m, 16.0 * s, 200.0 * s, 40.0 * s),
+            &diff_label,
+            15.0 * s,
+            false,
+            GOLD,
+            UiAction::ToggleDifficulty,
+        );
+    }
+
+    // Roster Cards centered in upper half
+    let count = model.specs.len();
+    let card_w =
+        (158.0 * s).min((w - m * 2.0 - (count as f32 - 1.0) * 14.0 * s) / count.max(1) as f32);
+    let card_h = 188.0 * s;
+    let gap = 16.0 * s;
+    let total_w = count as f32 * card_w + (count.saturating_sub(1) as f32) * gap;
+    let start_x = (w - total_w) * 0.5;
+    let grid_y = 92.0 * s;
+
+    for (i, spec) in model.specs.iter().enumerate() {
+        let cx = start_x + i as f32 * (card_w + gap);
+        let rect = UiRect::new(cx, grid_y, card_w, card_h);
+        let is_p1 = model.p1_pick == i;
+        let is_p2 = model.p2_pick == i;
+        let over = hovered(rect, model.cursor);
+        let border_col = if is_p1 && is_p2 {
+            GOLD
+        } else if is_p1 {
+            P1_COL
+        } else if is_p2 {
+            P2_COL
+        } else if over {
+            [0.8, 0.9, 1.0, 0.9]
+        } else {
+            [0.32, 0.42, 0.65, 0.45]
+        };
+        let bw = if is_p1 || is_p2 || over { 3.0 } else { 1.5 };
+        list.gradient_rect(
+            cx,
+            grid_y,
+            card_w,
+            card_h,
+            14.0,
+            [0.07, 0.095, 0.16, 0.92],
+            [0.03, 0.04, 0.08, 0.92],
+            bw,
+            border_col,
+        );
+
+        let p_size = (card_w - 20.0 * s).min(118.0 * s);
+        let px = cx + (card_w - p_size) * 0.5;
+        let py = grid_y + 10.0 * s;
+        if let Some(&tex) = model.portraits.get(i) {
+            list.image(
+                px,
+                py,
+                p_size,
+                p_size,
+                10.0,
+                1.5,
+                [spec.accent[0], spec.accent[1], spec.accent[2], 0.8],
+                tex,
+                [1.0; 4],
+            );
+        }
+        list.text_shadow(
+            cx + card_w * 0.5,
+            py + p_size + 8.0 * s,
+            18.0 * s,
+            WHITE,
+            SHADOW,
+            Align::Center,
+            &spec.name,
+        );
+        list.text(
+            cx + card_w * 0.5,
+            py + p_size + 30.0 * s,
+            12.0 * s,
+            MUTED,
+            Align::Center,
+            &spec.title,
+        );
+
+        if is_p1 {
+            list.rounded_rect(
+                cx + 8.0 * s,
+                grid_y + 8.0 * s,
+                36.0 * s,
+                22.0 * s,
+                6.0,
+                P1_COL,
+                0.0,
+                [0.0; 4],
+            );
+            list.text(
+                cx + 26.0 * s,
+                grid_y + 11.0 * s,
+                13.0 * s,
+                [0.02, 0.03, 0.05, 1.0],
+                Align::Center,
+                "P1",
+            );
+        }
+        if is_p2 {
+            let bx = if is_p1 { cx + 48.0 * s } else { cx + 8.0 * s };
+            list.rounded_rect(
+                bx,
+                grid_y + 8.0 * s,
+                42.0 * s,
+                22.0 * s,
+                6.0,
+                P2_COL,
+                0.0,
+                [0.0; 4],
+            );
+            let tag = if model.p2_is_cpu { "CPU" } else { "P2" };
+            list.text(
+                bx + 21.0 * s,
+                grid_y + 11.0 * s,
+                13.0 * s,
+                WHITE,
+                Align::Center,
+                tag,
+            );
+        }
+        regions.push(HitRegion {
+            rect,
+            action: UiAction::PickFighter(i),
+        });
+    }
+
+    // Bottom P1 & P2 preview panels + Fight button
+    let panel_y = h - 252.0 * s;
+    let panel_h = 224.0 * s;
+    let panel_w = ((w - m * 4.0) * 0.35).min(430.0 * s);
+
+    for slot in 0..2 {
+        let pick = if slot == 0 {
+            model.p1_pick
+        } else {
+            model.p2_pick
+        };
+        let spec = &model.specs[pick.min(model.specs.len() - 1)];
+        let px = if slot == 0 { m } else { w - m - panel_w };
+        let col = if slot == 0 { P1_COL } else { P2_COL };
+        let active = model.active_slot == slot;
+        list.gradient_rect(
+            px,
+            panel_y,
+            panel_w,
+            panel_h,
+            16.0,
+            PANEL_BG,
+            PANEL_DARK,
+            if active { 3.0 } else { 1.5 },
+            if active {
+                col
+            } else {
+                [col[0], col[1], col[2], 0.4]
+            },
+        );
+        regions.push(HitRegion {
+            rect: UiRect::new(px, panel_y, panel_w, panel_h - 48.0 * s),
+            action: UiAction::SelectSlot(slot),
+        });
+
+        let psize = (panel_w * 0.30).min(104.0 * s);
+        if let Some(&tex) = model.portraits.get(pick) {
+            list.image(
+                px + 12.0 * s,
+                panel_y + 18.0 * s,
+                psize,
+                psize,
+                12.0,
+                2.0,
+                col,
+                tex,
+                [1.0; 4],
+            );
+        }
+        let info_x = px + psize + 22.0 * s;
+        let tag = if slot == 0 {
+            "PLAYER 1"
+        } else if model.p2_is_cpu {
+            "PLAYER 2 (CPU)"
+        } else {
+            "PLAYER 2"
+        };
+        list.text(info_x, panel_y + 18.0 * s, 13.0 * s, col, Align::Left, tag);
+        if active {
+            let tw = measure(12.0 * s, tag) + 12.0 * s;
+            list.rounded_rect(
+                info_x + tw,
+                panel_y + 16.0 * s,
+                72.0 * s,
+                18.0 * s,
+                5.0,
+                col,
+                0.0,
+                [0.0; 4],
+            );
+            list.text(
+                info_x + tw + 36.0 * s,
+                panel_y + 18.0 * s,
+                11.0 * s,
+                [0.02, 0.03, 0.06, 1.0],
+                Align::Center,
+                "PICKING",
+            );
+        }
+        list.text_shadow(
+            info_x,
+            panel_y + 38.0 * s,
+            26.0 * s,
+            WHITE,
+            SHADOW,
+            Align::Left,
+            &spec.name,
+        );
+        list.text(
+            info_x,
+            panel_y + 68.0 * s,
+            14.0 * s,
+            MUTED,
+            Align::Left,
+            &spec.title,
+        );
+
+        let stat_w = (px + panel_w - info_x - 14.0 * s).max(48.0);
+        draw_stat_bar(
+            list,
+            info_x,
+            panel_y + 96.0 * s,
+            stat_w,
+            s,
+            "SPEED",
+            (spec.run_speed - 4.5) / 3.8,
+            col,
+        );
+        draw_stat_bar(
+            list,
+            info_x,
+            panel_y + 118.0 * s,
+            stat_w,
+            s,
+            "POWER",
+            (spec.power - 0.7) / 0.65,
+            GOLD,
+        );
+        draw_stat_bar(
+            list,
+            info_x,
+            panel_y + 140.0 * s,
+            stat_w,
+            s,
+            "WEIGHT",
+            (spec.weight - 70.0) / 60.0,
+            [0.65, 0.55, 1.0, 1.0],
+        );
+
+        let vrm_label = if cfg!(target_arch = "wasm32") {
+            "LOAD CUSTOM .VRM"
+        } else {
+            "DROP .VRM ON WINDOW"
+        };
+        button(
+            list,
+            regions,
+            model.cursor,
+            UiRect::new(
+                px + 16.0 * s,
+                panel_y + panel_h - 46.0 * s,
+                panel_w - 32.0 * s,
+                34.0 * s,
+            ),
+            vrm_label,
+            13.0 * s,
+            false,
+            col,
+            UiAction::RequestCustomVrm(slot),
+        );
+    }
+
+    // Center READY TO FIGHT button
+    let fw = (w - m * 4.0 - panel_w * 2.0).clamp(180.0 * s, 280.0 * s);
+    let fx = (w - fw) * 0.5;
+    let fy = panel_y + (panel_h - 68.0 * s) * 0.5;
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(fx, fy, fw, 68.0 * s),
+        "FIGHT!",
+        28.0 * s,
+        true,
+        GOLD,
+        UiAction::StartMatch,
+    );
+}
+
+fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
+    let w = model.width;
+    let h = model.height;
+    let t = model.intro_elapsed;
+
+    // Dramatic top/bottom letterbox bars during intro.
+    let bar_h = 54.0 * s;
+    list.rect(0.0, 0.0, w, bar_h, [0.0, 0.0, 0.0, 0.86]);
+    list.rect(0.0, h - bar_h, w, bar_h, [0.0, 0.0, 0.0, 0.86]);
+
+    if t < 1.55 {
+        let slide = (1.0 - (t / 0.35).min(1.0)).powi(3);
+        let card_w = (310.0 * s).min(w * 0.38);
+        let card_h = 96.0 * s;
+        let y = h * 0.5 - card_h * 0.5;
+        let left_x = (w * 0.24 - card_w * 0.5).max(10.0) - slide * 280.0 * s;
+        let right_x = (w * 0.76 - card_w * 0.5).min(w - card_w - 10.0) + slide * 280.0 * s;
+
+        for (slot, x, col, pick) in [
+            (0, left_x, P1_COL, model.p1_pick),
+            (1, right_x, P2_COL, model.p2_pick),
+        ] {
+            let spec = &model.specs[pick.min(model.specs.len() - 1)];
+            list.gradient_rect(x, y, card_w, card_h, 14.0, PANEL_BG, PANEL_DARK, 2.5, col);
+            if let Some(&tex) = model.portraits.get(pick) {
+                list.image(
+                    x + 12.0 * s,
+                    y + 12.0 * s,
+                    72.0 * s,
+                    72.0 * s,
+                    10.0,
+                    2.0,
+                    col,
+                    tex,
+                    [1.0; 4],
+                );
+            }
+            let tag = if slot == 0 {
+                "CHALLENGER 1"
+            } else if model.p2_is_cpu {
+                "CPU CHALLENGER"
+            } else {
+                "CHALLENGER 2"
+            };
+            list.text(x + 98.0 * s, y + 16.0 * s, 13.0 * s, col, Align::Left, tag);
+            list.text_shadow(
+                x + 98.0 * s,
+                y + 36.0 * s,
+                30.0 * s,
+                WHITE,
+                SHADOW,
+                Align::Left,
+                &spec.name,
+            );
+        }
+        list.text_shadow(
+            w * 0.5,
+            y + 18.0 * s,
+            54.0 * s,
+            GOLD,
+            SHADOW,
+            Align::Center,
+            "VS",
+        );
+    } else {
+        let step_t = t - 1.55;
+        let (label, col, frac) = if step_t < 0.55 {
+            ("3", WHITE, step_t / 0.55)
+        } else if step_t < 1.10 {
+            ("2", WHITE, (step_t - 0.55) / 0.55)
+        } else if step_t < 1.65 {
+            ("1", [1.0, 0.85, 0.35, 1.0], (step_t - 1.10) / 0.55)
+        } else {
+            ("FIGHT!", GOLD, ((step_t - 1.65) / 0.45).min(1.0))
+        };
+        let pop = 1.0 + (1.0 - frac).powi(2) * 0.35;
+        let px = 94.0 * s * pop;
+        list.text_shadow(
+            w * 0.5,
+            h * 0.42 - px * 0.5,
+            px,
+            col,
+            SHADOW,
+            Align::Center,
+            label,
+        );
+    }
+}
+
+fn draw_fight(
+    model: &UiModel<'_>,
+    s: f32,
+    list: &mut UiList,
+    regions: &mut Vec<HitRegion>,
+    touch_buttons: &mut Vec<TouchButton>,
+) {
+    let w = model.width;
+    let h = model.height;
+
+    // 1. Top center match timer + Pause + Touch toggle.
+    let mins = (model.match_clock.max(0.0) as u32) / 60;
+    let secs = (model.match_clock.max(0.0) as u32) % 60;
+    let clock_str = format!("{mins:02}:{secs:02}");
+    list.rounded_rect(
+        w * 0.5 - 64.0 * s,
+        14.0 * s,
+        128.0 * s,
+        38.0 * s,
+        19.0,
+        PANEL_BG,
+        1.5,
+        [0.42, 0.58, 0.88, 0.45],
+    );
+    list.text_shadow(
+        w * 0.5,
+        21.0 * s,
+        22.0 * s,
+        if model.match_clock < 20.0 {
+            [1.0, 0.35, 0.35, 1.0]
+        } else {
+            WHITE
+        },
+        SHADOW,
+        Align::Center,
+        &clock_str,
+    );
+
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(16.0 * s, 14.0 * s, 96.0 * s, 34.0 * s),
+        "PAUSE",
+        13.0 * s,
+        false,
+        MUTED,
+        UiAction::TogglePause,
+    );
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(w - 134.0 * s, 14.0 * s, 118.0 * s, 34.0 * s),
+        if model.show_touch_pad {
+            "TOUCH: ON"
+        } else {
+            "TOUCH PAD"
+        },
+        13.0 * s,
+        false,
+        P1_COL,
+        UiAction::ToggleTouchPad,
+    );
+
+    // 2. Off-screen pointer bubbles when a fighter ventures near blast zones.
+    for (idx, f) in model.fighters.iter().enumerate() {
+        if !f.is_alive() {
+            continue;
+        }
+        let col = if idx == 0 { P1_COL } else { P2_COL };
+        let pick = if idx == 0 {
+            model.p1_pick
+        } else {
+            model.p2_pick
+        };
+        let head = f.body.position + Vec3::Y * 1.1;
+        if let Some([sx, sy]) = project_to_screen(model.frame, w, h, head) {
+            if sx < 24.0 || sx > w - 24.0 || sy < 24.0 || sy > h - 24.0 {
+                let bx = sx.clamp(38.0 * s, w - 38.0 * s);
+                let by = sy.clamp(68.0 * s, h - 140.0 * s);
+                list.rounded_rect(
+                    bx - 24.0 * s,
+                    by - 24.0 * s,
+                    48.0 * s,
+                    48.0 * s,
+                    24.0,
+                    [0.05, 0.06, 0.12, 0.92],
+                    2.5,
+                    col,
+                );
+                if let Some(&tex) = model.portraits.get(pick) {
+                    list.image(
+                        bx - 18.0 * s,
+                        by - 18.0 * s,
+                        36.0 * s,
+                        36.0 * s,
+                        18.0,
+                        0.0,
+                        col,
+                        tex,
+                        [1.0; 4],
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Bottom P1 & P2 Smash HUD cards!
+    let card_w = (290.0 * s).min(w * 0.42);
+    let card_h = 88.0 * s;
+    let bot_y = h - card_h - 18.0 * s;
+
+    for idx in 0..2 {
+        let f = &model.fighters[idx];
+        let pick = if idx == 0 {
+            model.p1_pick
+        } else {
+            model.p2_pick
+        };
+        let col = if idx == 0 { P1_COL } else { P2_COL };
+        let cx = if idx == 0 {
+            w * 0.30 - card_w * 0.5
+        } else {
+            w * 0.70 - card_w * 0.5
+        };
+        let shake_x = if f.flash_timer > 0.0 {
+            (model.time * 95.0).sin() * 5.0 * s
+        } else {
+            0.0
+        };
+        let shake_y = if f.flash_timer > 0.0 {
+            (model.time * 120.0).cos() * 4.0 * s
+        } else {
+            0.0
+        };
+        let rx = cx + shake_x;
+        let ry = bot_y + shake_y;
+
+        list.gradient_rect(rx, ry, card_w, card_h, 14.0, PANEL_BG, PANEL_DARK, 2.0, col);
+        if let Some(&tex) = model.portraits.get(pick) {
+            list.image(
+                rx + 10.0 * s,
+                ry + 10.0 * s,
+                68.0 * s,
+                68.0 * s,
+                10.0,
+                1.5,
+                col,
+                tex,
+                [1.0; 4],
+            );
+        }
+
+        let name_x = rx + 90.0 * s;
+        let role = if idx == 0 {
+            "P1"
+        } else if model.p2_is_cpu {
+            "CPU"
+        } else {
+            "P2"
+        };
+        list.text_shadow(
+            name_x,
+            ry + 10.0 * s,
+            15.0 * s,
+            col,
+            SHADOW,
+            Align::Left,
+            &format!("{role}  ·  {}", f.spec.name),
+        );
+
+        // Stock orbs (max 3)
+        for orb in 0..3u8 {
+            let ox = name_x + orb as f32 * 22.0 * s;
+            let oy = ry + 34.0 * s;
+            if orb < f.stocks {
+                list.rounded_rect(ox, oy, 15.0 * s, 15.0 * s, 7.5, col, 1.5, WHITE);
+            } else {
+                list.rounded_rect(
+                    ox,
+                    oy,
+                    15.0 * s,
+                    15.0 * s,
+                    7.5,
+                    [0.12, 0.14, 0.2, 0.6],
+                    1.0,
+                    [0.35, 0.4, 0.5, 0.5],
+                );
+            }
+        }
+
+        // Big Smash % readout
+        let pct = f.percent.round() as u32;
+        let pct_str = format!("{pct}%");
+        list.text_shadow(
+            rx + card_w - 16.0 * s,
+            ry + 24.0 * s,
+            42.0 * s,
+            percent_color(f.percent),
+            SHADOW,
+            Align::Right,
+            &pct_str,
+        );
+    }
+
+    // 4. K.O. celebratory flash
+    if model.ko_banner_timer > 0.0 && !model.ko_banner_text.is_empty() {
+        let alpha = (model.ko_banner_timer * 2.5).min(1.0);
+        list.text_shadow(
+            w * 0.5,
+            h * 0.22,
+            66.0 * s,
+            [GOLD[0], GOLD[1], GOLD[2], alpha],
+            [0.0, 0.0, 0.0, alpha * 0.85],
+            Align::Center,
+            model.ko_banner_text,
+        );
+    }
+
+    // 5. Optional Touch Pad for mobile/tablet PWA users
+    if model.show_touch_pad {
+        let bsize = 60.0 * s;
+        let pad = 20.0 * s;
+        let bottom = h - 122.0 * s;
+        let mut add_t = |x: f32, y: f32, label: &str, col: [f32; 4], control: TouchControl| {
+            let r = UiRect::new(x, y, bsize, bsize);
+            list.rounded_rect(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                bsize * 0.5,
+                [0.06, 0.09, 0.16, 0.72],
+                2.0,
+                col,
+            );
+            list.text(
+                r.x + r.w * 0.5,
+                r.y + (r.h - 20.0 * s) * 0.5,
+                18.0 * s,
+                WHITE,
+                Align::Center,
+                label,
+            );
+            touch_buttons.push(TouchButton { rect: r, control });
+        };
+        add_t(pad, bottom - bsize * 0.5, "<", P1_COL, TouchControl::Left);
+        add_t(
+            pad + bsize + 14.0 * s,
+            bottom - bsize * 0.5,
+            ">",
+            P1_COL,
+            TouchControl::Right,
+        );
+        add_t(
+            w - pad - bsize * 2.0 - 16.0 * s,
+            bottom,
+            "DROP",
+            MUTED,
+            TouchControl::Down,
+        );
+        add_t(
+            w - pad - bsize,
+            bottom - bsize - 10.0 * s,
+            "JUMP",
+            P1_COL,
+            TouchControl::Jump,
+        );
+        add_t(
+            w - pad - bsize,
+            bottom + 6.0 * s,
+            "ATK",
+            GOLD,
+            TouchControl::Attack,
+        );
+    }
+}
+
+fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
+    let w = model.width;
+    let h = model.height;
+    list.rect(0.0, 0.0, w, h, [0.01, 0.015, 0.03, 0.72]);
+    let mw = 360.0 * s;
+    let mh = 390.0 * s;
+    let mx = (w - mw) * 0.5;
+    let my = (h - mh) * 0.5;
+    list.gradient_rect(mx, my, mw, mh, 18.0, PANEL_BG, PANEL_DARK, 2.0, GOLD);
+    list.text_shadow(
+        w * 0.5,
+        my + 24.0 * s,
+        32.0 * s,
+        WHITE,
+        SHADOW,
+        Align::Center,
+        "PAUSED",
+    );
+
+    let bw = mw - 56.0 * s;
+    let bx = mx + 28.0 * s;
+    let mut by = my + 84.0 * s;
+    for (label, primary, action) in [
+        ("RESUME  FIGHT", true, UiAction::Resume),
+        ("RESTART  MATCH", false, UiAction::RestartMatch),
+        ("CHANGE  FIGHTERS", false, UiAction::OpenSelect),
+        ("CONTROLS", false, UiAction::ToggleControls),
+        ("MAIN  MENU", false, UiAction::BackToTitle),
+    ] {
+        button(
+            list,
+            regions,
+            model.cursor,
+            UiRect::new(bx, by, bw, 46.0 * s),
+            label,
+            16.0 * s,
+            primary,
+            GOLD,
+            action,
+        );
+        by += 58.0 * s;
+    }
+}
+
+fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
+    let w = model.width;
+    let h = model.height;
+    let winner_idx = model.winner.unwrap_or(0);
+    let win_col = if winner_idx == 0 { P1_COL } else { P2_COL };
+    let win_spec = &model.fighters[winner_idx].spec;
+
+    list.gradient_rect(
+        w * 0.05,
+        24.0 * s,
+        w * 0.90,
+        90.0 * s,
+        16.0,
+        [0.03, 0.04, 0.09, 0.86],
+        [0.02, 0.025, 0.06, 0.80],
+        2.0,
+        win_col,
+    );
+    list.text_shadow(
+        w * 0.5,
+        36.0 * s,
+        44.0 * s,
+        GOLD,
+        SHADOW,
+        Align::Center,
+        &format!("{}  WINS!", win_spec.name),
+    );
+    list.text(
+        w * 0.5,
+        86.0 * s,
+        16.0 * s,
+        win_col,
+        Align::Center,
+        if winner_idx == 0 {
+            "PLAYER 1 VICTORY"
+        } else if model.p2_is_cpu {
+            "CPU VICTORY"
+        } else {
+            "PLAYER 2 VICTORY"
+        },
+    );
+
+    // Match Stats Panel on left side so right/center shows winner doing victory animation!
+    let sw = (420.0 * s).min(w * 0.44);
+    let sx = 32.0 * s;
+    let sy = 140.0 * s;
+    let sh = 270.0 * s;
+    list.gradient_rect(
+        sx,
+        sy,
+        sw,
+        sh,
+        16.0,
+        PANEL_BG,
+        PANEL_DARK,
+        2.0,
+        [0.4, 0.55, 0.85, 0.5],
+    );
+    list.text(
+        sx + 20.0 * s,
+        sy + 18.0 * s,
+        18.0 * s,
+        WHITE,
+        Align::Left,
+        "MATCH SUMMARY",
+    );
+
+    for idx in 0..2 {
+        let f = &model.fighters[idx];
+        let col = if idx == 0 { P1_COL } else { P2_COL };
+        let ry = sy + 60.0 * s + idx as f32 * 98.0 * s;
+        list.rounded_rect(
+            sx + 16.0 * s,
+            ry,
+            sw - 32.0 * s,
+            84.0 * s,
+            10.0,
+            [0.05, 0.07, 0.12, 0.85],
+            1.5,
+            col,
+        );
+        list.text(
+            sx + 30.0 * s,
+            ry + 10.0 * s,
+            18.0 * s,
+            col,
+            Align::Left,
+            &format!(
+                "{} {}",
+                if idx == 0 {
+                    "P1"
+                } else if model.p2_is_cpu {
+                    "CPU"
+                } else {
+                    "P2"
+                },
+                f.spec.name
+            ),
+        );
+        list.text(
+            sx + 30.0 * s,
+            ry + 36.0 * s,
+            14.0 * s,
+            WHITE,
+            Align::Left,
+            &format!(
+                "Stocks: {}   |   KOs: {}   |   Dmg: {:.0}%",
+                f.stocks, f.kos, f.damage_dealt
+            ),
+        );
+        list.text(
+            sx + 30.0 * s,
+            ry + 58.0 * s,
+            13.0 * s,
+            MUTED,
+            Align::Left,
+            &format!("Peak Damage Taken: {:.0}%", f.peak_percent),
+        );
+    }
+
+    let by = h - 84.0 * s;
+    let bw = 190.0 * s;
+    let gap = 16.0 * s;
+    let start_x = 32.0 * s;
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(start_x, by, bw, 52.0 * s),
+        "REMATCH",
+        18.0 * s,
+        true,
+        GOLD,
+        UiAction::Rematch,
+    );
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(start_x + bw + gap, by, bw, 52.0 * s),
+        "FIGHTERS",
+        18.0 * s,
+        false,
+        P1_COL,
+        UiAction::OpenSelect,
+    );
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(start_x + (bw + gap) * 2.0, by, bw, 52.0 * s),
+        "MAIN  MENU",
+        18.0 * s,
+        false,
+        MUTED,
+        UiAction::BackToTitle,
+    );
+}
+
+fn draw_controls_modal(
+    model: &UiModel<'_>,
+    s: f32,
+    list: &mut UiList,
+    regions: &mut Vec<HitRegion>,
+) {
+    let w = model.width;
+    let h = model.height;
+    list.rect(0.0, 0.0, w, h, [0.0, 0.01, 0.03, 0.80]);
+    let mw = (680.0 * s).min(w - 40.0 * s);
+    let mh = (430.0 * s).min(h - 40.0 * s);
+    let mx = (w - mw) * 0.5;
+    let my = (h - mh) * 0.5;
+    list.gradient_rect(mx, my, mw, mh, 18.0, PANEL_BG, PANEL_DARK, 2.0, P1_COL);
+    list.text_shadow(
+        w * 0.5,
+        my + 24.0 * s,
+        28.0 * s,
+        WHITE,
+        SHADOW,
+        Align::Center,
+        "CONTROLS  &  MOVESET",
+    );
+
+    let c1 = mx + 34.0 * s;
+    let c2 = mx + mw * 0.52;
+    list.text(
+        c1,
+        my + 78.0 * s,
+        18.0 * s,
+        P1_COL,
+        Align::Left,
+        "PLAYER 1 (KEYBOARD)",
+    );
+    for (i, line) in [
+        "A / D       Move & Run",
+        "W           Jump / Double Jump",
+        "S           Drop Platform / Fast-Fall",
+        "J / F / Space  Jab / Dash Smash / Air Kick",
+    ]
+    .iter()
+    .enumerate()
+    {
+        list.text(
+            c1,
+            my + (112.0 + i as f32 * 30.0) * s,
+            15.0 * s,
+            WHITE,
+            Align::Left,
+            line,
+        );
+    }
+
+    list.text(
+        c2,
+        my + 78.0 * s,
+        18.0 * s,
+        P2_COL,
+        Align::Left,
+        "PLAYER 2 (2P VERSUS)",
+    );
+    for (i, line) in [
+        "Left / Right   Move & Run",
+        "Up Arrow       Jump / Double Jump",
+        "Down Arrow     Drop Platform / Fast-Fall",
+        "K / Enter / RShift  Attack",
+    ]
+    .iter()
+    .enumerate()
+    {
+        list.text(
+            c2,
+            my + (112.0 + i as f32 * 30.0) * s,
+            15.0 * s,
+            WHITE,
+            Align::Left,
+            line,
+        );
+    }
+
+    list.text(
+        c1,
+        my + 260.0 * s,
+        16.0 * s,
+        GOLD,
+        Align::Left,
+        "COMBAT TIPS",
+    );
+    list.text(
+        c1,
+        my + 288.0 * s,
+        14.0 * s,
+        MUTED,
+        Align::Left,
+        "Higher % sends fighters flying further! Run + Attack performs heavy Dash Smash.",
+    );
+    list.text(
+        c1,
+        my + 312.0 * s,
+        14.0 * s,
+        MUTED,
+        Align::Left,
+        "Press Esc or P anytime to pause. Drop any .vrm onto the window for custom avatars!",
+    );
+
+    button(
+        list,
+        regions,
+        model.cursor,
+        UiRect::new(w * 0.5 - 90.0 * s, my + mh - 66.0 * s, 180.0 * s, 44.0 * s),
+        "GOT IT",
+        16.0 * s,
+        true,
+        P1_COL,
+        UiAction::ToggleControls,
+    );
+}

@@ -1,0 +1,1012 @@
+//! Fighter state machine, two-axis platform physics, moveset frame data,
+//! bone-tracked capsules, and spring bone simulation.
+
+use std::f32::consts::FRAC_PI_2;
+
+use glam::{Mat4, Quat, Vec3};
+use motor_core::{Avatar, HumanBone, HumanoidClip, HumanoidPose, Rig, SpringSim, Transform};
+use serde::{Deserialize, Serialize};
+
+use crate::stage::StageGeometry;
+
+pub const STEP: f32 = 1.0 / 60.0;
+pub const HEIGHT: f32 = 1.65;
+const GRAVITY: f32 = 28.0;
+const GROUND_RESPONSE: f32 = 22.0;
+const AIR_RESPONSE: f32 = 8.0;
+const BLEND: f32 = 0.07;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FighterSpec {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub vrm: String,
+    pub weight: f32,
+    pub walk_speed: f32,
+    pub run_speed: f32,
+    pub jump_speed: f32,
+    pub air_accel: f32,
+    pub power: f32,
+    pub accent: [f32; 3],
+}
+
+impl FighterSpec {
+    pub fn custom(name: String, vrm_name: String) -> Self {
+        Self {
+            id: vrm_name,
+            name,
+            title: "Challenger".into(),
+            vrm: String::new(),
+            weight: 100.0,
+            walk_speed: 4.6,
+            run_speed: 6.8,
+            jump_speed: 9.6,
+            air_accel: 8.2,
+            power: 1.0,
+            accent: [0.35, 0.85, 1.0],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Input {
+    pub move_x: f32,
+    pub jump: bool,
+    pub down: bool,
+    pub attack: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveKind {
+    Jab,
+    Smash,
+    Nair,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MoveData {
+    pub startup: f32,
+    pub active: f32,
+    pub duration: f32,
+    pub damage: f32,
+    pub base_kb: f32,
+    pub kb_scale: f32,
+    pub angle_deg: f32,
+    pub hitlag: f32,
+}
+
+impl MoveKind {
+    pub fn data(self) -> MoveData {
+        match self {
+            MoveKind::Jab => MoveData {
+                startup: 0.06,
+                active: 0.12,
+                duration: 0.34,
+                damage: 6.5,
+                base_kb: 4.5,
+                kb_scale: 0.048,
+                angle_deg: 34.0,
+                hitlag: 0.07,
+            },
+            MoveKind::Smash => MoveData {
+                startup: 0.15,
+                active: 0.13,
+                duration: 0.56,
+                damage: 17.5,
+                base_kb: 8.5,
+                kb_scale: 0.125,
+                angle_deg: 36.0,
+                hitlag: 0.15,
+            },
+            MoveKind::Nair => MoveData {
+                startup: 0.08,
+                active: 0.20,
+                duration: 0.46,
+                damage: 11.5,
+                base_kb: 6.0,
+                kb_scale: 0.088,
+                angle_deg: 46.0,
+                hitlag: 0.10,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Idle,
+    Walk,
+    Run,
+    Jump,
+    DoubleJump,
+    Fall,
+    Land {
+        timer: f32,
+    },
+    Attack {
+        kind: MoveKind,
+        timer: f32,
+        swing_id: u32,
+    },
+    Hitstun {
+        timer: f32,
+    },
+    Tumble {
+        timer: f32,
+    },
+    RespawnWait {
+        timer: f32,
+    },
+    Win,
+    Defeat,
+}
+
+pub struct Clips {
+    pub idle: HumanoidClip,
+    pub walk: HumanoidClip,
+    pub run: HumanoidClip,
+    pub jump: HumanoidClip,
+    pub double_jump: HumanoidClip,
+    pub fall: HumanoidClip,
+    pub land: HumanoidClip,
+    pub jab: HumanoidClip,
+    pub smash: HumanoidClip,
+    pub nair: HumanoidClip,
+    pub hitstun: HumanoidClip,
+    pub tumble: HumanoidClip,
+    pub win: HumanoidClip,
+    pub defeat: HumanoidClip,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Capsule {
+    pub a: Vec3,
+    pub b: Vec3,
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub face_right: bool,
+    pub grounded: bool,
+    pub on_platform: bool,
+    pub air_jumps: u8,
+    pub drop_timer: f32,
+}
+
+impl Body {
+    pub fn new(x: f32, face_right: bool) -> Self {
+        Self {
+            position: Vec3::new(x, 0.0, 0.0),
+            velocity: Vec3::ZERO,
+            face_right,
+            grounded: true,
+            on_platform: false,
+            air_jumps: 1,
+            drop_timer: 0.0,
+        }
+    }
+}
+
+pub struct Fighter {
+    pub spec: FighterSpec,
+    pub body: Body,
+    pub action: Action,
+    pub stocks: u8,
+    pub percent: f32,
+    pub hitlag: f32,
+    pub invuln: f32,
+    pub flash_timer: f32,
+    pub damage_dealt: f32,
+    pub kos: u32,
+    pub peak_percent: f32,
+
+    anim_time: f32,
+    next_swing_id: u32,
+    last_hit_swing: u32,
+    posed: bool,
+    rig: Rig,
+    springs: SpringSim,
+    scale: f32,
+    lift: f32,
+    pose: HumanoidPose,
+    locals: Vec<Transform>,
+    pub world: Vec<Mat4>,
+    pub palette: Vec<Mat4>,
+
+    // One-frame VFX triggers consumed by the match loop.
+    pub burst_dust: Option<(Vec3, f32, u32)>,
+    pub burst_ring: Option<Vec3>,
+    pub burst_trail: bool,
+}
+
+impl Fighter {
+    pub fn new(avatar: &Avatar, spec: FighterSpec, spawn_x: f32, face_right: bool) -> Option<Self> {
+        let rig = Rig::new(&avatar.skeleton, &avatar.humanoid, avatar.faces_negative_z)?;
+        let scale = HEIGHT / avatar.height().max(1.0e-4);
+        let springs = SpringSim::new(&avatar.skeleton, &avatar.springs);
+        Some(Self {
+            spec,
+            body: Body::new(spawn_x, face_right),
+            action: Action::Idle,
+            stocks: 3,
+            percent: 0.0,
+            hitlag: 0.0,
+            invuln: 0.0,
+            flash_timer: 0.0,
+            damage_dealt: 0.0,
+            kos: 0,
+            peak_percent: 0.0,
+            anim_time: 0.0,
+            next_swing_id: 1,
+            last_hit_swing: 0,
+            posed: false,
+            rig,
+            springs,
+            scale,
+            lift: -avatar.bounds_min.y * scale,
+            pose: HumanoidPose::rest(),
+            locals: Vec::new(),
+            world: Vec::new(),
+            palette: Vec::new(),
+            burst_dust: None,
+            burst_ring: None,
+            burst_trail: false,
+        })
+    }
+
+    pub fn reset_springs(&mut self) {
+        self.springs.reset();
+    }
+
+    pub fn reset_for_match(&mut self, spawn_x: f32, face_right: bool) {
+        self.body = Body::new(spawn_x, face_right);
+        self.action = Action::Idle;
+        self.stocks = 3;
+        self.percent = 0.0;
+        self.hitlag = 0.0;
+        self.invuln = 0.0;
+        self.flash_timer = 0.0;
+        self.damage_dealt = 0.0;
+        self.kos = 0;
+        self.peak_percent = 0.0;
+        self.anim_time = 0.0;
+        self.last_hit_swing = 0;
+        self.springs.reset();
+        self.burst_dust = None;
+        self.burst_ring = None;
+        self.burst_trail = false;
+    }
+
+    pub fn is_alive(&self) -> bool {
+        !matches!(self.action, Action::RespawnWait { .. }) && self.stocks > 0
+    }
+
+    pub fn is_vulnerable(&self) -> bool {
+        self.is_alive() && self.invuln <= 0.0
+    }
+
+    /// Steps physics, action states, skeleton pose, and spring bones by `dt`.
+    pub fn step(
+        &mut self,
+        avatar: &Avatar,
+        clips: &Clips,
+        stage: &StageGeometry,
+        input: Input,
+        dt: f32,
+        allow_control: bool,
+    ) {
+        self.burst_dust = None;
+        self.burst_ring = None;
+        self.burst_trail = false;
+
+        if self.invuln > 0.0 {
+            self.invuln = (self.invuln - dt).max(0.0);
+        }
+        if self.flash_timer > 0.0 {
+            self.flash_timer = (self.flash_timer - dt).max(0.0);
+        }
+        if self.hitlag > 0.0 {
+            self.hitlag = (self.hitlag - dt).max(0.0);
+            self.update_world(avatar, 0.0);
+            return;
+        }
+
+        if let Action::RespawnWait { mut timer } = self.action {
+            timer -= dt;
+            if timer <= 0.0 {
+                self.body.position = Vec3::new(0.0, 5.2, 0.0);
+                self.body.velocity = Vec3::new(0.0, -2.0, 0.0);
+                self.body.grounded = false;
+                self.body.on_platform = false;
+                self.body.air_jumps = 1;
+                self.percent = 0.0;
+                self.invuln = 1.65;
+                self.action = Action::Fall;
+                self.anim_time = 0.0;
+                self.springs.reset();
+                self.burst_ring = Some(self.body.position);
+            } else {
+                self.action = Action::RespawnWait { timer };
+            }
+            self.animate(avatar, clips, dt);
+            return;
+        }
+
+        if matches!(self.action, Action::Win | Action::Defeat) {
+            self.body.velocity.x *= (1.0 - (-10.0 * dt).exp()).min(1.0);
+            self.animate(avatar, clips, dt);
+            return;
+        }
+
+        let ctrl = if allow_control {
+            input
+        } else {
+            Input::default()
+        };
+        self.step_actions_and_physics(stage, ctrl, dt);
+        self.animate(avatar, clips, dt);
+    }
+
+    fn step_actions_and_physics(&mut self, stage: &StageGeometry, input: Input, dt: f32) {
+        self.body.drop_timer = (self.body.drop_timer - dt).max(0.0);
+
+        let in_stun = matches!(self.action, Action::Hitstun { .. } | Action::Tumble { .. });
+        let in_attack = matches!(self.action, Action::Attack { .. });
+        let in_land = matches!(self.action, Action::Land { .. });
+
+        // Update timers on timed states.
+        match self.action {
+            Action::Land { mut timer } => {
+                timer -= dt;
+                self.action = if timer <= 0.0 {
+                    Action::Idle
+                } else {
+                    Action::Land { timer }
+                };
+            }
+            Action::Attack {
+                kind,
+                mut timer,
+                swing_id,
+            } => {
+                timer += dt;
+                let data = kind.data();
+                if timer >= data.duration {
+                    self.action = if self.body.grounded {
+                        Action::Idle
+                    } else {
+                        Action::Fall
+                    };
+                } else {
+                    self.action = Action::Attack {
+                        kind,
+                        timer,
+                        swing_id,
+                    };
+                }
+            }
+            Action::Hitstun { mut timer } => {
+                timer -= dt;
+                self.action = if timer <= 0.0 {
+                    if self.body.grounded {
+                        Action::Idle
+                    } else {
+                        Action::Fall
+                    }
+                } else {
+                    Action::Hitstun { timer }
+                };
+            }
+            Action::Tumble { mut timer } => {
+                timer -= dt;
+                self.burst_trail = true;
+                self.action = if timer <= 0.0 {
+                    if self.body.grounded {
+                        Action::Idle
+                    } else {
+                        Action::Fall
+                    }
+                } else {
+                    Action::Tumble { timer }
+                };
+            }
+            _ => {}
+        }
+
+        let can_act = !in_stun && !in_attack && !in_land;
+        let wish = input.move_x.clamp(-1.0, 1.0);
+
+        // Initiate attacks.
+        if can_act && input.attack {
+            let kind = if !self.body.grounded {
+                MoveKind::Nair
+            } else if wish.abs() > 0.35 || self.body.velocity.x.abs() > 2.2 {
+                MoveKind::Smash
+            } else {
+                MoveKind::Jab
+            };
+            if wish != 0.0 {
+                self.body.face_right = wish > 0.0;
+            }
+            let dir = if self.body.face_right { 1.0 } else { -1.0 };
+            match kind {
+                MoveKind::Jab => {
+                    self.body.velocity.x = dir * 1.4;
+                }
+                MoveKind::Smash => {
+                    self.body.velocity.x = dir * 5.8;
+                    self.burst_dust = Some((self.body.position, -dir, 8));
+                }
+                MoveKind::Nair => {}
+            }
+            let swing_id = self.next_swing_id;
+            self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
+            self.action = Action::Attack {
+                kind,
+                timer: 0.0,
+                swing_id,
+            };
+            self.anim_time = 0.0;
+        } else if can_act {
+            // Horizontal steering.
+            if wish != 0.0 {
+                self.body.face_right = wish > 0.0;
+            }
+            let target_speed = if wish.abs() > 0.7 {
+                wish * self.spec.run_speed
+            } else {
+                wish * self.spec.walk_speed
+            };
+            let response = if self.body.grounded {
+                GROUND_RESPONSE
+            } else {
+                self.spec.air_accel
+            };
+            let follow = 1.0 - (-response * dt).exp();
+            self.body.velocity.x += (target_speed - self.body.velocity.x) * follow;
+
+            // Drop through platform.
+            if self.body.grounded && self.body.on_platform && input.down {
+                self.body.drop_timer = 0.22;
+                self.body.grounded = false;
+                self.body.on_platform = false;
+                self.body.velocity.y = -2.2;
+                self.action = Action::Fall;
+            } else if input.jump {
+                if self.body.grounded {
+                    self.body.velocity.y = self.spec.jump_speed;
+                    self.body.grounded = false;
+                    self.body.on_platform = false;
+                    self.action = Action::Jump;
+                    self.anim_time = 0.0;
+                    self.burst_dust = Some((self.body.position, -wish, 7));
+                } else if self.body.air_jumps > 0 {
+                    self.body.air_jumps -= 1;
+                    self.body.velocity.y = self.spec.jump_speed * 0.94;
+                    if wish != 0.0 {
+                        self.body.velocity.x = wish * self.spec.walk_speed * 0.9;
+                    }
+                    self.action = Action::DoubleJump;
+                    self.anim_time = 0.0;
+                    self.burst_ring = Some(self.body.position);
+                }
+            }
+        } else if in_attack && !self.body.grounded {
+            // Air drift during aerial attacks.
+            let target = wish * self.spec.walk_speed * 0.85;
+            let follow = 1.0 - (-(AIR_RESPONSE * 0.65) * dt).exp();
+            self.body.velocity.x += (target - self.body.velocity.x) * follow;
+        } else if in_attack && self.body.grounded {
+            // Ground friction during ground attacks.
+            let follow = 1.0 - (-9.5 * dt).exp();
+            self.body.velocity.x *= 1.0 - follow;
+        } else if in_stun {
+            // Slight DI (Directional Influence) & air drag in hitstun/tumble.
+            let drag = if self.body.grounded { 7.5 } else { 1.4 };
+            self.body.velocity.x *= 1.0 - (1.0 - (-drag * dt).exp());
+            if !self.body.grounded {
+                self.body.velocity.x += wish * 3.5 * dt;
+            }
+        }
+
+        // Fast-fall in air when pressing down (when not in stun).
+        let mut grav = GRAVITY;
+        if !self.body.grounded && !in_stun && input.down && self.body.velocity.y < 1.5 {
+            grav *= 1.65;
+            self.body.velocity.y = self.body.velocity.y.min(-10.5);
+        }
+
+        let prev_pos = self.body.position;
+        if self.body.grounded {
+            self.body.velocity.y = 0.0;
+        } else {
+            self.body.velocity.y -= grav * dt;
+        }
+
+        self.body.position.x += self.body.velocity.x * dt;
+        self.body.position.y += self.body.velocity.y * dt;
+
+        // Check if still supported when walking off a ledge.
+        if self.body.grounded {
+            let floor_x_ok = if self.body.on_platform {
+                stage.platforms.iter().any(|p| {
+                    (self.body.position.y - p.y).abs() < 0.05
+                        && self.body.position.x >= p.min_x - 0.18
+                        && self.body.position.x <= p.max_x + 0.18
+                })
+            } else {
+                self.body.position.x >= stage.main_floor.min_x - 0.2
+                    && self.body.position.x <= stage.main_floor.max_x + 0.2
+            };
+            if !floor_x_ok {
+                self.body.grounded = false;
+                self.body.on_platform = false;
+            }
+        }
+
+        // Landing collision against main deck + drop-through platforms.
+        if !self.body.grounded && self.body.velocity.y <= 0.0 {
+            let mut landed: Option<(f32, bool)> = None;
+            let main = stage.main_floor;
+            if self.body.position.x >= main.min_x - 0.2
+                && self.body.position.x <= main.max_x + 0.2
+                && prev_pos.y >= main.y - 0.06
+                && self.body.position.y <= main.y
+            {
+                landed = Some((main.y, false));
+            }
+            if landed.is_none() && self.body.drop_timer <= 0.0 && !input.down {
+                for plat in stage.platforms {
+                    if self.body.position.x >= plat.min_x - 0.15
+                        && self.body.position.x <= plat.max_x + 0.15
+                        && prev_pos.y >= plat.y - 0.06
+                        && self.body.position.y <= plat.y
+                    {
+                        landed = Some((plat.y, true));
+                        break;
+                    }
+                }
+            }
+            if let Some((y, is_plat)) = landed {
+                let impact = -self.body.velocity.y;
+                self.body.position.y = y;
+                self.body.velocity.y = 0.0;
+                self.body.grounded = true;
+                self.body.on_platform = is_plat;
+                self.body.air_jumps = 1;
+                if matches!(self.action, Action::Tumble { .. } | Action::Hitstun { .. }) {
+                    // Bounce/tech onto ground cleanly.
+                    self.action = Action::Land { timer: 0.14 };
+                    self.anim_time = 0.0;
+                    self.burst_dust = Some((self.body.position, 0.0, 9));
+                } else if !in_attack && impact > 4.5 {
+                    self.action = Action::Land { timer: 0.09 };
+                    self.anim_time = 0.0;
+                    self.burst_dust = Some((self.body.position, 0.0, 6));
+                }
+            }
+        }
+
+        // Update locomotion action when not locked in attack/land/stun.
+        if !matches!(
+            self.action,
+            Action::Attack { .. }
+                | Action::Land { .. }
+                | Action::Hitstun { .. }
+                | Action::Tumble { .. }
+        ) {
+            let next = if self.body.grounded {
+                let speed = self.body.velocity.x.abs();
+                if speed > self.spec.walk_speed * 0.85 {
+                    Action::Run
+                } else if speed > 0.35 {
+                    Action::Walk
+                } else {
+                    Action::Idle
+                }
+            } else if self.body.velocity.y > 0.4 {
+                if self.action == Action::DoubleJump {
+                    Action::DoubleJump
+                } else {
+                    Action::Jump
+                }
+            } else {
+                Action::Fall
+            };
+            if next != self.action {
+                if matches!(next, Action::Jump | Action::DoubleJump | Action::Fall)
+                    && !matches!(
+                        self.action,
+                        Action::Jump | Action::DoubleJump | Action::Fall
+                    )
+                {
+                    self.anim_time = 0.0;
+                }
+                self.action = next;
+            }
+        }
+    }
+
+    pub fn apply_hit(
+        &mut self,
+        swing_id: u32,
+        damage: f32,
+        kb_velocity: Vec3,
+        hitlag: f32,
+        hitstun: f32,
+        tumble: bool,
+    ) -> bool {
+        if swing_id == self.last_hit_swing {
+            return false;
+        }
+        self.last_hit_swing = swing_id;
+        self.percent = (self.percent + damage).min(999.0);
+        self.peak_percent = self.peak_percent.max(self.percent);
+        self.body.velocity = kb_velocity;
+        if kb_velocity.y > 0.8 {
+            self.body.grounded = false;
+            self.body.on_platform = false;
+        }
+        self.hitlag = hitlag;
+        self.flash_timer = hitlag + 0.06;
+        self.action = if tumble {
+            Action::Tumble { timer: hitstun }
+        } else {
+            Action::Hitstun { timer: hitstun }
+        };
+        self.anim_time = 0.0;
+        true
+    }
+
+    fn animate(&mut self, avatar: &Avatar, clips: &Clips, dt: f32) {
+        let rate = match self.action {
+            Action::Walk => (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5),
+            Action::Run => (self.body.velocity.x.abs() / self.spec.run_speed).clamp(0.7, 1.4),
+            Action::Tumble { .. } => 1.35,
+            _ => 1.0,
+        };
+        self.anim_time += dt * rate;
+
+        let mut target = HumanoidPose::rest();
+        match self.action {
+            Action::Idle | Action::RespawnWait { .. } => {
+                clips.idle.sample(self.anim_time, &mut target)
+            }
+            Action::Walk => clips.walk.sample(self.anim_time, &mut target),
+            Action::Run => clips.run.sample(self.anim_time, &mut target),
+            Action::Jump => clips.jump.sample(self.anim_time, &mut target),
+            Action::DoubleJump => clips.double_jump.sample(self.anim_time, &mut target),
+            Action::Fall => clips.fall.sample(self.anim_time, &mut target),
+            Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
+            Action::Attack { kind, timer, .. } => match kind {
+                MoveKind::Jab => clips.jab.sample(timer, &mut target),
+                MoveKind::Smash => clips.smash.sample(timer, &mut target),
+                MoveKind::Nair => clips.nair.sample(timer, &mut target),
+            },
+            Action::Hitstun { .. } => clips.hitstun.sample(self.anim_time, &mut target),
+            Action::Tumble { .. } => clips.tumble.sample(self.anim_time, &mut target),
+            Action::Win => clips.win.sample(self.anim_time, &mut target),
+            Action::Defeat => clips.defeat.sample(self.anim_time, &mut target),
+        };
+        let blend = match self.action {
+            Action::Attack { .. } | Action::Hitstun { .. } | Action::Tumble { .. } => 0.04,
+            _ => BLEND,
+        };
+        let amount = if self.posed {
+            1.0 - (-dt / blend).exp()
+        } else {
+            1.0
+        };
+        self.pose.blend_toward(&target, amount);
+        self.posed = true;
+
+        self.update_world(avatar, dt);
+    }
+
+    pub fn pose_portrait(&mut self, avatar: &Avatar) {
+        self.pose = HumanoidPose::rest();
+        // Slight confident 3/4 upper-body turn + lowered arms so face & outfit shine cleanly.
+        self.pose.rotations[HumanBone::Spine.index()] = Quat::from_rotation_y(-0.14);
+        self.pose.rotations[HumanBone::Head.index()] =
+            Quat::from_rotation_x(-0.04) * Quat::from_rotation_y(0.18);
+        self.pose.rotations[HumanBone::LeftUpperArm.index()] = Quat::from_rotation_z(-1.12);
+        self.pose.rotations[HumanBone::RightUpperArm.index()] = Quat::from_rotation_z(1.12);
+        self.pose.rotations[HumanBone::LeftLowerArm.index()] = Quat::from_rotation_y(0.25);
+        self.pose.rotations[HumanBone::RightLowerArm.index()] = Quat::from_rotation_y(-0.25);
+        self.rig
+            .apply(&avatar.skeleton, &self.pose, &mut self.locals);
+        let root =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(0.16), Vec3::Y * self.lift)
+                * Mat4::from_scale(Vec3::splat(self.scale))
+                * self.rig.facing_fix();
+        avatar
+            .skeleton
+            .world_matrices(&self.locals, root, &mut self.world);
+        avatar.palette(&self.world, &mut self.palette);
+    }
+
+    pub fn update_world(&mut self, avatar: &Avatar, dt: f32) {
+        self.rig
+            .apply(&avatar.skeleton, &self.pose, &mut self.locals);
+        let yaw = if matches!(self.action, Action::Win) {
+            0.22
+        } else if self.body.face_right {
+            FRAC_PI_2
+        } else {
+            -FRAC_PI_2
+        };
+        // Micro hitlag vibration when frozen on impact.
+        let jitter = if self.hitlag > 0.0 {
+            Vec3::new((self.hitlag * 220.0).sin() * 0.045, 0.0, 0.0)
+        } else {
+            Vec3::ZERO
+        };
+        let root = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(yaw),
+            self.body.position + jitter + Vec3::Y * self.lift,
+        ) * Mat4::from_scale(Vec3::splat(self.scale))
+            * self.rig.facing_fix();
+        avatar
+            .skeleton
+            .world_matrices(&self.locals, root, &mut self.world);
+        self.springs
+            .step(avatar, &self.locals, root, &mut self.world, self.scale, dt);
+        avatar.palette(&self.world, &mut self.palette);
+    }
+
+    pub fn bone_world(&self, avatar: &Avatar, bone: HumanBone, fallback_offset: Vec3) -> Vec3 {
+        if let Some(node) = avatar.humanoid[bone.index()] {
+            if let Some(m) = self.world.get(node) {
+                return m.w_axis.truncate();
+            }
+        }
+        self.body.position + fallback_offset
+    }
+
+    pub fn hurtboxes(&self, avatar: &Avatar) -> [Capsule; 6] {
+        let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.85);
+        let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.18);
+        let neck = self.bone_world(avatar, HumanBone::Neck, Vec3::Y * 1.35);
+        let head = self.bone_world(avatar, HumanBone::Head, Vec3::Y * 1.48);
+        let l_shoulder =
+            self.bone_world(avatar, HumanBone::LeftUpperArm, Vec3::new(0.0, 1.25, 0.15));
+        let l_hand = self.bone_world(avatar, HumanBone::LeftHand, Vec3::new(0.0, 0.95, 0.25));
+        let r_shoulder = self.bone_world(
+            avatar,
+            HumanBone::RightUpperArm,
+            Vec3::new(0.0, 1.25, -0.15),
+        );
+        let r_hand = self.bone_world(avatar, HumanBone::RightHand, Vec3::new(0.0, 0.95, -0.25));
+        let l_hip = self.bone_world(avatar, HumanBone::LeftUpperLeg, Vec3::new(0.0, 0.78, 0.1));
+        let l_foot = self.bone_world(avatar, HumanBone::LeftFoot, Vec3::new(0.0, 0.08, 0.1));
+        let r_hip = self.bone_world(avatar, HumanBone::RightUpperLeg, Vec3::new(0.0, 0.78, -0.1));
+        let r_foot = self.bone_world(avatar, HumanBone::RightFoot, Vec3::new(0.0, 0.08, -0.1));
+
+        [
+            Capsule {
+                a: neck,
+                b: head + Vec3::Y * 0.14,
+                radius: 0.16,
+            },
+            Capsule {
+                a: hips,
+                b: chest,
+                radius: 0.21,
+            },
+            Capsule {
+                a: l_shoulder,
+                b: l_hand,
+                radius: 0.11,
+            },
+            Capsule {
+                a: r_shoulder,
+                b: r_hand,
+                radius: 0.11,
+            },
+            Capsule {
+                a: l_hip,
+                b: l_foot,
+                radius: 0.13,
+            },
+            Capsule {
+                a: r_hip,
+                b: r_foot,
+                radius: 0.13,
+            },
+        ]
+    }
+
+    pub fn active_hitbox(&self, avatar: &Avatar) -> Option<(MoveKind, u32, Capsule)> {
+        let Action::Attack {
+            kind,
+            timer,
+            swing_id,
+        } = self.action
+        else {
+            return None;
+        };
+        let data = kind.data();
+        if timer < data.startup || timer > data.startup + data.active {
+            return None;
+        }
+        let dir = if self.body.face_right {
+            Vec3::X
+        } else {
+            Vec3::NEG_X
+        };
+        let cap = match kind {
+            MoveKind::Jab => {
+                let arm = self.bone_world(
+                    avatar,
+                    HumanBone::RightUpperArm,
+                    self.body.position + Vec3::Y * 1.25,
+                );
+                let hand = self.bone_world(
+                    avatar,
+                    HumanBone::RightHand,
+                    self.body.position + Vec3::Y * 1.2 + dir * 0.5,
+                );
+                Capsule {
+                    a: arm,
+                    b: hand + dir * 0.28,
+                    radius: 0.27,
+                }
+            }
+            MoveKind::Smash => {
+                let knee = self.bone_world(
+                    avatar,
+                    HumanBone::RightLowerLeg,
+                    self.body.position + Vec3::Y * 0.85,
+                );
+                let foot = self.bone_world(
+                    avatar,
+                    HumanBone::RightFoot,
+                    self.body.position + Vec3::Y * 1.0 + dir * 0.75,
+                );
+                Capsule {
+                    a: knee,
+                    b: foot + dir * 0.36,
+                    radius: 0.34,
+                }
+            }
+            MoveKind::Nair => {
+                let hips =
+                    self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.9);
+                let foot = self.bone_world(
+                    avatar,
+                    HumanBone::RightFoot,
+                    self.body.position + Vec3::Y * 0.6 + dir * 0.5,
+                );
+                Capsule {
+                    a: hips - dir * 0.22,
+                    b: foot + dir * 0.24,
+                    radius: 0.35,
+                }
+            }
+        };
+        Some((kind, swing_id, cap))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use motor_core::{Skeleton, Transform};
+
+    fn dummy_avatar() -> Avatar {
+        let skeleton = Skeleton::new(
+            vec!["hips".into(), "head".into()],
+            vec![None, Some(0)],
+            vec![
+                Transform {
+                    translation: Vec3::Y * 0.9,
+                    ..Transform::IDENTITY
+                },
+                Transform {
+                    translation: Vec3::Y * 0.6,
+                    ..Transform::IDENTITY
+                },
+            ],
+        )
+        .unwrap();
+        let mut humanoid = [None; HumanBone::COUNT];
+        humanoid[HumanBone::Hips.index()] = Some(0);
+        humanoid[HumanBone::Head.index()] = Some(1);
+        Avatar {
+            name: "test".into(),
+            skeleton,
+            humanoid,
+            faces_negative_z: false,
+            joints: vec![0, 1],
+            inverse_bind: vec![Mat4::IDENTITY; 2],
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            parts: Vec::new(),
+            materials: Vec::new(),
+            images: Vec::new(),
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::new(0.5, 1.65, 0.5),
+            springs: Vec::new(),
+            collider_groups: Vec::new(),
+        }
+    }
+
+    fn dummy_clips() -> Clips {
+        let one = |looping| HumanoidClip {
+            name: "c".into(),
+            fps: 30.0,
+            rotations: vec![None; HumanBone::COUNT],
+            hips: vec![Vec3::Y],
+            looping,
+        };
+        Clips {
+            idle: one(true),
+            walk: one(true),
+            run: one(true),
+            jump: one(false),
+            double_jump: one(false),
+            fall: one(false),
+            land: one(false),
+            jab: one(false),
+            smash: one(false),
+            nair: one(false),
+            hitstun: one(false),
+            tumble: one(true),
+            win: one(true),
+            defeat: one(true),
+        }
+    }
+
+    #[test]
+    fn jump_and_double_jump_land_on_stage() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                jump: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        for _ in 0..14 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                jump: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        let mut peak = 0.0f32;
+        for _ in 0..180 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            peak = peak.max(f.body.position.y);
+        }
+        assert!(
+            peak > 2.2,
+            "double jump should clear platform height: {peak}"
+        );
+        assert!(f.body.grounded);
+    }
+}

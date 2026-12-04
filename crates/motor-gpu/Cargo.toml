@@ -1,0 +1,25 @@
+[package]
+name = "motor-gpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "wgpu 30 frame graph: GPU cull, shadows, HDR, bloom, VFX, and 2D UI."
+
+[dependencies]
+motor-core = { path = "../motor-core" }
+ab_glyph.workspace = true
+anyhow.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+log.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl", "std"] }
+
+[dev-dependencies]
+pollster.workspace = true
+png = "0.18"

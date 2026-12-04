@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/motor-core",
+    "crates/motor-assets",
+    "crates/motor-gpu",
+    "crates/motor-app",
+    "crates/arena",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# `bytemuck` makes Mat4 the same bytes as a WGSL mat4x4, so palettes upload with no copy.
+glam = { version = "0.30", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+anyhow = "1"
+log = "0.4"
+pollster = "0.4"
+wgpu = "30"
+winit = "0.30"
+env_logger = "0.11"
+serde_json = "1"
+miniz_oxide = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
+web-time = "1"
+ab_glyph = "0.2"
+
+# Thin LTO optimizes across the engine crates. Fat LTO plus a single codegen unit
+# would compile this workspace for minutes, and stripping symbols would throw away
+# the GPU panic backtraces, so those stay off.
+[profile.release]
+lto = "thin"
+overflow-checks = true
+
+# Decoding textures and inflating FBX arrays is unusably slow without optimization.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3

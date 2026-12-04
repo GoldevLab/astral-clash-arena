@@ -1,0 +1,1363 @@
+//! Arena — 1v1 3D VRM Platform Fighter powered by `motor`.
+//! Supports both native desktop (Vulkan/DX12/Metal) and browser WebGPU PWA (`wasm32`).
+
+pub mod ai;
+pub mod assets_io;
+pub mod camera;
+pub mod combat;
+pub mod fighter;
+pub mod session;
+pub mod stage;
+pub mod ui_screens;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Result;
+use glam::{Mat4, Vec3};
+use motor_core::{perspective_webgpu, Avatar, Burst, Clock, FrameView, HumanBone};
+use motor_gpu::{wgpu, Engine, PostSettings, UiList, UiTextureId};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+use crate::ai::{CpuBrain, Difficulty};
+use crate::assets_io::{load_all_assets, load_custom_vrm_from_bytes, LoadedAssets};
+use crate::camera::CameraRig;
+use crate::combat::{resolve_combat, CombatEvent};
+use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
+use crate::session::Session;
+use crate::stage::{build_epic_stage, StageGeometry};
+use crate::ui_screens::{
+    build_ui, HitRegion, Screen, TouchButton, TouchControl, UiAction, UiModel,
+};
+
+#[cfg(target_arch = "wasm32")]
+use std::cell::RefCell;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static PENDING_VRM: RefCell<Option<(usize, String, Vec<u8>)>> = const { RefCell::new(None) };
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn arena_load_custom_vrm(slot: usize, name: String, bytes: &[u8]) {
+    PENDING_VRM.with(|cell| {
+        *cell.borrow_mut() = Some((slot, name, bytes.to_vec()));
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn report_web_progress(progress: f32, message: &str) {
+    if let Some(win) = web_sys::window() {
+        let key = wasm_bindgen::JsValue::from_str("__arenaProgress");
+        if let Ok(val) = js_sys::Reflect::get(&win, &key) {
+            if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val) {
+                let _ = func.call2(
+                    &win,
+                    &wasm_bindgen::JsValue::from_f64(progress as f64),
+                    &wasm_bindgen::JsValue::from_str(message),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn report_web_error(message: &str) {
+    if let Some(win) = web_sys::window() {
+        let key = wasm_bindgen::JsValue::from_str("__arenaError");
+        if let Ok(val) = js_sys::Reflect::get(&win, &key) {
+            if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val) {
+                let _ = func.call1(&win, &wasm_bindgen::JsValue::from_str(message));
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn request_web_vrm_upload(slot: usize) {
+    if let Some(win) = web_sys::window() {
+        let key = wasm_bindgen::JsValue::from_str("__arenaPickVrm");
+        if let Ok(val) = js_sys::Reflect::get(&win, &key) {
+            if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val) {
+                let _ = func.call1(&win, &wasm_bindgen::JsValue::from_f64(slot as f64));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LaunchArgs {
+    pub custom_p1: Option<PathBuf>,
+    pub custom_p2: Option<PathBuf>,
+    pub autostart_match: bool,
+}
+
+/// Complete game simulation + presentation state decoupled from windowing so headless GPU tests
+/// and the interactive native/WebGPU window share the exact same renderer & physics code.
+pub struct ArenaWorld {
+    pub stage: StageGeometry,
+    pub camera: CameraRig,
+    pub specs: Vec<FighterSpec>,
+    pub avatars: Vec<Avatar>,
+    pub clips: Clips,
+    pub char_ids: Vec<usize>,
+    pub mirror_char_ids: Vec<Option<usize>>,
+    pub portraits: Vec<UiTextureId>,
+
+    pub p1_pick: usize,
+    pub p2_pick: usize,
+    pub active_slot: usize,
+    pub p2_is_cpu: bool,
+    pub difficulty: Difficulty,
+
+    pub fighters: [Fighter; 2],
+    pub cpu: CpuBrain,
+    pub screen: Screen,
+    pub show_controls: bool,
+    pub show_touch_pad: bool,
+
+    pub intro_elapsed: f32,
+    pub match_clock: f32,
+    pub ko_banner_timer: f32,
+    pub ko_banner_text: String,
+    pub winner: Option<usize>,
+    pub time: f32,
+
+    pub held_keys: HashSet<KeyCode>,
+    pub just_pressed_keys: HashSet<KeyCode>,
+    pub cursor: [f32; 2],
+    pub active_touches: HashMap<u64, [f32; 2]>,
+    pub touch_buttons: Vec<TouchButton>,
+    pub touch_jump_pulse: bool,
+    pub touch_attack_pulse: bool,
+    pub hit_regions: Vec<HitRegion>,
+    pub ui_list: UiList,
+
+    accum: f32,
+    events: Vec<CombatEvent>,
+    bursts: Vec<Burst>,
+}
+
+impl ArenaWorld {
+    pub fn build(
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        stage: StageGeometry,
+        assets: LoadedAssets,
+    ) -> Result<Self> {
+        let LoadedAssets {
+            specs,
+            avatars,
+            clips,
+        } = assets;
+
+        let mut char_ids = Vec::with_capacity(avatars.len());
+        let mut portraits = Vec::with_capacity(avatars.len());
+        for (i, avatar) in avatars.iter().enumerate() {
+            let cid = engine.add_character(device, queue, avatar)?;
+            char_ids.push(cid);
+
+            // Render a crisp 3D head-and-shoulders portrait of this VRM fighter.
+            let mut preview = Fighter::new(avatar, specs[i].clone(), 0.0, true)
+                .expect("avatar has valid humanoid rig");
+            preview.pose_portrait(avatar);
+            engine.set_character_palette(queue, cid, &preview.palette);
+            let head = preview.bone_world(avatar, HumanBone::Head, Vec3::Y * 1.44);
+            let eye = head + Vec3::new(0.20, 0.04, 0.72);
+            let look = head + Vec3::new(0.0, -0.02, 0.0);
+            let p_frame = FrameView {
+                view: Mat4::look_at_rh(eye, look, Vec3::Y),
+                proj: perspective_webgpu(30f32.to_radians(), 1.0, 0.05, 60.0),
+                eye,
+                time: 0.0,
+                dt: 0.016,
+            };
+            let tex_id = engine.render_character_portrait(device, queue, cid, &p_frame);
+            portraits.push(tex_id);
+        }
+
+        let mirror_char_ids = vec![None; avatars.len()];
+        let p1_pick = 0;
+        let p2_pick = if specs.len() > 1 { 1 } else { 0 };
+        let f0 = Fighter::new(&avatars[p1_pick], specs[p1_pick].clone(), -2.8, true)
+            .expect("P1 valid humanoid");
+        let f1 = Fighter::new(&avatars[p2_pick], specs[p2_pick].clone(), 2.8, false)
+            .expect("P2 valid humanoid");
+
+        engine.set_shadow_focus(Vec3::new(0.0, 2.0, 0.0), 12.0);
+        engine.post = PostSettings {
+            exposure: 0.72,
+            bloom: 0.14,
+        };
+
+        let mut world = Self {
+            stage,
+            camera: CameraRig::new(),
+            specs,
+            avatars,
+            clips,
+            char_ids,
+            mirror_char_ids,
+            portraits,
+            p1_pick,
+            p2_pick,
+            active_slot: 0,
+            p2_is_cpu: true,
+            difficulty: Difficulty::Normal,
+            fighters: [f0, f1],
+            cpu: CpuBrain::new(),
+            screen: Screen::Title,
+            show_controls: false,
+            show_touch_pad: false,
+            intro_elapsed: 0.0,
+            match_clock: 180.0,
+            ko_banner_timer: 0.0,
+            ko_banner_text: String::new(),
+            winner: None,
+            time: 0.0,
+            held_keys: HashSet::new(),
+            just_pressed_keys: HashSet::new(),
+            cursor: [0.0, 0.0],
+            active_touches: HashMap::new(),
+            touch_buttons: Vec::new(),
+            touch_jump_pulse: false,
+            touch_attack_pulse: false,
+            hit_regions: Vec::new(),
+            ui_list: UiList::new(),
+            accum: 0.0,
+            events: Vec::new(),
+            bursts: Vec::new(),
+        };
+        world.sync_active_fighters(engine, device, queue)?;
+        world.pose_for_menu(queue, engine);
+        Ok(world)
+    }
+
+    pub fn add_custom_fighter(
+        &mut self,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: usize,
+        bytes: &[u8],
+        file_name: &str,
+    ) -> Result<()> {
+        let (mut spec, avatar) = load_custom_vrm_from_bytes(bytes, file_name)?;
+        spec.accent = if slot == 0 {
+            [0.24, 0.86, 1.0]
+        } else {
+            [1.0, 0.34, 0.48]
+        };
+        let cid = engine.add_character(device, queue, &avatar)?;
+        let mut preview = Fighter::new(&avatar, spec.clone(), 0.0, true)
+            .ok_or_else(|| anyhow::anyhow!("custom VRM lacks humanoid rig"))?;
+        preview.pose_portrait(&avatar);
+        engine.set_character_palette(queue, cid, &preview.palette);
+        let head = preview.bone_world(&avatar, HumanBone::Head, Vec3::Y * 1.44);
+        let eye = head + Vec3::new(0.20, 0.04, 0.72);
+        let look = head + Vec3::new(0.0, -0.02, 0.0);
+        let p_frame = FrameView {
+            view: Mat4::look_at_rh(eye, look, Vec3::Y),
+            proj: perspective_webgpu(30f32.to_radians(), 1.0, 0.05, 60.0),
+            eye,
+            time: 0.0,
+            dt: 0.016,
+        };
+        let tex_id = engine.render_character_portrait(device, queue, cid, &p_frame);
+
+        let idx = self.specs.len();
+        self.specs.push(spec);
+        self.avatars.push(avatar);
+        self.char_ids.push(cid);
+        self.mirror_char_ids.push(None);
+        self.portraits.push(tex_id);
+
+        if slot == 0 {
+            self.p1_pick = idx;
+        } else {
+            self.p2_pick = idx;
+        }
+        self.sync_active_fighters(engine, device, queue)?;
+        Ok(())
+    }
+
+    fn slot_char_id(
+        &mut self,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: usize,
+    ) -> Result<usize> {
+        let pick = if slot == 0 {
+            self.p1_pick
+        } else {
+            self.p2_pick
+        };
+        if slot == 1 && self.p1_pick == self.p2_pick {
+            if let Some(cid) = self.mirror_char_ids[pick] {
+                return Ok(cid);
+            }
+            let cid = engine.add_character(device, queue, &self.avatars[pick])?;
+            self.mirror_char_ids[pick] = Some(cid);
+            return Ok(cid);
+        }
+        Ok(self.char_ids[pick])
+    }
+
+    pub fn sync_active_fighters(
+        &mut self,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<()> {
+        let c0 = self.slot_char_id(engine, device, queue, 0)?;
+        let c1 = self.slot_char_id(engine, device, queue, 1)?;
+        for &id in &self.char_ids {
+            engine.set_character_visible(id, id == c0 || id == c1);
+        }
+        for id in self.mirror_char_ids.iter().flatten().copied() {
+            engine.set_character_visible(id, id == c1);
+        }
+
+        let p0 = Fighter::new(
+            &self.avatars[self.p1_pick],
+            self.specs[self.p1_pick].clone(),
+            -2.8,
+            true,
+        )
+        .expect("P1 valid humanoid");
+        let mut p1_spec = self.specs[self.p2_pick].clone();
+        if self.p1_pick == self.p2_pick {
+            p1_spec.accent = [1.0, 0.30, 0.46];
+        }
+        let p1 = Fighter::new(&self.avatars[self.p2_pick], p1_spec, 2.8, false)
+            .expect("P2 valid humanoid");
+        self.fighters = [p0, p1];
+        engine.clear_bursts(queue);
+        Ok(())
+    }
+
+    fn pose_for_menu(&mut self, queue: &wgpu::Queue, engine: &mut Engine) {
+        let (x0, x1) = if self.screen == Screen::Title {
+            (0.2, 4.0)
+        } else {
+            (-2.4, 2.4)
+        };
+        self.fighters[0].body.position = Vec3::new(x0, 0.0, 0.0);
+        self.fighters[0].body.face_right = true;
+        self.fighters[0].reset_springs();
+        self.fighters[1].body.position = Vec3::new(x1, 0.0, 0.0);
+        self.fighters[1].body.face_right = false;
+        self.fighters[1].reset_springs();
+        let av0 = &self.avatars[self.p1_pick];
+        let av1 = &self.avatars[self.p2_pick];
+        self.fighters[0].step(av0, &self.clips, &self.stage, Input::default(), STEP, false);
+        self.fighters[1].step(av1, &self.clips, &self.stage, Input::default(), STEP, false);
+        self.upload_character_visuals(engine, queue);
+    }
+
+    pub fn begin_match(
+        &mut self,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        skip_intro: bool,
+    ) {
+        let _ = self.sync_active_fighters(engine, device, queue);
+        self.fighters[0].reset_for_match(-3.0, true);
+        self.fighters[1].reset_for_match(3.0, false);
+        self.intro_elapsed = if skip_intro { 3.4 } else { 0.0 };
+        self.match_clock = 180.0;
+        self.ko_banner_timer = 0.0;
+        self.ko_banner_text.clear();
+        self.winner = None;
+        self.screen = if skip_intro {
+            Screen::Fight
+        } else {
+            Screen::Intro
+        };
+        self.show_controls = false;
+        self.camera.snap_fight();
+        self.accum = 0.0;
+
+        let av0 = &self.avatars[self.p1_pick];
+        let av1 = &self.avatars[self.p2_pick];
+        self.fighters[0].step(av0, &self.clips, &self.stage, Input::default(), STEP, false);
+        self.fighters[1].step(av1, &self.clips, &self.stage, Input::default(), STEP, false);
+        self.upload_character_visuals(engine, queue);
+    }
+
+    fn read_human_inputs(&mut self) -> (Input, Input) {
+        let p1_alt = self.p2_is_cpu;
+        let left1 = self.held_keys.contains(&KeyCode::KeyA)
+            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowLeft))
+            || self.is_touch_held(TouchControl::Left);
+        let right1 = self.held_keys.contains(&KeyCode::KeyD)
+            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowRight))
+            || self.is_touch_held(TouchControl::Right);
+        let down1 = self.held_keys.contains(&KeyCode::KeyS)
+            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowDown))
+            || self.is_touch_held(TouchControl::Down);
+        let jump1 = self.just_pressed_keys.contains(&KeyCode::KeyW)
+            || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ArrowUp))
+            || self.touch_jump_pulse;
+        let atk1 = self.just_pressed_keys.contains(&KeyCode::KeyJ)
+            || self.just_pressed_keys.contains(&KeyCode::KeyF)
+            || self.just_pressed_keys.contains(&KeyCode::Space)
+            || (p1_alt
+                && (self.just_pressed_keys.contains(&KeyCode::KeyK)
+                    || self.just_pressed_keys.contains(&KeyCode::Enter)))
+            || self.touch_attack_pulse;
+        let i1 = Input {
+            move_x: (right1 as i8 - left1 as i8) as f32,
+            jump: jump1,
+            down: down1,
+            attack: atk1,
+        };
+
+        let i2 = if self.p2_is_cpu {
+            Input::default()
+        } else {
+            let left2 = self.held_keys.contains(&KeyCode::ArrowLeft);
+            let right2 = self.held_keys.contains(&KeyCode::ArrowRight);
+            let down2 = self.held_keys.contains(&KeyCode::ArrowDown);
+            let jump2 = self.just_pressed_keys.contains(&KeyCode::ArrowUp);
+            let atk2 = self.just_pressed_keys.contains(&KeyCode::KeyK)
+                || self.just_pressed_keys.contains(&KeyCode::Enter)
+                || self.just_pressed_keys.contains(&KeyCode::ShiftRight);
+            Input {
+                move_x: (right2 as i8 - left2 as i8) as f32,
+                jump: jump2,
+                down: down2,
+                attack: atk2,
+            }
+        };
+        (i1, i2)
+    }
+
+    fn is_touch_held(&self, ctrl: TouchControl) -> bool {
+        if !self.show_touch_pad {
+            return false;
+        }
+        for pos in self.active_touches.values() {
+            for b in &self.touch_buttons {
+                if b.control == ctrl && b.rect.contains(pos[0], pos[1]) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn step_frame(
+        &mut self,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        dt: f32,
+        width: u32,
+        height: u32,
+    ) -> FrameView {
+        let dt = dt.clamp(0.0, 0.05);
+        self.time += dt;
+
+        // Keyboard shortcuts on screens.
+        self.handle_menu_keys(engine, device, queue);
+
+        if self.ko_banner_timer > 0.0 {
+            self.ko_banner_timer = (self.ko_banner_timer - dt).max(0.0);
+        }
+
+        match self.screen {
+            Screen::Title | Screen::Select => {
+                self.accum += dt;
+                while self.accum >= STEP {
+                    self.accum -= STEP;
+                    let av0 = &self.avatars[self.p1_pick];
+                    let av1 = &self.avatars[self.p2_pick];
+                    self.fighters[0].step(
+                        av0,
+                        &self.clips,
+                        &self.stage,
+                        Input::default(),
+                        STEP,
+                        false,
+                    );
+                    self.fighters[1].step(
+                        av1,
+                        &self.clips,
+                        &self.stage,
+                        Input::default(),
+                        STEP,
+                        false,
+                    );
+                }
+                self.camera.update_menu(self.time, dt);
+            }
+            Screen::Intro => {
+                self.intro_elapsed += dt;
+                self.accum += dt;
+                while self.accum >= STEP {
+                    self.accum -= STEP;
+                    let av0 = &self.avatars[self.p1_pick];
+                    let av1 = &self.avatars[self.p2_pick];
+                    self.fighters[0].step(
+                        av0,
+                        &self.clips,
+                        &self.stage,
+                        Input::default(),
+                        STEP,
+                        false,
+                    );
+                    self.fighters[1].step(
+                        av1,
+                        &self.clips,
+                        &self.stage,
+                        Input::default(),
+                        STEP,
+                        false,
+                    );
+                }
+                self.camera.update_intro(self.intro_elapsed / 3.2, dt);
+                if self.intro_elapsed >= 3.6 {
+                    self.screen = Screen::Fight;
+                }
+            }
+            Screen::Fight => {
+                let (mut p1_in, mut p2_in) = self.read_human_inputs();
+                self.match_clock = (self.match_clock - dt).max(0.0);
+                self.accum += dt;
+                let mut first_substep = true;
+                while self.accum >= STEP {
+                    self.accum -= STEP;
+                    if self.p2_is_cpu {
+                        p2_in = self.cpu.decide(
+                            &self.fighters[1],
+                            &self.fighters[0],
+                            &self.stage,
+                            self.difficulty,
+                            STEP,
+                        );
+                    }
+                    let av0 = &self.avatars[self.p1_pick];
+                    let av1 = &self.avatars[self.p2_pick];
+                    self.fighters[0].step(av0, &self.clips, &self.stage, p1_in, STEP, true);
+                    self.fighters[1].step(av1, &self.clips, &self.stage, p2_in, STEP, true);
+                    // Consume edge triggers only on the first substep of the render frame.
+                    if first_substep {
+                        p1_in.jump = false;
+                        p1_in.attack = false;
+                        p2_in.jump = false;
+                        p2_in.attack = false;
+                        first_substep = false;
+                    }
+
+                    self.events.clear();
+                    self.bursts.clear();
+                    let avs = [&self.avatars[self.p1_pick], &self.avatars[self.p2_pick]];
+                    resolve_combat(
+                        &mut self.fighters,
+                        avs,
+                        &self.stage,
+                        &mut self.events,
+                        &mut self.bursts,
+                    );
+                    for burst in &self.bursts {
+                        engine.spawn_burst(queue, burst);
+                    }
+                    for ev in &self.events {
+                        match ev {
+                            CombatEvent::Hit { heavy, .. } => {
+                                self.camera.add_trauma(if *heavy { 0.42 } else { 0.16 });
+                            }
+                            CombatEvent::Ko { killer, .. } => {
+                                self.camera.add_trauma(0.85);
+                                self.ko_banner_timer = 1.45;
+                                self.ko_banner_text =
+                                    format!("K.O.!  {}", self.fighters[*killer].spec.name);
+                            }
+                        }
+                    }
+
+                    if self.fighters[0].stocks == 0 || self.fighters[1].stocks == 0 {
+                        let win = if self.fighters[0].stocks > 0 { 0 } else { 1 };
+                        self.finish_match(win);
+                        break;
+                    }
+                }
+                if self.match_clock <= 0.0 && self.screen == Screen::Fight {
+                    let win = if self.fighters[0].stocks != self.fighters[1].stocks {
+                        if self.fighters[0].stocks > self.fighters[1].stocks {
+                            0
+                        } else {
+                            1
+                        }
+                    } else if self.fighters[0].percent <= self.fighters[1].percent {
+                        0
+                    } else {
+                        1
+                    };
+                    self.finish_match(win);
+                }
+
+                let p0 = self.fighters[0].body.position;
+                let p1 = self.fighters[1].body.position;
+                let focus_center =
+                    Vec3::new((p0.x + p1.x) * 0.5, ((p0.y + p1.y) * 0.5).max(0.5), 0.0);
+                let focus_r = ((p0 - p1).length() * 0.5 + 3.0).clamp(5.0, 13.0);
+                engine.set_shadow_focus(focus_center, focus_r);
+                self.camera.update_fight(
+                    p0,
+                    p1,
+                    self.fighters[0].is_alive(),
+                    self.fighters[1].is_alive(),
+                    dt,
+                );
+            }
+            Screen::Pause => {
+                // World stays frozen cleanly while pause menu overlays!
+            }
+            Screen::Victory => {
+                self.accum += dt;
+                while self.accum >= STEP {
+                    self.accum -= STEP;
+                    let av0 = &self.avatars[self.p1_pick];
+                    let av1 = &self.avatars[self.p2_pick];
+                    self.fighters[0].step(
+                        av0,
+                        &self.clips,
+                        &self.stage,
+                        Input::default(),
+                        STEP,
+                        false,
+                    );
+                    self.fighters[1].step(
+                        av1,
+                        &self.clips,
+                        &self.stage,
+                        Input::default(),
+                        STEP,
+                        false,
+                    );
+                }
+                let w_idx = self.winner.unwrap_or(0);
+                self.camera
+                    .update_victory(self.fighters[w_idx].body.position, dt);
+            }
+        }
+
+        self.just_pressed_keys.clear();
+        self.touch_jump_pulse = false;
+        self.touch_attack_pulse = false;
+
+        self.upload_character_visuals(engine, queue);
+
+        let frame = self.camera.frame_view(width, height, self.time, dt);
+
+        // Build UI overlay for this frame.
+        let model = UiModel {
+            screen: self.screen,
+            show_controls: self.show_controls,
+            show_touch_pad: self.show_touch_pad,
+            width: width.max(1) as f32,
+            height: height.max(1) as f32,
+            cursor: self.cursor,
+            time: self.time,
+            specs: &self.specs,
+            portraits: &self.portraits,
+            p1_pick: self.p1_pick,
+            p2_pick: self.p2_pick,
+            active_slot: self.active_slot,
+            p2_is_cpu: self.p2_is_cpu,
+            difficulty: self.difficulty,
+            intro_elapsed: self.intro_elapsed,
+            match_clock: self.match_clock,
+            ko_banner_timer: self.ko_banner_timer,
+            ko_banner_text: &self.ko_banner_text,
+            winner: self.winner,
+            fighters: &self.fighters,
+            frame: &frame,
+            stage: &self.stage,
+        };
+        let out = build_ui(
+            &model,
+            &|px, s| engine.measure_text(px, s),
+            &mut self.ui_list,
+        );
+        self.hit_regions = out.regions;
+        self.touch_buttons = out.touch_buttons;
+        engine.set_ui(device, queue, &mut self.ui_list);
+
+        frame
+    }
+
+    pub fn finish_match(&mut self, win_idx: usize) {
+        let lose_idx = 1 - win_idx;
+        self.winner = Some(win_idx);
+        self.screen = Screen::Victory;
+        self.fighters[win_idx].action = Action::Win;
+        self.fighters[win_idx].body.position = Vec3::new(0.8, 0.0, 0.0);
+        self.fighters[win_idx].body.velocity = Vec3::ZERO;
+        self.fighters[win_idx].body.grounded = true;
+        self.fighters[win_idx].body.face_right = true;
+        self.fighters[win_idx].reset_springs();
+        self.fighters[lose_idx].action = Action::Defeat;
+        self.fighters[lose_idx].body.position = Vec3::new(3.2, 0.0, -1.8);
+        self.fighters[lose_idx].body.velocity = Vec3::ZERO;
+        self.fighters[lose_idx].body.grounded = true;
+        self.fighters[lose_idx].body.face_right = false;
+        self.fighters[lose_idx].reset_springs();
+    }
+
+    fn upload_character_visuals(&self, engine: &mut Engine, queue: &wgpu::Queue) {
+        let c0 = self.char_ids[self.p1_pick];
+        let c1 = if self.p1_pick == self.p2_pick {
+            self.mirror_char_ids[self.p2_pick].unwrap_or(c0)
+        } else {
+            self.char_ids[self.p2_pick]
+        };
+        let ids = [c0, c1];
+        for (idx, &cid) in ids.iter().enumerate() {
+            let f = &self.fighters[idx];
+            let visible = !matches!(f.action, Action::RespawnWait { .. }) && f.stocks > 0
+                || matches!(
+                    self.screen,
+                    Screen::Victory | Screen::Title | Screen::Select
+                );
+            // Blink lightly during spawn invulnerability.
+            let invuln_hide = f.invuln > 0.0 && ((self.time * 22.0) as i32 % 2 == 0);
+            engine.set_character_visible(cid, visible && !invuln_hide);
+            engine.set_character_palette(queue, cid, &f.palette);
+
+            let flash = if f.flash_timer > 0.0 {
+                [1.0, 0.96, 0.9, 0.85]
+            } else {
+                [1.0, 1.0, 1.0, 0.0]
+            };
+            let accent = f.spec.accent;
+            let rim = if f.invuln > 0.0 {
+                [0.4, 0.9, 1.0, 0.85]
+            } else {
+                [accent[0], accent[1], accent[2], 0.42]
+            };
+            engine.set_character_style(queue, cid, flash, rim);
+        }
+    }
+
+    fn handle_menu_keys(
+        &mut self,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        if self.just_pressed_keys.contains(&KeyCode::KeyT) {
+            self.show_touch_pad = !self.show_touch_pad;
+        }
+        if self.just_pressed_keys.contains(&KeyCode::KeyC)
+            && matches!(self.screen, Screen::Title | Screen::Select | Screen::Pause)
+        {
+            self.show_controls = !self.show_controls;
+        }
+
+        let esc = self.just_pressed_keys.contains(&KeyCode::Escape);
+        let pause_key = self.just_pressed_keys.contains(&KeyCode::KeyP);
+        if self.show_controls {
+            if esc || self.just_pressed_keys.contains(&KeyCode::Enter) {
+                self.show_controls = false;
+            }
+            return;
+        }
+
+        match self.screen {
+            Screen::Title => {
+                if self.just_pressed_keys.contains(&KeyCode::Enter)
+                    || self.just_pressed_keys.contains(&KeyCode::Space)
+                {
+                    self.apply_action(UiAction::PlayVsCpu, engine, device, queue);
+                }
+            }
+            Screen::Select => {
+                if esc {
+                    self.apply_action(UiAction::BackToTitle, engine, device, queue);
+                } else if self.just_pressed_keys.contains(&KeyCode::ArrowLeft)
+                    || self.just_pressed_keys.contains(&KeyCode::KeyA)
+                {
+                    let n = self.specs.len();
+                    let next = if self.active_slot == 0 {
+                        (self.p1_pick + n - 1) % n
+                    } else {
+                        (self.p2_pick + n - 1) % n
+                    };
+                    self.apply_action(UiAction::PickFighter(next), engine, device, queue);
+                } else if self.just_pressed_keys.contains(&KeyCode::ArrowRight)
+                    || self.just_pressed_keys.contains(&KeyCode::KeyD)
+                {
+                    let n = self.specs.len();
+                    let next = if self.active_slot == 0 {
+                        (self.p1_pick + 1) % n
+                    } else {
+                        (self.p2_pick + 1) % n
+                    };
+                    self.apply_action(UiAction::PickFighter(next), engine, device, queue);
+                } else if self.just_pressed_keys.contains(&KeyCode::Tab) {
+                    self.active_slot = 1 - self.active_slot;
+                } else if self.just_pressed_keys.contains(&KeyCode::Enter)
+                    || self.just_pressed_keys.contains(&KeyCode::Space)
+                {
+                    self.apply_action(UiAction::StartMatch, engine, device, queue);
+                }
+            }
+            Screen::Intro => {
+                if esc {
+                    self.screen = Screen::Pause;
+                }
+            }
+            Screen::Fight => {
+                if esc || pause_key {
+                    self.screen = Screen::Pause;
+                }
+            }
+            Screen::Pause => {
+                if esc || pause_key {
+                    self.screen = Screen::Fight;
+                }
+            }
+            Screen::Victory => {
+                if self.just_pressed_keys.contains(&KeyCode::Enter)
+                    || self.just_pressed_keys.contains(&KeyCode::Space)
+                {
+                    self.apply_action(UiAction::Rematch, engine, device, queue);
+                } else if esc {
+                    self.apply_action(UiAction::BackToTitle, engine, device, queue);
+                }
+            }
+        }
+    }
+
+    pub fn handle_pointer_click(
+        &mut self,
+        x: f32,
+        y: f32,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        self.cursor = [x, y];
+        for b in &self.touch_buttons {
+            if b.rect.contains(x, y) {
+                match b.control {
+                    TouchControl::Jump => self.touch_jump_pulse = true,
+                    TouchControl::Attack => self.touch_attack_pulse = true,
+                    _ => {}
+                }
+                return;
+            }
+        }
+        // Check from top (last drawn = modals/buttons) down.
+        let hit = self
+            .hit_regions
+            .iter()
+            .rev()
+            .find(|r| r.rect.contains(x, y))
+            .map(|r| r.action);
+        if let Some(action) = hit {
+            self.apply_action(action, engine, device, queue);
+        }
+    }
+
+    pub fn apply_action(
+        &mut self,
+        action: UiAction,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        match action {
+            UiAction::PlayVsCpu => {
+                self.p2_is_cpu = true;
+                self.active_slot = 0;
+                self.screen = Screen::Select;
+            }
+            UiAction::Play2P => {
+                self.p2_is_cpu = false;
+                self.active_slot = 0;
+                self.screen = Screen::Select;
+            }
+            UiAction::OpenSelect => {
+                self.screen = Screen::Select;
+                let _ = self.sync_active_fighters(engine, device, queue);
+                self.pose_for_menu(queue, engine);
+            }
+            UiAction::ToggleControls => {
+                self.show_controls = !self.show_controls;
+            }
+            UiAction::ToggleDifficulty => {
+                self.difficulty = self.difficulty.next();
+            }
+            UiAction::ToggleP2Kind => {
+                self.p2_is_cpu = !self.p2_is_cpu;
+            }
+            UiAction::SelectSlot(slot) => {
+                self.active_slot = slot.min(1);
+            }
+            UiAction::PickFighter(idx) => {
+                if idx < self.specs.len() {
+                    if self.active_slot == 0 {
+                        self.p1_pick = idx;
+                        if !self.p2_is_cpu {
+                            self.active_slot = 1;
+                        }
+                    } else {
+                        self.p2_pick = idx;
+                    }
+                    let _ = self.sync_active_fighters(engine, device, queue);
+                    self.pose_for_menu(queue, engine);
+                }
+            }
+            UiAction::RequestCustomVrm(slot) => {
+                self.active_slot = slot.min(1);
+                #[cfg(target_arch = "wasm32")]
+                request_web_vrm_upload(slot.min(1));
+            }
+            UiAction::StartMatch | UiAction::Rematch | UiAction::RestartMatch => {
+                self.begin_match(engine, device, queue, false);
+            }
+            UiAction::BackToTitle => {
+                self.show_controls = false;
+                self.screen = Screen::Title;
+                let _ = self.sync_active_fighters(engine, device, queue);
+                self.pose_for_menu(queue, engine);
+            }
+            UiAction::Resume => {
+                self.screen = Screen::Fight;
+            }
+            UiAction::TogglePause => {
+                self.screen = if self.screen == Screen::Pause {
+                    Screen::Fight
+                } else {
+                    Screen::Pause
+                };
+            }
+            UiAction::ToggleTouchPad => {
+                self.show_touch_pad = !self.show_touch_pad;
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+enum InitEvent {
+    Ready {
+        session: Box<Session>,
+        world: Box<ArenaWorld>,
+    },
+    Failed(String),
+}
+
+struct AppRunner {
+    args: LaunchArgs,
+    #[allow(dead_code)]
+    proxy: winit::event_loop::EventLoopProxy<InitEvent>,
+    window: Option<Arc<Window>>,
+    session: Option<Session>,
+    world: Option<ArenaWorld>,
+    clock: Clock,
+    init_started: bool,
+    fatal: Option<String>,
+}
+
+impl ApplicationHandler<InitEvent> for AppRunner {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.init_started {
+            return;
+        }
+        self.init_started = true;
+
+        #[allow(unused_mut)]
+        let mut attrs =
+            Window::default_attributes().with_title("Astral Clash — 3D VRM Platform Fighter");
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+            use winit::platform::web::WindowAttributesExtWebSys;
+            if let Some(win) = web_sys::window() {
+                let lw = win
+                    .inner_width()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1280.0)
+                    .max(320.0);
+                let lh = win
+                    .inner_height()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(720.0)
+                    .max(240.0);
+                attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(lw, lh));
+                if let Some(doc) = win.document() {
+                    if let Some(el) = doc.get_element_by_id("arena-canvas") {
+                        if let Ok(canvas) = el.dyn_into::<web_sys::HtmlCanvasElement>() {
+                            attrs = attrs.with_canvas(Some(canvas));
+                        }
+                    }
+                }
+            }
+        }
+
+        let window = Arc::new(
+            event_loop
+                .create_window(attrs)
+                .expect("failed to create arena window"),
+        );
+        self.window = Some(window.clone());
+        let display = event_loop.owned_display_handle();
+        let args = self.args.clone();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut progress = |_p: f32, _msg: &str| {};
+            let res = pollster::block_on(async move {
+                let stage = StageGeometry::default();
+                let scene = build_epic_stage(&stage);
+                let mut session = Session::open(display, window.clone(), &scene).await?;
+                let assets = load_all_assets(
+                    args.custom_p1.as_deref(),
+                    args.custom_p2.as_deref(),
+                    &mut progress,
+                )
+                .await?;
+                let mut world = ArenaWorld::build(
+                    &mut session.engine,
+                    &session.device,
+                    &session.queue,
+                    stage,
+                    assets,
+                )?;
+                if args.custom_p1.is_some() {
+                    let custom_idx = world
+                        .specs
+                        .len()
+                        .saturating_sub(if args.custom_p2.is_some() { 2 } else { 1 });
+                    world.p1_pick = custom_idx;
+                }
+                if args.custom_p2.is_some() {
+                    world.p2_pick = world.specs.len().saturating_sub(1);
+                }
+                if args.autostart_match {
+                    world.begin_match(&mut session.engine, &session.device, &session.queue, true);
+                }
+                Ok::<_, anyhow::Error>((session, world))
+            });
+            match res {
+                Ok((session, world)) => {
+                    self.session = Some(session);
+                    self.world = Some(world);
+                    self.clock = Clock::new();
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+                Err(e) => {
+                    log::error!("Startup failed: {e:#}");
+                    self.fatal = Some(format!("{e:#}"));
+                    event_loop.exit();
+                }
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let proxy = self.proxy.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let mut progress = |p: f32, msg: &str| report_web_progress(p, msg);
+                let res: Result<(Session, ArenaWorld)> = async {
+                    report_web_progress(0.02, "Initializing WebGPU...");
+                    let stage = StageGeometry::default();
+                    let scene = build_epic_stage(&stage);
+                    let mut session = Session::open(display, window.clone(), &scene).await?;
+                    let assets = load_all_assets(None, None, &mut progress).await?;
+                    report_web_progress(0.96, "Generating 3D fighter portraits...");
+                    let mut world = ArenaWorld::build(
+                        &mut session.engine,
+                        &session.device,
+                        &session.queue,
+                        stage,
+                        assets,
+                    )?;
+                    if args.autostart_match {
+                        world.begin_match(
+                            &mut session.engine,
+                            &session.device,
+                            &session.queue,
+                            true,
+                        );
+                    }
+                    report_web_progress(1.0, "Ready!");
+                    Ok((session, world))
+                }
+                .await;
+
+                match res {
+                    Ok((session, world)) => {
+                        let _ = proxy.send_event(InitEvent::Ready {
+                            session: Box::new(session),
+                            world: Box::new(world),
+                        });
+                    }
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        log::error!("WebGPU startup failed: {msg}");
+                        report_web_error(&msg);
+                        let _ = proxy.send_event(InitEvent::Failed(msg));
+                    }
+                }
+            });
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: InitEvent) {
+        match event {
+            InitEvent::Ready { session, world } => {
+                self.session = Some(*session);
+                self.world = Some(*world);
+                self.clock = Clock::new();
+                if let Some(w) = &self.window {
+                    let size = w.inner_size();
+                    if let Some(s) = &mut self.session {
+                        s.resize(size.width, size.height);
+                    }
+                    w.request_redraw();
+                }
+            }
+            InitEvent::Failed(msg) => {
+                self.fatal = Some(msg);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(s) = &mut self.session {
+                    s.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(w) = &mut self.world {
+                    w.cursor = [position.x as f32, position.y as f32];
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
+                    w.handle_pointer_click(
+                        w.cursor[0],
+                        w.cursor[1],
+                        &mut s.engine,
+                        &s.device,
+                        &s.queue,
+                    );
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
+                    w.show_touch_pad = true;
+                    let x = touch.location.x as f32;
+                    let y = touch.location.y as f32;
+                    match touch.phase {
+                        TouchPhase::Started => {
+                            w.active_touches.insert(touch.id, [x, y]);
+                            w.handle_pointer_click(x, y, &mut s.engine, &s.device, &s.queue);
+                        }
+                        TouchPhase::Moved => {
+                            w.active_touches.insert(touch.id, [x, y]);
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled => {
+                            w.active_touches.remove(&touch.id);
+                        }
+                    }
+                }
+            }
+            WindowEvent::DroppedFile(path) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        let fname = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("custom.vrm");
+                        let slot = w.active_slot;
+                        if let Err(e) = w.add_custom_fighter(
+                            &mut s.engine,
+                            &s.device,
+                            &s.queue,
+                            slot,
+                            &bytes,
+                            fname,
+                        ) {
+                            log::warn!("Failed loading dropped VRM '{}': {e:#}", path.display());
+                        }
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                let _ = path;
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                if code == KeyCode::F11 && event.state == ElementState::Pressed && !event.repeat {
+                    if let Some(win) = &self.window {
+                        let next = if win.fullscreen().is_some() {
+                            None
+                        } else {
+                            Some(Fullscreen::Borderless(None))
+                        };
+                        win.set_fullscreen(next);
+                    }
+                }
+                if let Some(w) = &mut self.world {
+                    match event.state {
+                        ElementState::Pressed => {
+                            if !event.repeat {
+                                w.just_pressed_keys.insert(code);
+                            }
+                            w.held_keys.insert(code);
+                        }
+                        ElementState::Released => {
+                            w.held_keys.remove(&code);
+                        }
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(win) = &self.window {
+                    if let Some(web_win) = web_sys::window() {
+                        if let (Ok(lw), Ok(lh)) = (web_win.inner_width(), web_win.inner_height()) {
+                            if let (Some(w), Some(h)) = (lw.as_f64(), lh.as_f64()) {
+                                let dpr = win.scale_factor();
+                                let cur = win.inner_size();
+                                let tw = (w * dpr).round().max(1.0) as u32;
+                                let th = (h * dpr).round().max(1.0) as u32;
+                                if cur.width.abs_diff(tw) > 2 || cur.height.abs_diff(th) > 2 {
+                                    let _ =
+                                        win.request_inner_size(winit::dpi::LogicalSize::new(w, h));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                #[cfg(target_arch = "wasm32")]
+                if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
+                    if let Some((slot, fname, bytes)) = PENDING_VRM.with(|c| c.borrow_mut().take())
+                    {
+                        if let Err(e) = w.add_custom_fighter(
+                            &mut s.engine,
+                            &s.device,
+                            &s.queue,
+                            slot,
+                            &bytes,
+                            &fname,
+                        ) {
+                            log::warn!("Custom VRM failed: {e:#}");
+                        }
+                    }
+                }
+
+                if let (Some(w), Some(s), Some(win)) =
+                    (&mut self.world, &mut self.session, &self.window)
+                {
+                    let dt = self.clock.tick();
+                    let size = win.inner_size();
+                    let frame = w.step_frame(
+                        &mut s.engine,
+                        &s.device,
+                        &s.queue,
+                        dt,
+                        size.width,
+                        size.height,
+                    );
+                    if let Err(e) = s.render(&frame) {
+                        log::error!("Render error: {e:#}");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+}
+
+pub fn run_native(args: LaunchArgs) -> Result<()> {
+    let event_loop = EventLoop::<InitEvent>::with_user_event().build()?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let proxy = event_loop.create_proxy();
+    let mut runner = AppRunner {
+        args,
+        proxy,
+        window: None,
+        session: None,
+        world: None,
+        clock: Clock::new(),
+        init_started: false,
+        fatal: None,
+    };
+    event_loop.run_app(&mut runner)?;
+    if let Some(err) = runner.fatal {
+        anyhow::bail!("{err}");
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn wasm_main() {
+    use winit::platform::web::EventLoopExtWebSys;
+
+    console_error_panic_hook::set_once();
+    let _ = console_log::init_with_level(log::Level::Info);
+
+    let event_loop = EventLoop::<InitEvent>::with_user_event()
+        .build()
+        .expect("build event loop");
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let proxy = event_loop.create_proxy();
+    let runner = AppRunner {
+        args: LaunchArgs::default(),
+        proxy,
+        window: None,
+        session: None,
+        world: None,
+        clock: Clock::new(),
+        init_started: false,
+        fatal: None,
+    };
+    event_loop.spawn_app(runner);
+}

@@ -1,0 +1,243 @@
+//! Combat resolution: 3D capsule-capsule overlap, Smash knockback scaling, hitlag,
+//! blast-zone KOs, and combat VFX burst generation.
+
+use glam::Vec3;
+use motor_core::{Avatar, Burst};
+
+use crate::fighter::{Action, Capsule, Fighter, MoveKind};
+use crate::stage::StageGeometry;
+
+#[derive(Clone, Debug)]
+pub enum CombatEvent {
+    Hit {
+        attacker: usize,
+        defender: usize,
+        kind: MoveKind,
+        contact: Vec3,
+        kb_dir: Vec3,
+        damage: f32,
+        heavy: bool,
+    },
+    Ko {
+        victim: usize,
+        killer: usize,
+        pos: Vec3,
+        inward_dir: Vec3,
+        color: Vec3,
+    },
+}
+
+/// Squared minimum distance between two 3D line segments `[p1, q1]` and `[p2, q2]`.
+pub fn segment_distance_sq(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> f32 {
+    let d1 = q1 - p1;
+    let d2 = q2 - p2;
+    let r = p1 - p2;
+    let a = d1.dot(d1);
+    let e = d2.dot(d2);
+    let f = d2.dot(r);
+
+    let (s, t) = if a <= 1.0e-6 && e <= 1.0e-6 {
+        (0.0, 0.0)
+    } else if a <= 1.0e-6 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= 1.0e-6 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let mut s = if denom != 0.0 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s, t)
+        }
+    };
+    let c1 = p1 + d1 * s;
+    let c2 = p2 + d2 * t;
+    c1.distance_squared(c2)
+}
+
+pub fn capsules_overlap(a: Capsule, b: Capsule) -> Option<Vec3> {
+    let r = a.radius + b.radius;
+    if segment_distance_sq(a.a, a.b, b.a, b.b) <= r * r {
+        Some((a.a + a.b + b.a + b.b) * 0.25)
+    } else {
+        None
+    }
+}
+
+pub fn resolve_combat(
+    fighters: &mut [Fighter; 2],
+    avatars: [&Avatar; 2],
+    stage: &StageGeometry,
+    events: &mut Vec<CombatEvent>,
+    bursts: &mut Vec<Burst>,
+) {
+    // 1. Check attacks in both directions before applying knockback so simultaneous hits trade cleanly.
+    let mut hits: Vec<(usize, usize, MoveKind, u32, Vec3)> = Vec::new();
+    for att in 0..2 {
+        let def = 1 - att;
+        if !fighters[att].is_alive() || !fighters[def].is_vulnerable() {
+            continue;
+        }
+        let Some((kind, swing_id, hitbox)) = fighters[att].active_hitbox(avatars[att]) else {
+            continue;
+        };
+        let hurtboxes = fighters[def].hurtboxes(avatars[def]);
+        for hb in hurtboxes {
+            if let Some(contact) = capsules_overlap(hitbox, hb) {
+                hits.push((att, def, kind, swing_id, contact));
+                break;
+            }
+        }
+    }
+
+    for (att, def, kind, swing_id, contact) in hits {
+        let data = kind.data();
+        let power = fighters[att].spec.power;
+        let damage = data.damage * power;
+        let weight = fighters[def].spec.weight.max(40.0);
+        let new_pct = fighters[def].percent + damage;
+
+        // Authentic Smash knockback scaling tuned for our ~15m stage & gravity=28.
+        let kb_speed =
+            ((new_pct / 10.0 + new_pct * damage / 22.0) * (200.0 / (weight + 100.0)) * 0.58
+                + data.base_kb)
+                * (1.0 + data.kb_scale * 0.45);
+
+        let dir_x = if fighters[att].body.face_right {
+            1.0
+        } else {
+            -1.0
+        };
+        let rad = data.angle_deg.to_radians();
+        let kb_dir = Vec3::new(dir_x * rad.cos(), rad.sin(), 0.0).normalize();
+        let kb_vel = kb_dir * kb_speed;
+        let tumble = kb_speed >= 11.5;
+        let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
+
+        if fighters[def].apply_hit(swing_id, damage, kb_vel, data.hitlag, hitstun, tumble) {
+            fighters[att].hitlag = data.hitlag * 0.85;
+            fighters[att].damage_dealt += damage;
+            let heavy = matches!(kind, MoveKind::Smash) || kb_speed >= 13.5;
+            let accent = Vec3::from_array(fighters[att].spec.accent);
+            bursts.push(Burst::hit_sparks(
+                contact,
+                kb_dir,
+                if heavy { 1.4 } else { 0.75 },
+                accent,
+            ));
+            if heavy {
+                bursts.push(Burst::shockwave_flash(contact, accent, 1.35));
+            }
+            events.push(CombatEvent::Hit {
+                attacker: att,
+                defender: def,
+                kind,
+                contact,
+                kb_dir,
+                damage,
+                heavy,
+            });
+        }
+    }
+
+    // 2. Consume movement dust/ring/tumble bursts + check blast zones.
+    for idx in 0..2 {
+        let color = Vec3::from_array(fighters[idx].spec.accent);
+        if let Some((pos, dir_x, count)) = fighters[idx].burst_dust.take() {
+            bursts.push(Burst::dust(pos, dir_x, count, 1.0));
+        }
+        if let Some(pos) = fighters[idx].burst_ring.take() {
+            bursts.push(Burst::spawn_ring(pos, color));
+        }
+        if fighters[idx].burst_trail {
+            fighters[idx].burst_trail = false;
+            bursts.push(Burst::tumble_trail(
+                fighters[idx].body.position + Vec3::Y * 0.85,
+                color,
+            ));
+        }
+
+        if !fighters[idx].is_alive() {
+            continue;
+        }
+        let p = fighters[idx].body.position;
+        let b = stage.blast;
+        let ko_dir = if p.x < b.left {
+            Some(Vec3::X)
+        } else if p.x > b.right {
+            Some(Vec3::NEG_X)
+        } else if p.y < b.bottom {
+            Some(Vec3::Y)
+        } else if p.y > b.top {
+            Some(Vec3::NEG_Y)
+        } else {
+            None
+        };
+        if let Some(inward_dir) = ko_dir {
+            fighters[idx].stocks = fighters[idx].stocks.saturating_sub(1);
+            fighters[idx].action = Action::RespawnWait { timer: 0.75 };
+            fighters[idx].body.velocity = Vec3::ZERO;
+            let killer = 1 - idx;
+            fighters[killer].kos += 1;
+            let ko_pos = Vec3::new(
+                p.x.clamp(b.left + 0.4, b.right - 0.4),
+                p.y.clamp(b.bottom + 0.4, b.top - 0.4),
+                0.0,
+            );
+            bursts.push(Burst::ko_explosion(ko_pos, inward_dir, color));
+            bursts.push(Burst::shockwave_flash(ko_pos, color, 2.2));
+            events.push(CombatEvent::Ko {
+                victim: idx,
+                killer,
+                pos: ko_pos,
+                inward_dir,
+                color,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_distance_catches_crossing_and_parallel_capsules() {
+        let d0 = segment_distance_sq(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.5, -0.5, 0.0),
+            Vec3::new(0.5, 0.5, 0.0),
+        );
+        assert!(
+            d0 < 1.0e-5,
+            "crossing segments should have 0 distance: {d0}"
+        );
+        let overlap = capsules_overlap(
+            Capsule {
+                a: Vec3::ZERO,
+                b: Vec3::Y,
+                radius: 0.25,
+            },
+            Capsule {
+                a: Vec3::new(0.4, 0.5, 0.0),
+                b: Vec3::new(0.9, 0.5, 0.0),
+                radius: 0.25,
+            },
+        );
+        assert!(overlap.is_some());
+    }
+}

@@ -1,0 +1,146 @@
+// Shadow, lit geometry, emissive trims, and sky. All color here is linear HDR.
+// Comes after frame.wgsl and lighting.wgsl.
+
+struct MeshIn {
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    // Per instance: model matrix columns, then color (a <= 1 non-emissive, a > 1 emissive gain = a - 1).
+    @location(3) c0: vec4f,
+    @location(4) c1: vec4f,
+    @location(5) c2: vec4f,
+    @location(6) c3: vec4f,
+    @location(7) color: vec4f,
+}
+
+struct GroundIn {
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+}
+
+struct LitOut {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) color: vec4f,
+}
+
+struct SkyOut {
+    @builtin(position) clip: vec4f,
+    @location(0) ndc: vec2f,
+}
+
+// `occlusion` scales the ambient term only (1 = open sky).
+fn shade(world: vec3f, normal: vec3f, albedo: vec3f, occlusion: f32) -> vec3f {
+    let n = normalize(normal);
+    let light = normalize(frame.sun_dir.xyz);
+    let ndotl = max(dot(n, light), 0.0);
+    var shadow = 0.0;
+    if (ndotl > 0.0) {
+        shadow = shadow_factor(world, n);
+    }
+    let sky_fill = mix(frame.sky_abyss.rgb * 1.4 + vec3f(0.06), frame.sky_zenith.rgb * 0.75 + vec3f(0.08), n.y * 0.5 + 0.5);
+    let sun = frame.sun_color.rgb * frame.sun_dir.w * ndotl * shadow;
+    let view_dir = normalize(frame.camera_pos.xyz - world);
+    let half_dir = normalize(light + view_dir);
+    let spec = pow(max(dot(n, half_dir), 0.0), 64.0) * shadow * ndotl;
+    let rgb = albedo * (sky_fill * occlusion + sun) + frame.sun_color.rgb * spec * 0.35;
+    let dist = length(world - frame.camera_pos.xyz);
+    let fog = 1.0 - exp(-max(dist - 40.0, 0.0) * 0.006);
+    let fog_color = select(frame.sky_abyss.rgb, frame.sky_horizon.rgb * 0.8, frame.sky_horizon.w > 0.5);
+    return mix(rgb, fog_color, fog);
+}
+
+fn instance_model(in: MeshIn) -> mat4x4f {
+    return mat4x4f(in.c0, in.c1, in.c2, in.c3);
+}
+
+@vertex
+fn vs_mesh(in: MeshIn) -> LitOut {
+    let model = instance_model(in);
+    let world = model * vec4f(in.position, 1.0);
+    // Inverse transpose for a matrix with orthogonal columns: divide each by its squared length.
+    let normal_matrix = mat3x3f(
+        model[0].xyz / dot(model[0].xyz, model[0].xyz),
+        model[1].xyz / dot(model[1].xyz, model[1].xyz),
+        model[2].xyz / dot(model[2].xyz, model[2].xyz),
+    );
+    var out: LitOut;
+    out.clip = frame.view_proj * world;
+    out.world = world.xyz;
+    out.normal = normal_matrix * in.normal;
+    out.color = in.color;
+    return out;
+}
+
+@vertex
+fn vs_mesh_shadow(in: MeshIn) -> @builtin(position) vec4f {
+    return frame.light_view_proj * (instance_model(in) * vec4f(in.position, 1.0));
+}
+
+@vertex
+fn vs_ground(in: GroundIn) -> LitOut {
+    var out: LitOut;
+    out.clip = frame.view_proj * vec4f(in.position, 1.0);
+    out.world = in.position;
+    out.normal = in.normal;
+    out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_mesh(in: LitOut) -> @location(0) vec4f {
+    // Walls darken toward the street over `frame.shadow.w` units of height (0 turns
+    // it off). Roofs stay open to the sky.
+    var occlusion = 1.0;
+    if (frame.shadow.w > 0.0) {
+        let wall = 1.0 - abs(normalize(in.normal).y);
+        occlusion = mix(1.0, mix(0.45, 1.0, smoothstep(0.0, frame.shadow.w, in.world.y)), wall);
+    }
+    let emissive = max(in.color.a - 1.0, 0.0);
+    let lit = shade(in.world, in.normal, in.color.rgb, occlusion);
+    return vec4f(lit + in.color.rgb * emissive, 1.0);
+}
+
+@fragment
+fn fs_ground(in: LitOut) -> @location(0) vec4f {
+    // Lane lines on the same 1.55 m grid as the buildings, faded out before they alias.
+    let cell = in.world.xz / 1.55;
+    let width = fwidth(cell);
+    let nearest = abs(fract(cell - 0.5) - 0.5) / max(width, vec2f(1.0e-5));
+    let fade = 1.0 - smoothstep(0.2, 0.6, max(width.x, width.y));
+    let line = (1.0 - min(min(nearest.x, nearest.y), 1.0)) * fade;
+    let albedo = mix(vec3f(0.115, 0.118, 0.125), vec3f(0.30, 0.29, 0.27), line * 0.5);
+    return vec4f(shade(in.world, in.normal, albedo, 1.0), 1.0);
+}
+
+// Fullscreen triangle on the far plane. Drawn last: the depth test rejects it behind geometry.
+@vertex
+fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
+    var corners = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    let xy = corners[vi];
+    var out: SkyOut;
+    out.clip = vec4f(xy, 1.0, 1.0);
+    out.ndc = xy;
+    return out;
+}
+
+@fragment
+fn fs_sky(in: SkyOut) -> @location(0) vec4f {
+    let far = frame.inv_view_proj * vec4f(in.ndc, 1.0, 1.0);
+    let dir = normalize(far.xyz / far.w - frame.camera_pos.xyz);
+    var color = mix(frame.sky_horizon.rgb, frame.sky_zenith.rgb, pow(clamp(dir.y, 0.0, 1.0), 0.45));
+    let toward_sun = clamp(dot(dir, normalize(frame.sun_dir.xyz)), 0.0, 1.0);
+    let glow = frame.sky_zenith.w;
+    color = color + frame.sun_color.rgb * (pow(toward_sun, 2000.0) * 40.0 + pow(toward_sun, 12.0) * 0.5) * glow;
+    if (frame.sky_horizon.w > 0.5) {
+        // Grounded city: continue horizon haze below eye level.
+        color = mix(color, frame.sky_horizon.rgb * 0.8, smoothstep(0.0, -0.04, dir.y));
+    } else {
+        // Floating arena: blend smoothly down into deep twilight abyss + subtle starry shimmer.
+        let down = smoothstep(0.02, -0.35, dir.y);
+        color = mix(color, frame.sky_abyss.rgb, down);
+    }
+    return vec4f(color, 1.0);
+}

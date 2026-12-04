@@ -1,0 +1,177 @@
+//! Off-screen GPU verification & visual capture of all Arena screens:
+//! Title, Fighter Select (with 3D portraits), Fight HUD + Burst VFX, and Victory.
+
+use std::path::Path;
+
+use arena::assets_io::load_all_assets;
+use arena::fighter::STEP;
+use arena::stage::{build_epic_stage, StageGeometry};
+use arena::ui_screens::{Screen, UiAction};
+use arena::ArenaWorld;
+use glam::Vec3;
+use motor_core::Burst;
+use motor_gpu::{request_device, wgpu, Engine};
+
+const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
+
+fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    match pollster::block_on(request_device(&instance, None)) {
+        Ok((_, device, queue)) => Some((device, queue)),
+        Err(err) => {
+            if std::env::var_os("MOTOR_REQUIRE_GPU").is_some() {
+                panic!("no usable GPU: {err:#}");
+            }
+            eprintln!("skipped, no usable GPU: {err:#}");
+            None
+        }
+    }
+}
+
+fn color_target(device: &wgpu::Device) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("arena test target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TARGET_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+fn save_png(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, path: &Path) {
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let row_bytes = (WIDTH * 4).div_ceil(align) * align;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("png staging"),
+        size: row_bytes as u64 * HEIGHT as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes),
+                rows_per_image: Some(HEIGHT),
+            },
+        },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    rx.recv().unwrap().unwrap();
+    let mapped = slice.get_mapped_range().unwrap();
+    let mut rgba = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+    for row in 0..HEIGHT as usize {
+        let off = row * row_bytes as usize;
+        rgba.extend_from_slice(&mapped[off..off + WIDTH as usize * 4]);
+    }
+    drop(mapped);
+    staging.unmap();
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = std::fs::File::create(path).unwrap();
+    let mut enc = png::Encoder::new(file, WIDTH, HEIGHT);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().unwrap();
+    w.write_image_data(&rgba).unwrap();
+}
+
+#[test]
+fn render_all_arena_screens() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let stage = StageGeometry::default();
+    let scene = build_epic_stage(&stage);
+    let mut engine = pollster::block_on(Engine::new(&device, WIDTH, HEIGHT, TARGET_FORMAT, &scene))
+        .expect("engine builds");
+    let mut progress = |_: f32, _: &str| {};
+    let assets = pollster::block_on(load_all_assets(None, None, &mut progress))
+        .expect("load all arena assets");
+    let mut world =
+        ArenaWorld::build(&mut engine, &device, &queue, stage, assets).expect("build arena world");
+    assert!(world.specs.len() >= 4);
+    assert_eq!(world.portraits.len(), world.specs.len());
+
+    let tex = color_target(&device);
+    let view = tex.create_view(&Default::default());
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+
+    // 1. Title screen (warm up 30 frames for astral fire particles!).
+    for _ in 0..30 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_title.png"));
+
+    // 2. Fighter Select screen (shows all 4 VRM portraits + stats).
+    world.apply_action(UiAction::OpenSelect, &mut engine, &device, &queue);
+    assert_eq!(world.screen, Screen::Select);
+    for _ in 0..6 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_select.png"));
+
+    // 3. Fight screen with combat clash & sparks + HUD!
+    world.begin_match(&mut engine, &device, &queue, true);
+    world.fighters[0].percent = 47.0;
+    world.fighters[1].percent = 118.0;
+    world.fighters[1].stocks = 2;
+    engine.spawn_burst(
+        &queue,
+        &Burst::hit_sparks(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::X,
+            1.4,
+            Vec3::new(0.24, 0.86, 1.0),
+        ),
+    );
+    engine.spawn_burst(
+        &queue,
+        &Burst::shockwave_flash(Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.8, 0.3), 1.6),
+    );
+    for _ in 0..10 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_fight.png"));
+
+    // 4. Victory screen.
+    world.fighters[0].kos = 2;
+    world.fighters[0].damage_dealt = 248.0;
+    world.fighters[1].stocks = 0;
+    world.finish_match(0);
+    for _ in 0..60 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_victory.png"));
+}

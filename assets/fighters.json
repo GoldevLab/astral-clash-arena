@@ -1,0 +1,54 @@
+[
+  {
+    "id": "sophia",
+    "name": "SOPHIA",
+    "title": "Aether Blade",
+    "vrm": "avatars/sophia.vrm",
+    "weight": 100.0,
+    "walk_speed": 4.6,
+    "run_speed": 6.8,
+    "jump_speed": 9.6,
+    "air_accel": 8.0,
+    "power": 1.00,
+    "accent": [0.22, 0.74, 0.97]
+  },
+  {
+    "id": "kitsaki",
+    "name": "KITSAKI",
+    "title": "Crimson Fox",
+    "vrm": "avatars/kitsaki.vrm",
+    "weight": 88.0,
+    "walk_speed": 5.3,
+    "run_speed": 7.6,
+    "jump_speed": 10.2,
+    "air_accel": 9.4,
+    "power": 0.94,
+    "accent": [0.96, 0.45, 0.71]
+  },
+  {
+    "id": "nanami",
+    "name": "NANAMI",
+    "title": "Solar Sentinel",
+    "vrm": "avatars/nanami.vrm",
+    "weight": 118.0,
+    "walk_speed": 4.1,
+    "run_speed": 6.1,
+    "jump_speed": 9.2,
+    "air_accel": 7.0,
+    "power": 1.15,
+    "accent": [0.98, 0.75, 0.14]
+  },
+  {
+    "id": "nova",
+    "name": "NOVA",
+    "title": "Astral Striker",
+    "vrm": "avatars/nova.vrm",
+    "weight": 94.0,
+    "walk_speed": 4.9,
+    "run_speed": 7.2,
+    "jump_speed": 10.0,
+    "air_accel": 8.8,
+    "power": 1.04,
+    "accent": [0.65, 0.55, 0.98]
+  }
+]

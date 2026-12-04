@@ -1,0 +1,21 @@
+[package]
+name = "motor-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Windowed Motor viewer."
+
+[[bin]]
+name = "motor"
+path = "src/main.rs"
+
+[dependencies]
+motor-core = { path = "../motor-core" }
+motor-gpu = { path = "../motor-gpu" }
+anyhow.workspace = true
+env_logger.workspace = true
+glam.workspace = true
+log.workspace = true
+pollster.workspace = true
+winit.workspace = true

@@ -1,0 +1,30 @@
+// Host-shareable frame block. Offsets must match `FrameGpu` in layout.rs:
+//   0 view_proj, 64 light_view_proj, 128 inv_view_proj,
+// 192 camera_pos, 208 camera_right, 224 camera_up (world-space axes of the screen),
+// 240 sun_dir     (xyz toward the sun, w = intensity),
+// 256 sun_color,
+// 272 shadow      (texel in uv, normal offset in world units, depth bias,
+//                  height over which walls darken toward y = 0, or 0 for none),
+// 288 clock       (time, dt, depth A, depth B). View distance = B / (ndc depth + A).
+// 304 counts      (instances in this cull batch, particles, unused x2),
+// 320 planes[6]   (camera frustum), 416 light_planes[6] (shadow frustum),
+// 512 sky_horizon (rgb, w = floor_fog), 528 sky_zenith (rgb, w = sun_glow),
+// 544 sky_abyss   (rgb, w unused). Size 560.
+struct Frame {
+    view_proj: mat4x4<f32>,
+    light_view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    camera_right: vec4<f32>,
+    camera_up: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    shadow: vec4<f32>,
+    clock: vec4<f32>,
+    counts: vec4<u32>,
+    planes: array<vec4<f32>, 6>,
+    light_planes: array<vec4<f32>, 6>,
+    sky_horizon: vec4<f32>,
+    sky_zenith: vec4<f32>,
+    sky_abyss: vec4<f32>,
+}

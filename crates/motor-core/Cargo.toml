@@ -1,0 +1,12 @@
+[package]
+name = "motor-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Scene, camera, and math for the Motor renderer. No GPU types."
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+web-time.workspace = true

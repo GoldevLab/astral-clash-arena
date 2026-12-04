@@ -1,0 +1,15 @@
+[package]
+name = "motor-assets"
+description = "Loaders: VRM avatars and FBX humanoid animation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+motor-core = { path = "../motor-core" }
+anyhow.workspace = true
+glam.workspace = true
+image.workspace = true
+miniz_oxide.workspace = true
+serde_json.workspace = true

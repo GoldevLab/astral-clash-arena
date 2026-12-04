@@ -1,0 +1,131 @@
+// Skinned characters with toon shading + dynamic hit flash & player rim aura.
+// Comes after frame.wgsl and lighting.wgsl.
+
+struct SkinIn {
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+}
+
+struct CharacterOut {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+}
+
+struct ShadowOut {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+}
+
+struct CharStyle {
+    // rgb: impact flash / invuln color, a: blend weight 0..1
+    flash: vec4f,
+    // rgb: fighter team rim aura color, a: strength (0 = default sun rim only)
+    rim: vec4f,
+}
+
+// Matches `MaterialGpu` in characters.rs.
+struct Material {
+    base_color: vec4f,
+    shade_color: vec4f,
+    params: vec4f,
+}
+
+// Group 2: per-character bone palette + per-character combat style.
+@group(2) @binding(0) var<storage, read> palette: array<mat4x4f>;
+@group(2) @binding(1) var<uniform> char_style: CharStyle;
+@group(3) @binding(0) var<uniform> material: Material;
+@group(3) @binding(1) var base_tex: texture_2d<f32>;
+@group(3) @binding(2) var base_samp: sampler;
+
+const REFERENCE_EXPOSURE = 0.6;
+
+fn skin_matrix(in: SkinIn) -> mat4x4f {
+    return palette[in.joints.x] * in.weights.x
+        + palette[in.joints.y] * in.weights.y
+        + palette[in.joints.z] * in.weights.z
+        + palette[in.joints.w] * in.weights.w;
+}
+
+@vertex
+fn vs_character(in: SkinIn) -> CharacterOut {
+    let skin = skin_matrix(in);
+    let world = skin * vec4f(in.position, 1.0);
+    var out: CharacterOut;
+    out.clip = frame.view_proj * world;
+    out.world = world.xyz;
+    out.normal = (skin * vec4f(in.normal, 0.0)).xyz;
+    out.uv = in.uv;
+    return out;
+}
+
+@vertex
+fn vs_character_shadow(in: SkinIn) -> ShadowOut {
+    var out: ShadowOut;
+    out.clip = frame.light_view_proj * (skin_matrix(in) * vec4f(in.position, 1.0));
+    out.uv = in.uv;
+    return out;
+}
+
+@fragment
+fn fs_character_shadow(in: ShadowOut) {
+    if (material.params.x > 0.5) {
+        let alpha = textureSample(base_tex, base_samp, in.uv).a * material.base_color.a;
+        if (alpha < material.params.y) {
+            discard;
+        }
+    }
+}
+
+fn aces_inverse(y: vec3f) -> vec3f {
+    let a = 2.51 - 2.43 * y;
+    let b = 0.03 - 0.59 * y;
+    let c = -0.14 * y;
+    return (-b + sqrt(b * b - 4.0 * a * c)) / (2.0 * a);
+}
+
+@fragment
+fn fs_character(in: CharacterOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let texel = textureSample(base_tex, base_samp, in.uv) * material.base_color;
+    var alpha = 1.0;
+    if (material.params.x > 1.5) {
+        alpha = texel.a;
+    } else if (material.params.x > 0.5) {
+        alpha = clamp((texel.a - material.params.y) / max(fwidth(texel.a), 1.0e-4) + 0.5, 0.0, 1.0);
+        if (alpha <= 0.0) {
+            discard;
+        }
+    }
+
+    var normal = normalize(in.normal);
+    if (!front) {
+        normal = -normal;
+    }
+    let light = normalize(frame.sun_dir.xyz);
+    let view_dir = normalize(frame.camera_pos.xyz - in.world);
+
+    let facing = dot(normal, light);
+    var lit = smoothstep(-0.05, 0.12, facing);
+    if (lit > 0.0) {
+        lit = lit * shadow_factor(in.world, normal);
+    }
+
+    var color = mix(texel.rgb * material.shade_color.rgb, texel.rgb, lit);
+    let sun_tint = frame.sun_color.rgb / max(max(frame.sun_color.r, frame.sun_color.g), frame.sun_color.b);
+    let sky_tint = vec3f(0.80, 0.86, 1.0);
+    color = color * mix(sky_tint, mix(vec3f(1.0), sun_tint, 0.35), lit);
+    let fresnel = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.2);
+    let rim = fresnel * smoothstep(-0.2, 0.5, facing);
+    color = color + sun_tint * rim * 0.18;
+
+    let base_scene = aces_inverse(clamp(color, vec3f(0.0), vec3f(0.97))) / REFERENCE_EXPOSURE;
+    // Team rim aura + bright hitlag/impact flash live in HDR linear space so bloom catches them.
+    let aura = char_style.rim.rgb * (fresnel * char_style.rim.a * 1.4);
+    let flash_hdr = char_style.flash.rgb * 2.8;
+    let final_hdr = mix(base_scene + aura, flash_hdr, clamp(char_style.flash.a, 0.0, 1.0));
+    return vec4f(final_hdr, alpha);
+}

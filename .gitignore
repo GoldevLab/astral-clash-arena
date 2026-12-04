@@ -1,0 +1,7 @@
+/target/
+/target-wasm/
+/dist/
+/web/pkg/
+**/*.rs.bk
+.DS_Store
+*.log
