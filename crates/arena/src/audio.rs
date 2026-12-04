@@ -261,6 +261,64 @@ mod imp {
             }
         }
 
+        /// Layer on top of the swing whoosh when a special starts. `voice` picks the timbre
+        /// (0 blade, 1 fox, 2 sentinel, 3 striker).
+        pub fn play_special(&mut self, voice: u8) {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            let (kind, f0, f1, boom) = match voice {
+                0 => (OscillatorType::Sine, 900.0, 2400.0, 130.0),
+                1 => (OscillatorType::Sawtooth, 340.0, 820.0, 110.0),
+                2 => (OscillatorType::Square, 220.0, 440.0, 80.0),
+                _ => (OscillatorType::Triangle, 520.0, 1560.0, 100.0),
+            };
+            tone(ctx, kind, f0, f1, t, 0.22, 0.05);
+            tone(
+                ctx,
+                OscillatorType::Sine,
+                boom * 1.6,
+                boom * 0.6,
+                t,
+                0.2,
+                0.10,
+            );
+            if let Some(buf) = noise {
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Bandpass,
+                    600.0,
+                    3200.0,
+                    t,
+                    0.2,
+                    0.06,
+                );
+            }
+        }
+
+        /// A grab connecting: a short dull clap.
+        pub fn play_grab(&mut self) {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            tone(ctx, OscillatorType::Sine, 260.0, 120.0, t, 0.10, 0.09);
+            if let Some(buf) = noise {
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Lowpass,
+                    1400.0,
+                    300.0,
+                    t,
+                    0.08,
+                    0.08,
+                );
+            }
+        }
+
         pub fn play_tech(&mut self) {
             let Some((ctx, _)) = self.ensure_ctx() else {
                 return;
@@ -743,6 +801,8 @@ mod imp {
         pub fn play_dodge(&mut self) {}
         pub fn play_ledge(&mut self) {}
         pub fn play_swing(&mut self, _heavy: bool) {}
+        pub fn play_special(&mut self, _voice: u8) {}
+        pub fn play_grab(&mut self) {}
         pub fn play_tech(&mut self) {}
         pub fn play_charge(&mut self) {}
         pub fn play_lethal_hit(&mut self) {}

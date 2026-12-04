@@ -382,6 +382,8 @@ pub struct Fighter {
     pub pending_projectile: Option<ProjectileSpec>,
     /// Name of the special that just started, for the HUD popup.
     pub sfx_special: Option<&'static str>,
+    /// Set when a grab connects; the game loop consumes it to play the sound.
+    pub sfx_grab: bool,
     /// Frame counter for ambient effects.
     pub fx_tick: u32,
 
@@ -451,6 +453,7 @@ impl Fighter {
             grab_pummel: false,
             pending_projectile: None,
             sfx_special: None,
+            sfx_grab: false,
             fx_tick: 0,
             anim_time: 0.0,
             next_swing_id: 1,
@@ -519,6 +522,7 @@ impl Fighter {
         self.grab_pummel = false;
         self.pending_projectile = None;
         self.sfx_special = None;
+        self.sfx_grab = false;
         self.anim_time = 0.0;
         self.last_hit_swing = 0;
         self.last_evaded_swing = 0;
@@ -1456,6 +1460,7 @@ impl Fighter {
         self.grab_throw = None;
         self.grab_pummel = false;
         self.pummel_cd = 0.2;
+        self.sfx_grab = true;
         self.body.velocity.x = 0.0;
         self.action = Action::Idle;
         self.hitlag = 0.05;

@@ -38,7 +38,7 @@ use crate::combat::{resolve_combat, CombatEvent};
 use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
 use crate::gamepad::{GamepadManager, PadActions};
 use crate::session::Session;
-use crate::specials::{resolve_grabs, step_projectiles, Projectile};
+use crate::specials::{resolve_grabs, step_projectiles, Kit, Projectile};
 use crate::stage::{build_epic_stage, StageGeometry, StageKind};
 use crate::ui_screens::{
     build_ui, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton, TouchControl, UiAction,
@@ -787,6 +787,12 @@ impl ArenaWorld {
                                 (f.sfx_special, f.action)
                             {
                                 let facing = if f.body.face_right { 1.0 } else { -1.0 };
+                                self.sound.play_special(match f.spec.kit {
+                                    Kit::Blade => 0,
+                                    Kit::Fox => 1,
+                                    Kit::Sentinel => 2,
+                                    Kit::Striker => 3,
+                                });
                                 for burst in fx::cast(f.spec.kit, kind, f.body.position, facing) {
                                     engine.spawn_burst(queue, &burst);
                                 }
@@ -864,6 +870,11 @@ impl ArenaWorld {
                             &mut self.events,
                             &mut self.bursts,
                         );
+                        for f in &mut self.fighters {
+                            if std::mem::take(&mut f.sfx_grab) {
+                                self.sound.play_grab();
+                            }
+                        }
                         resolve_grabs(&mut self.fighters, &mut self.bursts, STEP);
                         let proj_hits = step_projectiles(
                             &mut self.projectiles,
