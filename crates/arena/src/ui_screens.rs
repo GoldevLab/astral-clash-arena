@@ -1944,8 +1944,8 @@ fn draw_controls_modal(
     let p1_lines = [
         "A / D       Move & Run",
         "W / S       Jump / Drop / Fast-Fall",
-        "J / F / Space  Attack (Jab / Tilt / Air)",
-        "Shift         Roll & Air Dodge (i-frames)",
+        "Q           Attack (Jab / Tilt / Air)",
+        "E           Roll & Air Dodge (i-frames)",
     ];
     let p2_lines = [
         "Left / Right   Move & Run",

@@ -510,16 +510,12 @@ impl ArenaWorld {
         let up1 = self.held_keys.contains(&KeyCode::KeyW)
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowUp))
             || self.is_touch_held(TouchControl::Jump);
-        let atk1 = self.just_pressed_keys.contains(&KeyCode::KeyJ)
-            || self.just_pressed_keys.contains(&KeyCode::KeyF)
-            || self.just_pressed_keys.contains(&KeyCode::Space)
+        let atk1 = self.just_pressed_keys.contains(&KeyCode::KeyQ)
             || (p1_alt
                 && (self.just_pressed_keys.contains(&KeyCode::KeyK)
                     || self.just_pressed_keys.contains(&KeyCode::Enter)))
             || self.touch_attack_pulse;
-        let atk1_held = self.held_keys.contains(&KeyCode::KeyJ)
-            || self.held_keys.contains(&KeyCode::KeyF)
-            || self.held_keys.contains(&KeyCode::Space)
+        let atk1_held = self.held_keys.contains(&KeyCode::KeyQ)
             || (p1_alt
                 && (self.held_keys.contains(&KeyCode::KeyK)
                     || self.held_keys.contains(&KeyCode::Enter)))
@@ -528,7 +524,7 @@ impl ArenaWorld {
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ArrowUp))
             || self.touch_jump_pulse)
             && !atk1;
-        let dodge1 = self.just_pressed_keys.contains(&KeyCode::ShiftLeft)
+        let dodge1 = self.just_pressed_keys.contains(&KeyCode::KeyE)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
             || self.touch_dodge_pulse;
         let k1 = Input {
