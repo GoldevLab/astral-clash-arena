@@ -1945,7 +1945,7 @@ fn draw_controls_modal(
         "A / D       Move & Run",
         "W / S       Jump / Drop / Fast-Fall",
         "Q           Attack (Jab / Tilt / Air)",
-        "E           Roll & Air Dodge (i-frames)",
+        "E           Shield (hold) / Roll (E + dir)",
     ];
     let p2_lines = [
         "Left / Right   Move & Run",

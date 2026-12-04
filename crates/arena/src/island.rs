@@ -248,7 +248,7 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
     let island_instance = mesh_instance(&island, Mat4::IDENTITY, Vec4::new(1.0, 1.0, 1.0, 1.0));
     let glow_instance = mesh_instance(&glow, Mat4::IDENTITY, Vec4::new(1.1, 1.2, 1.5, 1.7));
 
-    let emitters = vec![
+    let mut emitters = vec![
         // Pollen and light motes drifting over the deck.
         Emitter::motes(
             Vec3::new(0.0, 1.6, -1.0),
@@ -271,6 +271,10 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
             40,
         ),
     ];
+    // Waterfalls spilling off the rim of the deck into the cloud sea.
+    emitters.push(waterfall(Vec3::new(-7.6, -0.2, 2.4), 0.25, 80));
+    emitters.push(waterfall(Vec3::new(4.9, -0.4, 3.3), 0.3, 90));
+    emitters.push(waterfall(Vec3::new(8.1, -0.3, -0.9), 0.2, 60));
 
     Scene {
         cube,
@@ -316,6 +320,30 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
         },
         emitters,
         shadow_bounds: Some(Vec4::new(0.0, -2.0, -2.0, 13.5)),
+    }
+}
+
+/// A falling sheet of water: streaks of pale light that fall off a rim and fade into the mist.
+fn waterfall(origin: Vec3, radius: f32, count: u32) -> Emitter {
+    Emitter {
+        origin,
+        radius,
+        velocity: Vec3::new(0.0, -1.2, 0.0),
+        speed_jitter: 0.35,
+        force: Vec3::new(0.0, -7.5, 0.0),
+        drag: 0.08,
+        life: 1.6,
+        size_start: 0.11,
+        size_end: 0.2,
+        stretch: 0.6,
+        turbulence: 0.12,
+        emissive: 2.2,
+        opacity: 0.9,
+        breakup: 0.35,
+        bounce: 0.0,
+        color_start: Vec3::new(0.82, 0.94, 1.0),
+        color_end: Vec3::new(0.55, 0.78, 1.0),
+        count,
     }
 }
 

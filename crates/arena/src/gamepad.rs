@@ -80,6 +80,7 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
     let attack_held = held(1) || held(2);
     let jump = (edge(0) || edge(3) || edge(12) || stick_jump_edge) && !attack;
     let dodge = edge(4) || edge(5) || edge(6) || edge(7);
+    let shield = held(4) || held(5) || held(6) || held(7);
 
     let confirm = edge(0) || edge(9);
     let cancel = edge(1) || edge(8);
@@ -101,6 +102,7 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
             attack,
             attack_held,
             dodge,
+            shield,
         },
         confirm,
         cancel,

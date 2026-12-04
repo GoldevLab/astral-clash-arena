@@ -495,6 +495,7 @@ impl ArenaWorld {
                 attack: kbd.attack || pad.input.attack,
                 attack_held: kbd.attack_held || pad.input.attack_held,
                 dodge: kbd.dodge || pad.input.dodge,
+                shield: kbd.shield || pad.input.shield,
             }
         };
 
@@ -524,6 +525,8 @@ impl ArenaWorld {
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ArrowUp))
             || self.touch_jump_pulse)
             && !atk1;
+        let shield1 = self.held_keys.contains(&KeyCode::KeyE)
+            || (p1_alt && self.held_keys.contains(&KeyCode::ShiftRight));
         let dodge1 = self.just_pressed_keys.contains(&KeyCode::KeyE)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
             || self.touch_dodge_pulse;
@@ -535,6 +538,7 @@ impl ArenaWorld {
             attack: atk1,
             attack_held: atk1_held,
             dodge: dodge1,
+            shield: shield1,
         };
         let i1 = merge(k1, pad0);
 
@@ -550,6 +554,9 @@ impl ArenaWorld {
             let atk2_held =
                 self.held_keys.contains(&KeyCode::KeyK) || self.held_keys.contains(&KeyCode::Enter);
             let jump2 = self.just_pressed_keys.contains(&KeyCode::ArrowUp) && !atk2;
+            let shield2 = self.held_keys.contains(&KeyCode::ShiftRight)
+                || self.held_keys.contains(&KeyCode::Slash)
+                || self.held_keys.contains(&KeyCode::ControlRight);
             let dodge2 = self.just_pressed_keys.contains(&KeyCode::ShiftRight)
                 || self.just_pressed_keys.contains(&KeyCode::Slash)
                 || self.just_pressed_keys.contains(&KeyCode::ControlRight);
@@ -561,6 +568,7 @@ impl ArenaWorld {
                 attack: atk2,
                 attack_held: atk2_held,
                 dodge: dodge2,
+                shield: shield2,
             };
             merge(k2, pad1)
         };

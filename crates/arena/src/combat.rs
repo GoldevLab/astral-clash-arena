@@ -178,6 +178,26 @@ pub fn resolve_combat(
     }
 
     for (att, def, kind, swing_id, contact) in hits {
+        if fighters[def].is_shielding() {
+            let push = if fighters[att].body.face_right {
+                1.0
+            } else {
+                -1.0
+            };
+            let shield_damage = kind.data().damage * fighters[att].spec.power;
+            let broke = fighters[def].absorb_shield_hit(swing_id, shield_damage, push);
+            let accent = Vec3::from_array(fighters[def].spec.accent);
+            bursts.push(Burst::hit_sparks(
+                contact,
+                Vec3::new(push, 0.25, 0.0).normalize(),
+                0.6,
+                accent,
+            ));
+            if broke {
+                bursts.push(Burst::shockwave_flash(contact, accent, 1.3));
+            }
+            continue;
+        }
         let data = kind.data();
         let charge = if matches!(kind, MoveKind::Smash) {
             fighters[att].attack_charge

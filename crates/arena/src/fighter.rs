@@ -25,6 +25,12 @@ const DODGE_DURATION: f32 = 0.34;
 const DODGE_IFRAME_START: f32 = 0.02;
 const DODGE_IFRAME_END: f32 = 0.24;
 const SMASH_CHARGE_MAX: f32 = 0.65;
+/// Shield durability; hits drain it, it regenerates when released.
+const SHIELD_MAX: f32 = 100.0;
+const SHIELD_REGEN: f32 = 10.0;
+const SHIELD_DRAIN: f32 = 2.2;
+/// A broken shield comes back once it has regenerated this far.
+const SHIELD_RECOVER: f32 = 35.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FighterSpec {
@@ -68,6 +74,8 @@ pub struct Input {
     pub attack: bool,
     pub attack_held: bool,
     pub dodge: bool,
+    /// Held shield button. Shield while grounded; with a direction it rolls instead.
+    pub shield: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,6 +299,11 @@ pub struct Fighter {
     buf_attack: f32,
     buf_jump: f32,
     buf_dodge: f32,
+    shielding: bool,
+    shield_hp: f32,
+    shield_broken: bool,
+    shield_wish_prev: f32,
+    shield_pulse: f32,
     fast_fall_sparked: bool,
 
     anim_time: f32,
@@ -345,6 +358,11 @@ impl Fighter {
             buf_attack: 0.0,
             buf_jump: 0.0,
             buf_dodge: 0.0,
+            shielding: false,
+            shield_hp: SHIELD_MAX,
+            shield_broken: false,
+            shield_wish_prev: 0.0,
+            shield_pulse: 0.0,
             fast_fall_sparked: false,
             anim_time: 0.0,
             next_swing_id: 1,
@@ -399,6 +417,11 @@ impl Fighter {
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
+        self.shielding = false;
+        self.shield_hp = SHIELD_MAX;
+        self.shield_broken = false;
+        self.shield_wish_prev = 0.0;
+        self.shield_pulse = 0.0;
         self.fast_fall_sparked = false;
         self.anim_time = 0.0;
         self.last_hit_swing = 0;
@@ -477,7 +500,9 @@ impl Fighter {
         // Buffer edge inputs for 0.12s (~7 frames) so hits/jumps queued during landing or hitlag fire cleanly.
         const INPUT_BUFFER: f32 = 0.12;
         if allow_control {
-            if input.dodge {
+            // A grounded press without a direction is a shield tap, so it is not buffered as a roll.
+            let shield_tap = self.body.grounded && input.move_x.abs() < 0.01 && !input.down;
+            if input.dodge && !shield_tap {
                 self.buf_dodge = INPUT_BUFFER;
             }
             if input.attack {
@@ -746,9 +771,45 @@ impl Fighter {
             Action::Attack { .. } | Action::ChargeSmash { .. }
         );
         let can_act = !in_stun && !in_attack && !in_dodge && !in_land && !in_charge;
-        let wish = input.move_x.clamp(-1.0, 1.0);
-        let want_dodge = input.dodge || self.buf_dodge > 0.0;
-        let want_attack = input.attack || self.buf_attack > 0.0;
+        let wish_raw = input.move_x.clamp(-1.0, 1.0);
+        let was_shielding = self.shielding;
+        let flick = wish_raw != 0.0 && self.shield_wish_prev == 0.0;
+        self.shield_wish_prev = wish_raw;
+        let mut shield_ok = self.body.grounded
+            && !self.shield_broken
+            && self.shield_hp > 0.0
+            && input.shield
+            && !in_stun
+            && !in_attack
+            && !in_dodge
+            && !in_land
+            && !in_charge;
+        // E pressed with a direction (or with down) is a roll, not a shield.
+        if input.dodge && self.body.grounded && (wish_raw != 0.0 || input.down) {
+            shield_ok = false;
+        }
+        // Holding the shield and flicking the stick rolls that way.
+        let roll_from_shield = was_shielding && flick && self.body.grounded;
+        if roll_from_shield {
+            shield_ok = false;
+        }
+        self.shielding = shield_ok;
+        let wish = if shield_ok { 0.0 } else { wish_raw };
+        if shield_ok {
+            self.shield_pulse -= dt;
+            if self.shield_pulse <= 0.0 {
+                self.shield_pulse = 0.4;
+                self.burst_ring = Some(self.body.position + Vec3::Y * 0.9);
+            }
+        } else {
+            self.shield_hp = (self.shield_hp + SHIELD_REGEN * dt).min(SHIELD_MAX);
+            if self.shield_broken && self.shield_hp >= SHIELD_RECOVER {
+                self.shield_broken = false;
+            }
+        }
+        let roll_press = input.dodge && (!self.body.grounded || wish_raw != 0.0 || input.down);
+        let want_dodge = roll_press || roll_from_shield || self.buf_dodge > 0.0;
+        let want_attack = (input.attack || self.buf_attack > 0.0) && !shield_ok;
         let want_jump = input.jump || self.buf_jump > 0.0;
 
         // Initiate dodge (roll on ground or directional air-dodge).
@@ -1158,6 +1219,41 @@ impl Fighter {
         } else {
             Action::Hitstun { timer: hitstun }
         };
+        self.anim_time = 0.0;
+        true
+    }
+
+    pub fn is_shielding(&self) -> bool {
+        self.shielding
+    }
+
+    /// Shield durability as `0..=1`.
+    pub fn shield_fraction(&self) -> f32 {
+        (self.shield_hp / SHIELD_MAX).clamp(0.0, 1.0)
+    }
+
+    /// Takes a hit on the shield: no percent damage, a small push, and the shield drains.
+    /// Returns true when the shield breaks; the fighter is then stunned and must wait to recover.
+    pub fn absorb_shield_hit(&mut self, swing_id: u32, damage: f32, push_dir_x: f32) -> bool {
+        if swing_id == self.last_hit_swing {
+            return false;
+        }
+        self.last_hit_swing = swing_id;
+        self.shield_hp = (self.shield_hp - damage * SHIELD_DRAIN - 1.0).max(0.0);
+        self.body.velocity.x += push_dir_x * 2.2;
+        self.flash_timer = 0.05;
+        if self.shield_hp > 0.0 {
+            return false;
+        }
+        self.shield_broken = true;
+        self.shielding = false;
+        self.body.velocity = Vec3::new(push_dir_x * 5.5, 6.0, 0.0);
+        self.body.grounded = false;
+        self.body.on_platform = false;
+        self.buf_attack = 0.0;
+        self.buf_jump = 0.0;
+        self.buf_dodge = 0.0;
+        self.action = Action::Hitstun { timer: 0.9 };
         self.anim_time = 0.0;
         true
     }
@@ -2231,5 +2327,92 @@ mod tests {
             f.body.position
         );
         assert!(f.body.position.y > -0.6);
+    }
+
+    fn shield_fighter() -> (Fighter, StageGeometry) {
+        let avatar = dummy_avatar();
+        let stage = StageGeometry::default();
+        let f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        (f, stage)
+    }
+
+    #[test]
+    fn holding_shield_stops_movement_and_tap_without_direction_does_not_roll() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = shield_fighter();
+        let hold = Input {
+            shield: true,
+            ..Input::default()
+        };
+        for _ in 0..20 {
+            f.step(&avatar, &clips, &stage, hold, STEP, true);
+        }
+        assert!(f.is_shielding());
+        assert!(!matches!(f.action, Action::Dodge { .. }));
+        let x = f.body.position.x;
+        let press = Input {
+            shield: true,
+            dodge: true,
+            ..Input::default()
+        };
+        f.step(&avatar, &clips, &stage, press, STEP, true);
+        assert!(f.is_shielding(), "E press alone keeps the shield up");
+        assert!(!matches!(f.action, Action::Dodge { .. }));
+        assert!((f.body.position.x - x).abs() < 0.01);
+    }
+
+    #[test]
+    fn shield_roll_needs_a_direction() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = shield_fighter();
+        let hold = Input {
+            shield: true,
+            ..Input::default()
+        };
+        for _ in 0..10 {
+            f.step(&avatar, &clips, &stage, hold, STEP, true);
+        }
+        let flick = Input {
+            shield: true,
+            move_x: 1.0,
+            ..Input::default()
+        };
+        f.step(&avatar, &clips, &stage, flick, STEP, true);
+        assert!(matches!(f.action, Action::Dodge { air: false, .. }));
+    }
+
+    #[test]
+    fn shield_absorbs_damage_without_percent_and_breaks_when_drained() {
+        let (mut f, _stage) = shield_fighter();
+        f.shielding = true;
+        assert!(!f.absorb_shield_hit(3, 10.0, 1.0));
+        assert_eq!(f.percent, 0.0);
+        assert!(f.shield_fraction() < 1.0);
+        assert!(!matches!(f.action, Action::Hitstun { .. }));
+        assert!(f.absorb_shield_hit(4, 500.0, 1.0));
+        assert!(matches!(f.action, Action::Hitstun { .. }));
+        assert!(f.shield_broken);
+        assert!(!f.is_shielding());
+    }
+
+    #[test]
+    fn shield_regenerates_after_release() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = shield_fighter();
+        f.shield_hp = 50.0;
+        // 0.5 -> 1.0 at 10 per second takes 5 seconds.
+        for _ in 0..360 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(f.shield_fraction() > 0.99, "got {}", f.shield_fraction());
     }
 }
