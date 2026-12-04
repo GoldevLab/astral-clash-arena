@@ -123,6 +123,12 @@
       text-align: left;
     }
     #error-box strong { color: #ff7e96; display: block; margin-bottom: 6px; }
+    #error-box code {
+      background: rgba(255, 255, 255, 0.08);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 12.5px;
+    }
     #install-btn {
       position: fixed;
       top: 14px;
@@ -195,10 +201,17 @@
     window.__arenaError = (msg) => {
       loader.classList.remove("hidden");
       errorBox.style.display = "block";
+      const isDesktopLinux =
+        /Linux/i.test(navigator.userAgent || "") &&
+        !/Android/i.test(navigator.userAgent || "");
+      const linuxHint = isDesktopLinux
+        ? "<br><br><strong>Linux Chrome / Chromium tip:</strong>Check <code>chrome://gpu</code>. If Vulkan or WebGPU is disabled, remove <code>--disable-features=Vulkan</code> from <code>~/.config/chrome-flags.conf</code> (or <code>chromium-flags.conf</code>), add <code>--enable-features=Vulkan</code> (or enable <code>chrome://flags/#enable-vulkan</code>), and fully restart the browser."
+        : "";
       errorBox.innerHTML =
         "<strong>WebGPU Initialization Failed</strong>" +
         String(msg).replace(/</g, "&lt;") +
-        "<br><br>Ensure you are running a WebGPU-enabled browser (Chrome 113+, Edge 113+, or Chromium with Vulkan/WebGPU enabled).";
+        "<br><br>Ensure you are running a WebGPU-enabled browser (Chrome 113+, Edge 113+, or Chromium with Vulkan/WebGPU enabled)." +
+        linuxHint;
       statusEl.textContent = "Unable to start WebGPU renderer.";
     };
 
@@ -247,12 +260,28 @@
       installBtn.style.display = "none";
     });
 
+    async function requestBestAdapter() {
+      const attempts = [
+        { powerPreference: "high-performance" },
+        undefined,
+        { powerPreference: "low-power" },
+        { forceFallbackAdapter: true },
+      ];
+      for (const opts of attempts) {
+        try {
+          const adapter = await navigator.gpu.requestAdapter(opts);
+          if (adapter) return adapter;
+        } catch (_) {}
+      }
+      return null;
+    }
+
     async function boot() {
       if (!("gpu" in navigator)) {
         window.__arenaError("navigator.gpu is unavailable in this browser.");
         return;
       }
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+      const adapter = await requestBestAdapter();
       if (!adapter) {
         window.__arenaError("No compatible WebGPU GPU adapter found.");
         return;

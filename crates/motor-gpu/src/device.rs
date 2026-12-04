@@ -1,35 +1,69 @@
 use std::sync::Arc;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 
-/// Core WebGPU device on the fastest adapter. No optional features: everything this
-/// renderer uses (compute, storage buffers, indirect draw) is in the core set.
+/// Core WebGPU device on the fastest compatible adapter. No optional features:
+/// everything this renderer uses (compute, storage buffers, indirect draw) is in
+/// the core set.
 ///
 /// Pass the surface when there is one so the adapter is one that can present to it.
 pub async fn request_device(
     instance: &wgpu::Instance,
     compatible: Option<&wgpu::Surface<'_>>,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: compatible,
-            force_fallback_adapter: false,
-            ..Default::default()
-        })
-        .await
-        .context("no WebGPU/GPU adapter available")?;
-
-    let info = adapter.get_info();
-    let downlevel = adapter.get_downlevel_capabilities().flags;
     let needed = wgpu::DownlevelFlags::COMPUTE_SHADERS | wgpu::DownlevelFlags::INDIRECT_EXECUTION;
-    if !downlevel.contains(needed) {
-        bail!(
-            "{} ({:?}) cannot run compute or indirect draws",
-            info.name,
-            info.backend
-        );
+    let attempts = [
+        (
+            "high-performance",
+            wgpu::PowerPreference::HighPerformance,
+            false,
+        ),
+        ("default", wgpu::PowerPreference::None, false),
+        ("low-power", wgpu::PowerPreference::LowPower, false),
+        ("fallback", wgpu::PowerPreference::None, true),
+    ];
+
+    let mut selected: Option<(wgpu::Adapter, wgpu::AdapterInfo)> = None;
+    let mut last_err: Option<String> = None;
+
+    for (label, power_preference, force_fallback_adapter) in attempts {
+        match instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference,
+                compatible_surface: compatible,
+                force_fallback_adapter,
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(adapter) => {
+                let info = adapter.get_info();
+                let downlevel = adapter.get_downlevel_capabilities().flags;
+                if downlevel.contains(needed) {
+                    selected = Some((adapter, info));
+                    break;
+                }
+                let reason = format!(
+                    "{label}: {} ({:?}) lacks compute or indirect draw support",
+                    info.name, info.backend
+                );
+                log::warn!("{reason}");
+                last_err = Some(reason);
+            }
+            Err(err) => {
+                let reason = format!("{label}: {err}");
+                log::debug!("adapter probe failed ({reason})");
+                last_err = Some(reason);
+            }
+        }
     }
+
+    let (adapter, info) = selected.ok_or_else(|| {
+        anyhow::anyhow!(
+            "no compatible WebGPU/GPU adapter available ({})",
+            last_err.as_deref().unwrap_or("none found")
+        )
+    })?;
 
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
