@@ -310,26 +310,28 @@ impl Burst {
         }
     }
 
-    /// Ground / jump / landing dust puff.
+    /// Ground / jump / landing dust puff. Soft white clouds that hang behind the feet,
+    /// in the style of Smash Bros. dash smoke. Keep `emissive` at 0 so they draw as
+    /// opaque puffs instead of additive sparks.
     pub fn dust(origin: Vec3, dir_x: f32, count: u32, scale: f32) -> Self {
         Self {
-            origin,
-            radius: 0.18 * scale,
-            velocity: Vec3::new(dir_x * 1.4, 0.7, 0.0),
-            speed_jitter: 1.1 * scale,
-            force: Vec3::new(0.0, 0.6, 0.0),
-            drag: 3.4,
-            life: 0.42,
-            size_start: 0.22 * scale,
-            size_end: 0.72 * scale,
+            origin: origin + Vec3::new(0.0, 0.08, 0.0),
+            radius: 0.32 * scale,
+            velocity: Vec3::new(dir_x * 2.4, 1.35, 0.0),
+            speed_jitter: 1.5 * scale,
+            force: Vec3::new(0.0, 1.6, 0.0),
+            drag: 2.4,
+            life: 0.62,
+            size_start: 0.45 * scale,
+            size_end: 1.45 * scale,
             stretch: 0.0,
-            turbulence: 1.2,
+            turbulence: 1.8,
             emissive: 0.0,
-            opacity: 0.38,
+            opacity: 0.72,
             breakup: 0.0,
             bounce: 0.0,
-            color_start: Vec3::new(0.55, 0.52, 0.50),
-            color_end: Vec3::new(0.32, 0.31, 0.34),
+            color_start: Vec3::new(1.0, 1.0, 1.0),
+            color_end: Vec3::new(0.82, 0.84, 0.88),
             count,
         }
     }

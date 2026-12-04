@@ -257,6 +257,29 @@ fn render_all_arena_screens() {
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_fx.png"));
 
+    // 3b2. Smash-style run dust on the quieter sanctum stage: a dash-start cloud
+    // plus a trail of smaller puffs along the deck.
+    world.apply_action(UiAction::CycleStage, &mut engine, &device, &queue);
+    assert_eq!(world.stage.kind, StageKind::Sanctum);
+    world.begin_match(&mut engine, &device, &queue, true);
+    for _ in 0..30 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    engine.spawn_burst(
+        &queue,
+        &Burst::dust(Vec3::new(-2.5, 0.05, 0.0), -1.0, 10, 1.6),
+    );
+    for i in 0..6 {
+        let x = -1.4 + i as f32 * 0.9;
+        engine.spawn_burst(&queue, &Burst::dust(Vec3::new(x, 0.05, 0.0), -1.0, 3, 0.95));
+    }
+    for _ in 0..8 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_dust.png"));
+
     // 3c. The other two fighters, mid-fight.
     world.p1_pick = 2;
     world.p2_pick = 3;

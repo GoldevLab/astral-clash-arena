@@ -354,7 +354,9 @@ pub fn resolve_combat(
     for idx in 0..2 {
         let color = Vec3::from_array(fighters[idx].spec.accent);
         if let Some((pos, dir_x, count)) = fighters[idx].burst_dust.take() {
-            bursts.push(Burst::dust(pos, dir_x, count, 1.0));
+            // Bigger clouds for dash starts / skids (count >= 5); quieter trail puffs otherwise.
+            let scale = if count >= 5 { 1.35 } else { 0.85 };
+            bursts.push(Burst::dust(pos, dir_x, count, scale));
         }
         let kit = fighters[idx].spec.kit;
         if let Some(pos) = fighters[idx].burst_ring.take() {

@@ -384,6 +384,8 @@ pub struct Fighter {
     pub sfx_special: Option<&'static str>,
     /// Set when a grab connects; the game loop consumes it to play the sound.
     pub sfx_grab: bool,
+    /// Seconds until the next puff of running dust.
+    run_dust_cd: f32,
     /// Frame counter for ambient effects.
     pub fx_tick: u32,
 
@@ -454,6 +456,7 @@ impl Fighter {
             pending_projectile: None,
             sfx_special: None,
             sfx_grab: false,
+            run_dust_cd: 0.0,
             fx_tick: 0,
             anim_time: 0.0,
             next_swing_id: 1,
@@ -1126,7 +1129,9 @@ impl Fighter {
                 self.spec.air_accel
             };
             let follow = 1.0 - (-response * dt).exp();
+            let vx_before = self.body.velocity.x;
             self.body.velocity.x += (target_speed - self.body.velocity.x) * follow;
+            self.running_dust(vx_before, wish, dt);
 
             // Drop through platform.
             if self.body.grounded && self.body.on_platform && input.down {
@@ -1479,6 +1484,31 @@ impl Fighter {
     /// Ends being held (thrown, broken out, or the grabber is gone).
     pub fn release_grab(&mut self) {
         self.grabbed_timer = 0.0;
+    }
+
+    /// Dust kicked up behind the feet: a puff when a run starts, a skid when reversing at speed,
+    /// and a steady trail of small puffs while running fast.
+    fn running_dust(&mut self, vx_before: f32, wish: f32, dt: f32) {
+        self.run_dust_cd -= dt;
+        if !self.body.grounded || self.burst_dust.is_some() {
+            return;
+        }
+        let vx = self.body.velocity.x;
+        let run_start = wish.abs() > 0.7 && vx_before.abs() < 1.2 && vx.abs() > 1.2;
+        let skid = wish != 0.0 && vx_before * wish < 0.0 && vx_before.abs() > 3.0;
+        if run_start || skid {
+            let dir = if skid {
+                vx_before.signum()
+            } else {
+                -wish.signum()
+            };
+            self.burst_dust = Some((self.body.position, dir, if skid { 7 } else { 5 }));
+            self.run_dust_cd = 0.12;
+        } else if vx.abs() > self.spec.walk_speed * 1.15 && self.run_dust_cd <= 0.0 {
+            let fast = (vx.abs() / self.spec.run_speed.max(0.1)).clamp(0.0, 1.0);
+            self.burst_dust = Some((self.body.position, -vx.signum(), 1 + (fast * 2.0) as u32));
+            self.run_dust_cd = 0.075;
+        }
     }
 
     pub fn is_shielding(&self) -> bool {
@@ -2010,6 +2040,50 @@ mod tests {
             "double jump should clear platform height: {peak}"
         );
         assert!(f.body.grounded);
+    }
+
+    #[test]
+    fn running_kicks_up_dust_behind_the_feet() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        let run = Input {
+            move_x: 1.0,
+            ..Default::default()
+        };
+        let mut puffs = Vec::new();
+        for _ in 0..90 {
+            f.step(&avatar, &clips, &stage, run, STEP, true);
+            if let Some((_, dir, count)) = f.burst_dust.take() {
+                puffs.push((dir, count));
+            }
+        }
+        assert!(
+            puffs.len() >= 5,
+            "a steady trail of puffs, got {}",
+            puffs.len()
+        );
+        // The opening run-start puff and the trail kick dust behind the feet (left when
+        // running right). Later frames may skid at a stage edge; those use a different count.
+        assert_eq!(puffs[0], (-1.0, 5));
+        assert!(
+            puffs.iter().filter(|(_, c)| *c <= 2).all(|(d, _)| *d < 0.0),
+            "trail puffs go behind: {puffs:?}"
+        );
+        // Standing still leaves no dust.
+        for _ in 0..60 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        f.burst_dust = None;
+        f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        assert!(f.burst_dust.is_none());
     }
 
     #[test]
