@@ -103,8 +103,8 @@ impl CameraRig {
 
     /// Hero angle framing the victorious fighter cleanly on the right of the results panel.
     pub fn update_victory(&mut self, winner_pos: Vec3, dt: f32) {
-        let target_look = winner_pos + Vec3::new(-0.55, 1.05, 0.0);
-        let target_eye = winner_pos + Vec3::new(-0.20, 1.32, 3.8);
+        let target_look = winner_pos + Vec3::new(-0.35, 1.02, 0.0);
+        let target_eye = winner_pos + Vec3::new(-0.14, 1.26, 3.35);
         let follow = 1.0 - (-4.5 * dt).exp();
         self.look = self.look.lerp(target_look, follow);
         self.eye = self.eye.lerp(target_eye, follow);

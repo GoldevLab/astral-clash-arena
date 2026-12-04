@@ -17,6 +17,7 @@ pub enum CombatEvent {
         kb_dir: Vec3,
         damage: f32,
         heavy: bool,
+        meteor: bool,
     },
     Ko {
         victim: usize,
@@ -136,6 +137,15 @@ pub fn resolve_combat(
         if fighters[def].apply_hit(swing_id, damage, kb_vel, data.hitlag, hitstun, tumble) {
             fighters[att].hitlag = data.hitlag * 0.85;
             fighters[att].damage_dealt += damage;
+            if fighters[att].combo_timer > 0.0 {
+                fighters[att].combo_hits = fighters[att].combo_hits.saturating_add(1);
+            } else {
+                fighters[att].combo_hits = 1;
+            }
+            fighters[att].combo_timer = 1.65;
+            fighters[def].combo_hits = 0;
+            fighters[def].combo_timer = 0.0;
+            let meteor = matches!(kind, MoveKind::Dair) && data.angle_deg < 0.0 && eff_angle < 0.0;
             let heavy = matches!(kind, MoveKind::Smash | MoveKind::Dair) || kb_speed >= 13.5;
             let accent = Vec3::from_array(fighters[att].spec.accent);
             bursts.push(Burst::hit_sparks(
@@ -155,6 +165,7 @@ pub fn resolve_combat(
                 kb_dir,
                 damage,
                 heavy,
+                meteor,
             });
         }
     }
@@ -196,6 +207,8 @@ pub fn resolve_combat(
             fighters[idx].stocks = fighters[idx].stocks.saturating_sub(1);
             fighters[idx].action = Action::RespawnWait { timer: 0.75 };
             fighters[idx].body.velocity = Vec3::ZERO;
+            fighters[idx].combo_hits = 0;
+            fighters[idx].combo_timer = 0.0;
             let killer = 1 - idx;
             fighters[killer].kos += 1;
             let ko_pos = Vec3::new(

@@ -252,6 +252,9 @@ pub struct Fighter {
     pub damage_dealt: f32,
     pub kos: u32,
     pub peak_percent: f32,
+    pub combo_hits: u32,
+    pub combo_timer: f32,
+    ledge_cooldown: f32,
 
     anim_time: f32,
     next_swing_id: u32,
@@ -266,10 +269,13 @@ pub struct Fighter {
     pub world: Vec<Mat4>,
     pub palette: Vec<Mat4>,
 
-    // One-frame VFX triggers consumed by the match loop.
+    // One-frame VFX & audio triggers consumed by the match loop.
     pub burst_dust: Option<(Vec3, f32, u32)>,
     pub burst_ring: Option<Vec3>,
     pub burst_trail: bool,
+    pub sfx_jump: Option<bool>,
+    pub sfx_dodge: bool,
+    pub sfx_ledge: bool,
 }
 
 impl Fighter {
@@ -289,6 +295,9 @@ impl Fighter {
             damage_dealt: 0.0,
             kos: 0,
             peak_percent: 0.0,
+            combo_hits: 0,
+            combo_timer: 0.0,
+            ledge_cooldown: 0.0,
             anim_time: 0.0,
             next_swing_id: 1,
             last_hit_swing: 0,
@@ -304,6 +313,9 @@ impl Fighter {
             burst_dust: None,
             burst_ring: None,
             burst_trail: false,
+            sfx_jump: None,
+            sfx_dodge: false,
+            sfx_ledge: false,
         })
     }
 
@@ -322,12 +334,18 @@ impl Fighter {
         self.damage_dealt = 0.0;
         self.kos = 0;
         self.peak_percent = 0.0;
+        self.combo_hits = 0;
+        self.combo_timer = 0.0;
+        self.ledge_cooldown = 0.0;
         self.anim_time = 0.0;
         self.last_hit_swing = 0;
         self.springs.reset();
         self.burst_dust = None;
         self.burst_ring = None;
         self.burst_trail = false;
+        self.sfx_jump = None;
+        self.sfx_dodge = false;
+        self.sfx_ledge = false;
     }
 
     pub fn is_alive(&self) -> bool {
@@ -359,12 +377,24 @@ impl Fighter {
         self.burst_dust = None;
         self.burst_ring = None;
         self.burst_trail = false;
+        self.sfx_jump = None;
+        self.sfx_dodge = false;
+        self.sfx_ledge = false;
 
         if self.invuln > 0.0 {
             self.invuln = (self.invuln - dt).max(0.0);
         }
         if self.flash_timer > 0.0 {
             self.flash_timer = (self.flash_timer - dt).max(0.0);
+        }
+        if self.ledge_cooldown > 0.0 {
+            self.ledge_cooldown = (self.ledge_cooldown - dt).max(0.0);
+        }
+        if self.combo_timer > 0.0 {
+            self.combo_timer = (self.combo_timer - dt).max(0.0);
+            if self.combo_timer <= 0.0 {
+                self.combo_hits = 0;
+            }
         }
         if self.hitlag > 0.0 {
             self.hitlag = (self.hitlag - dt).max(0.0);
@@ -518,6 +548,7 @@ impl Fighter {
             }
             self.action = Action::Dodge { timer: 0.0, air };
             self.anim_time = 0.0;
+            self.sfx_dodge = true;
         } else if can_act && input.attack {
             let kind = if !self.body.grounded {
                 if input.down {
@@ -590,6 +621,7 @@ impl Fighter {
                     self.action = Action::Jump;
                     self.anim_time = 0.0;
                     self.burst_dust = Some((self.body.position, -wish, 7));
+                    self.sfx_jump = Some(false);
                 } else if self.body.air_jumps > 0 {
                     self.body.air_jumps -= 1;
                     self.body.velocity.y = self.spec.jump_speed * 0.94;
@@ -599,6 +631,7 @@ impl Fighter {
                     self.action = Action::DoubleJump;
                     self.anim_time = 0.0;
                     self.burst_ring = Some(self.body.position);
+                    self.sfx_jump = Some(true);
                 }
             }
         } else if in_dodge {
@@ -699,6 +732,41 @@ impl Fighter {
                     self.action = Action::Land { timer: 0.09 };
                     self.anim_time = 0.0;
                     self.burst_dust = Some((self.body.position, 0.0, 6));
+                }
+            } else if !self.body.grounded
+                && !in_stun
+                && !in_attack
+                && self.ledge_cooldown <= 0.0
+                && self.body.velocity.y < 2.2
+                && self.body.position.y >= -0.95
+                && self.body.position.y <= 0.15
+            {
+                // Automatic Ledge Vault / Corner Recovery when hugging either deck edge from below.
+                let min_x = stage.main_floor.min_x;
+                let max_x = stage.main_floor.max_x;
+                let snap = if (self.body.position.x - min_x).abs() < 0.65
+                    && self.body.position.x <= min_x + 0.18
+                {
+                    Some((min_x, 1.0_f32))
+                } else if (self.body.position.x - max_x).abs() < 0.65
+                    && self.body.position.x >= max_x - 0.18
+                {
+                    Some((max_x, -1.0_f32))
+                } else {
+                    None
+                };
+                if let Some((edge_x, inward)) = snap {
+                    self.body.position.y = 0.05;
+                    self.body.velocity = Vec3::new(inward * 3.8, 7.6, 0.0);
+                    self.body.face_right = inward > 0.0;
+                    self.body.air_jumps = 1;
+                    self.body.air_dodges = 1;
+                    self.invuln = self.invuln.max(0.28);
+                    self.ledge_cooldown = 0.65;
+                    self.action = Action::Jump;
+                    self.anim_time = 0.0;
+                    self.burst_dust = Some((Vec3::new(edge_x, 0.0, 0.0), -inward, 7));
+                    self.sfx_ledge = true;
                 }
             }
         }
@@ -1318,5 +1386,30 @@ mod tests {
             dair_f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
         assert!(dair_f.active_hitbox(&avatar).is_some());
+    }
+
+    #[test]
+    fn ledge_vault_saves_recovering_fighter() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            stage.main_floor.min_x - 0.35,
+            true,
+        )
+        .unwrap();
+        f.body.grounded = false;
+        f.body.position.y = -0.35;
+        f.body.velocity = Vec3::new(1.5, -2.5, 0.0);
+        f.body.air_jumps = 0;
+
+        f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        assert!(f.sfx_ledge);
+        assert!(f.body.velocity.y > 5.0);
+        assert!(f.body.velocity.x > 0.0);
+        assert_eq!(f.body.air_jumps, 1);
+        assert!(f.invuln > 0.0);
     }
 }

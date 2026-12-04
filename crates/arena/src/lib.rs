@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod assets_io;
+pub mod audio;
 pub mod camera;
 pub mod combat;
 pub mod fighter;
@@ -26,6 +27,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::ai::{CpuBrain, Difficulty};
 use crate::assets_io::{load_all_assets, load_custom_vrm_from_bytes, LoadedAssets};
+use crate::audio::SoundEngine;
 use crate::camera::CameraRig;
 use crate::combat::{resolve_combat, CombatEvent};
 use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
@@ -139,8 +141,10 @@ pub struct ArenaWorld {
     pub touch_dodge_pulse: bool,
     pub hit_regions: Vec<HitRegion>,
     pub ui_list: UiList,
+    pub sound: SoundEngine,
 
     accum: f32,
+    last_intro_stage: i32,
     events: Vec<CombatEvent>,
     bursts: Vec<Burst>,
 }
@@ -233,7 +237,9 @@ impl ArenaWorld {
             touch_dodge_pulse: false,
             hit_regions: Vec::new(),
             ui_list: UiList::new(),
+            sound: SoundEngine::new(),
             accum: 0.0,
+            last_intro_stage: -1,
             events: Vec::new(),
             bursts: Vec::new(),
         };
@@ -388,6 +394,7 @@ impl ArenaWorld {
         self.show_controls = false;
         self.camera.snap_fight();
         self.accum = 0.0;
+        self.last_intro_stage = -1;
 
         let av0 = &self.avatars[self.p1_pick];
         let av1 = &self.avatars[self.p2_pick];
@@ -543,6 +550,22 @@ impl ArenaWorld {
                     );
                 }
                 self.camera.update_intro(self.intro_elapsed / 3.2, dt);
+                if self.intro_elapsed >= 1.55 {
+                    let step_t = self.intro_elapsed - 1.55;
+                    let stage = if step_t < 0.55 {
+                        0
+                    } else if step_t < 1.10 {
+                        1
+                    } else if step_t < 1.65 {
+                        2
+                    } else {
+                        3
+                    };
+                    if stage > self.last_intro_stage {
+                        self.last_intro_stage = stage;
+                        self.sound.play_countdown(stage == 3);
+                    }
+                }
                 if self.intro_elapsed >= 3.6 {
                     self.screen = Screen::Fight;
                 }
@@ -567,12 +590,25 @@ impl ArenaWorld {
                     let av1 = &self.avatars[self.p2_pick];
                     self.fighters[0].step(av0, &self.clips, &self.stage, p1_in, STEP, true);
                     self.fighters[1].step(av1, &self.clips, &self.stage, p2_in, STEP, true);
+                    for f in &self.fighters {
+                        if let Some(dbl) = f.sfx_jump {
+                            self.sound.play_jump(dbl);
+                        }
+                        if f.sfx_dodge {
+                            self.sound.play_dodge();
+                        }
+                        if f.sfx_ledge {
+                            self.sound.play_ledge();
+                        }
+                    }
                     // Consume edge triggers only on the first substep of the render frame.
                     if first_substep {
                         p1_in.jump = false;
                         p1_in.attack = false;
+                        p1_in.dodge = false;
                         p2_in.jump = false;
                         p2_in.attack = false;
+                        p2_in.dodge = false;
                         first_substep = false;
                     }
 
@@ -591,14 +627,16 @@ impl ArenaWorld {
                     }
                     for ev in &self.events {
                         match ev {
-                            CombatEvent::Hit { heavy, .. } => {
+                            CombatEvent::Hit { heavy, meteor, .. } => {
                                 self.camera.add_trauma(if *heavy { 0.42 } else { 0.16 });
+                                self.sound.play_hit(*heavy, *meteor);
                             }
                             CombatEvent::Ko { killer, .. } => {
                                 self.camera.add_trauma(0.85);
                                 self.ko_banner_timer = 1.45;
                                 self.ko_banner_text =
                                     format!("K.O.!  {}", self.fighters[*killer].spec.name);
+                                self.sound.play_ko();
                             }
                         }
                     }
@@ -684,6 +722,7 @@ impl ArenaWorld {
             screen: self.screen,
             show_controls: self.show_controls,
             show_touch_pad: self.show_touch_pad,
+            muted: self.sound.is_muted(),
             width: width.max(1) as f32,
             height: height.max(1) as f32,
             cursor: self.cursor,
@@ -732,6 +771,7 @@ impl ArenaWorld {
         self.fighters[lose_idx].body.grounded = true;
         self.fighters[lose_idx].body.face_right = false;
         self.fighters[lose_idx].reset_springs();
+        self.sound.play_victory();
     }
 
     fn upload_character_visuals(&self, engine: &mut Engine, queue: &wgpu::Queue) {
@@ -779,6 +819,9 @@ impl ArenaWorld {
     ) {
         if self.just_pressed_keys.contains(&KeyCode::KeyT) {
             self.show_touch_pad = !self.show_touch_pad;
+        }
+        if self.just_pressed_keys.contains(&KeyCode::KeyM) {
+            self.sound.toggle_mute();
         }
         if self.just_pressed_keys.contains(&KeyCode::KeyC)
             && matches!(self.screen, Screen::Title | Screen::Select | Screen::Pause)
@@ -870,6 +913,7 @@ impl ArenaWorld {
         queue: &wgpu::Queue,
     ) {
         self.cursor = [x, y];
+        self.sound.unlock();
         for b in &self.touch_buttons {
             if b.rect.contains(x, y) {
                 match b.control {
@@ -900,6 +944,14 @@ impl ArenaWorld {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) {
+        self.sound.play_ui(matches!(
+            action,
+            UiAction::PlayVsCpu
+                | UiAction::Play2P
+                | UiAction::StartMatch
+                | UiAction::Rematch
+                | UiAction::RestartMatch
+        ));
         match action {
             UiAction::PlayVsCpu => {
                 self.p2_is_cpu = true;
@@ -968,6 +1020,9 @@ impl ArenaWorld {
             }
             UiAction::ToggleTouchPad => {
                 self.show_touch_pad = !self.show_touch_pad;
+            }
+            UiAction::ToggleMute => {
+                self.sound.toggle_mute();
             }
         }
     }
@@ -1258,6 +1313,7 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                     }
                 }
                 if let Some(w) = &mut self.world {
+                    w.sound.unlock();
                     match event.state {
                         ElementState::Pressed => {
                             if !event.repeat {

@@ -36,6 +36,7 @@ pub enum UiAction {
     RestartMatch,
     TogglePause,
     ToggleTouchPad,
+    ToggleMute,
     Rematch,
 }
 
@@ -68,6 +69,7 @@ pub struct UiModel<'a> {
     pub screen: Screen,
     pub show_controls: bool,
     pub show_touch_pad: bool,
+    pub muted: bool,
     pub width: f32,
     pub height: f32,
     pub cursor: [f32; 2],
@@ -416,25 +418,27 @@ fn draw_select(
 ) {
     let w = model.width;
     let h = model.height;
-    let m = 24.0 * s;
+    let m = 20.0 * s;
+    let narrow = w < 740.0;
 
-    // Top bar
-    list.rect(0.0, 0.0, w, 72.0 * s, [0.02, 0.03, 0.06, 0.85]);
+    // Top bar (2-row responsive on narrow mobile screens so controls never overlap the title)
+    let header_h = if narrow { 108.0 * s } else { 72.0 * s };
+    list.rect(0.0, 0.0, w, header_h, [0.02, 0.03, 0.06, 0.85]);
     button(
         list,
         regions,
         model.cursor,
-        UiRect::new(m, 16.0 * s, 118.0 * s, 40.0 * s),
+        UiRect::new(m, 14.0 * s, 106.0 * s, 38.0 * s),
         "BACK",
-        16.0 * s,
+        15.0 * s,
         false,
         MUTED,
         UiAction::BackToTitle,
     );
     list.text_shadow(
-        m + 142.0 * s,
-        20.0 * s,
-        30.0 * s,
+        m + 122.0 * s,
+        18.0 * s,
+        if narrow { 25.0 * s } else { 30.0 * s },
         WHITE,
         SHADOW,
         Align::Left,
@@ -446,26 +450,43 @@ fn draw_select(
     } else {
         "MODE: 2P LOCAL"
     };
+    let mode_y = if narrow { 58.0 * s } else { 16.0 * s };
+    let mode_w = if narrow {
+        (w - m * 3.0) * 0.52
+    } else {
+        195.0 * s
+    };
+    let mode_x = if narrow { m } else { w - 410.0 * s - m };
     button(
         list,
         regions,
         model.cursor,
-        UiRect::new(w - 410.0 * s - m, 16.0 * s, 195.0 * s, 40.0 * s),
+        UiRect::new(mode_x, mode_y, mode_w, 38.0 * s),
         mode_label,
-        15.0 * s,
+        14.0 * s,
         false,
         P2_COL,
         UiAction::ToggleP2Kind,
     );
     if model.p2_is_cpu {
         let diff_label = format!("CPU: {}", model.difficulty.label());
+        let diff_w = if narrow {
+            (w - m * 3.0) * 0.48
+        } else {
+            200.0 * s
+        };
+        let diff_x = if narrow {
+            w - m - diff_w
+        } else {
+            w - 200.0 * s - m
+        };
         button(
             list,
             regions,
             model.cursor,
-            UiRect::new(w - 200.0 * s - m, 16.0 * s, 200.0 * s, 40.0 * s),
+            UiRect::new(diff_x, mode_y, diff_w, 38.0 * s),
             &diff_label,
-            15.0 * s,
+            14.0 * s,
             false,
             GOLD,
             UiAction::ToggleDifficulty,
@@ -474,13 +495,12 @@ fn draw_select(
 
     // Roster Cards centered in upper half
     let count = model.specs.len();
-    let card_w =
-        (158.0 * s).min((w - m * 2.0 - (count as f32 - 1.0) * 14.0 * s) / count.max(1) as f32);
-    let card_h = 188.0 * s;
-    let gap = 16.0 * s;
+    let gap = if narrow { 10.0 * s } else { 16.0 * s };
+    let card_w = (158.0 * s).min((w - m * 2.0 - (count as f32 - 1.0) * gap) / count.max(1) as f32);
+    let card_h = if narrow { 156.0 * s } else { 188.0 * s };
     let total_w = count as f32 * card_w + (count.saturating_sub(1) as f32) * gap;
     let start_x = (w - total_w) * 0.5;
-    let grid_y = 92.0 * s;
+    let grid_y = header_h + 16.0 * s;
 
     for (i, spec) in model.specs.iter().enumerate() {
         let cx = start_x + i as f32 * (card_w + gap);
@@ -512,9 +532,9 @@ fn draw_select(
             border_col,
         );
 
-        let p_size = (card_w - 20.0 * s).min(118.0 * s);
+        let p_size = (card_w - 16.0 * s).min(if narrow { 92.0 * s } else { 118.0 * s });
         let px = cx + (card_w - p_size) * 0.5;
-        let py = grid_y + 10.0 * s;
+        let py = grid_y + 8.0 * s;
         if let Some(&tex) = model.portraits.get(i) {
             list.image(
                 px,
@@ -530,49 +550,51 @@ fn draw_select(
         }
         list.text_shadow(
             cx + card_w * 0.5,
-            py + p_size + 8.0 * s,
-            18.0 * s,
+            py + p_size + 6.0 * s,
+            if narrow { 15.0 * s } else { 18.0 * s },
             WHITE,
             SHADOW,
             Align::Center,
             &spec.name,
         );
-        list.text(
-            cx + card_w * 0.5,
-            py + p_size + 30.0 * s,
-            12.0 * s,
-            MUTED,
-            Align::Center,
-            &spec.title,
-        );
+        if !narrow {
+            list.text(
+                cx + card_w * 0.5,
+                py + p_size + 28.0 * s,
+                12.0 * s,
+                MUTED,
+                Align::Center,
+                &spec.title,
+            );
+        }
 
         if is_p1 {
             list.rounded_rect(
-                cx + 8.0 * s,
-                grid_y + 8.0 * s,
-                36.0 * s,
-                22.0 * s,
+                cx + 6.0 * s,
+                grid_y + 6.0 * s,
+                32.0 * s,
+                20.0 * s,
                 6.0,
                 P1_COL,
                 0.0,
                 [0.0; 4],
             );
             list.text(
-                cx + 26.0 * s,
-                grid_y + 11.0 * s,
-                13.0 * s,
+                cx + 22.0 * s,
+                grid_y + 8.0 * s,
+                12.0 * s,
                 [0.02, 0.03, 0.05, 1.0],
                 Align::Center,
                 "P1",
             );
         }
         if is_p2 {
-            let bx = if is_p1 { cx + 48.0 * s } else { cx + 8.0 * s };
+            let bx = if is_p1 { cx + 42.0 * s } else { cx + 6.0 * s };
             list.rounded_rect(
                 bx,
-                grid_y + 8.0 * s,
-                42.0 * s,
-                22.0 * s,
+                grid_y + 6.0 * s,
+                38.0 * s,
+                20.0 * s,
                 6.0,
                 P2_COL,
                 0.0,
@@ -580,9 +602,9 @@ fn draw_select(
             );
             let tag = if model.p2_is_cpu { "CPU" } else { "P2" };
             list.text(
-                bx + 21.0 * s,
-                grid_y + 11.0 * s,
-                13.0 * s,
+                bx + 19.0 * s,
+                grid_y + 8.0 * s,
+                12.0 * s,
                 WHITE,
                 Align::Center,
                 tag,
@@ -595,9 +617,18 @@ fn draw_select(
     }
 
     // Bottom P1 & P2 preview panels + Fight button
-    let panel_y = h - 252.0 * s;
-    let panel_h = 224.0 * s;
-    let panel_w = ((w - m * 4.0) * 0.35).min(430.0 * s);
+    let fight_h = if narrow { 56.0 * s } else { 68.0 * s };
+    let panel_h = if narrow { 226.0 * s } else { 224.0 * s };
+    let panel_y = if narrow {
+        h - panel_h - fight_h - 32.0 * s
+    } else {
+        h - 252.0 * s
+    };
+    let panel_w = if narrow {
+        (w - m * 3.0) * 0.5
+    } else {
+        ((w - m * 4.0) * 0.35).min(430.0 * s)
+    };
 
     for slot in 0..2 {
         let pick = if slot == 0 {
@@ -629,35 +660,55 @@ fn draw_select(
             action: UiAction::SelectSlot(slot),
         });
 
-        let psize = (panel_w * 0.30).min(104.0 * s);
+        let psize = if narrow {
+            (panel_w * 0.28).min(64.0 * s)
+        } else {
+            (panel_w * 0.30).min(104.0 * s)
+        };
         if let Some(&tex) = model.portraits.get(pick) {
             list.image(
-                px + 12.0 * s,
-                panel_y + 18.0 * s,
+                px + 10.0 * s,
+                panel_y + 14.0 * s,
                 psize,
                 psize,
-                12.0,
+                10.0,
                 2.0,
                 col,
                 tex,
                 [1.0; 4],
             );
         }
-        let info_x = px + psize + 22.0 * s;
+        let info_x = px + psize + 18.0 * s;
         let tag = if slot == 0 {
+            "P1"
+        } else if model.p2_is_cpu {
+            "CPU"
+        } else {
+            "P2"
+        };
+        let full_tag = if slot == 0 {
             "PLAYER 1"
         } else if model.p2_is_cpu {
             "PLAYER 2 (CPU)"
         } else {
             "PLAYER 2"
         };
-        list.text(info_x, panel_y + 18.0 * s, 13.0 * s, col, Align::Left, tag);
+        let shown_tag = if narrow { tag } else { full_tag };
+        list.text(
+            info_x,
+            panel_y + 14.0 * s,
+            13.0 * s,
+            col,
+            Align::Left,
+            shown_tag,
+        );
         if active {
-            let tw = measure(12.0 * s, tag) + 12.0 * s;
+            let tw = measure(12.0 * s, shown_tag) + 10.0 * s;
+            let badge_w = if narrow { 58.0 * s } else { 72.0 * s };
             list.rounded_rect(
                 info_x + tw,
-                panel_y + 16.0 * s,
-                72.0 * s,
+                panel_y + 12.0 * s,
+                badge_w,
                 18.0 * s,
                 5.0,
                 col,
@@ -665,8 +716,8 @@ fn draw_select(
                 [0.0; 4],
             );
             list.text(
-                info_x + tw + 36.0 * s,
-                panel_y + 18.0 * s,
+                info_x + tw + badge_w * 0.5,
+                panel_y + 14.0 * s,
                 11.0 * s,
                 [0.02, 0.03, 0.06, 1.0],
                 Align::Center,
@@ -675,27 +726,35 @@ fn draw_select(
         }
         list.text_shadow(
             info_x,
-            panel_y + 38.0 * s,
-            26.0 * s,
+            panel_y + 34.0 * s,
+            if narrow { 20.0 * s } else { 26.0 * s },
             WHITE,
             SHADOW,
             Align::Left,
             &spec.name,
         );
-        list.text(
-            info_x,
-            panel_y + 68.0 * s,
-            14.0 * s,
-            MUTED,
-            Align::Left,
-            &spec.title,
-        );
+        if !narrow {
+            list.text(
+                info_x,
+                panel_y + 64.0 * s,
+                14.0 * s,
+                MUTED,
+                Align::Left,
+                &spec.title,
+            );
+        }
 
-        let stat_w = (px + panel_w - info_x - 14.0 * s).max(48.0);
+        let stat_x = if narrow { px + 14.0 * s } else { info_x };
+        let stat_y = if narrow {
+            panel_y + psize + 28.0 * s
+        } else {
+            panel_y + 96.0 * s
+        };
+        let stat_w = (px + panel_w - stat_x - 14.0 * s).max(48.0);
         draw_stat_bar(
             list,
-            info_x,
-            panel_y + 96.0 * s,
+            stat_x,
+            stat_y,
             stat_w,
             s,
             "SPEED",
@@ -704,8 +763,8 @@ fn draw_select(
         );
         draw_stat_bar(
             list,
-            info_x,
-            panel_y + 118.0 * s,
+            stat_x,
+            stat_y + 22.0 * s,
             stat_w,
             s,
             "POWER",
@@ -714,8 +773,8 @@ fn draw_select(
         );
         draw_stat_bar(
             list,
-            info_x,
-            panel_y + 140.0 * s,
+            stat_x,
+            stat_y + 44.0 * s,
             stat_w,
             s,
             "WEIGHT",
@@ -723,7 +782,9 @@ fn draw_select(
             [0.65, 0.55, 1.0, 1.0],
         );
 
-        let vrm_label = if cfg!(target_arch = "wasm32") {
+        let vrm_label = if narrow {
+            "CUSTOM .VRM"
+        } else if cfg!(target_arch = "wasm32") {
             "LOAD CUSTOM .VRM"
         } else {
             "DROP .VRM ON WINDOW"
@@ -733,30 +794,33 @@ fn draw_select(
             regions,
             model.cursor,
             UiRect::new(
-                px + 16.0 * s,
-                panel_y + panel_h - 46.0 * s,
-                panel_w - 32.0 * s,
-                34.0 * s,
+                px + 12.0 * s,
+                panel_y + panel_h - 44.0 * s,
+                panel_w - 24.0 * s,
+                32.0 * s,
             ),
             vrm_label,
-            13.0 * s,
+            12.5 * s,
             false,
             col,
             UiAction::RequestCustomVrm(slot),
         );
     }
 
-    // Center READY TO FIGHT button
-    let fw = (w - m * 4.0 - panel_w * 2.0).clamp(180.0 * s, 280.0 * s);
-    let fx = (w - fw) * 0.5;
-    let fy = panel_y + (panel_h - 68.0 * s) * 0.5;
+    // Center / Bottom READY TO FIGHT button
+    let (fx, fy, fw) = if narrow {
+        (m, h - fight_h - 16.0 * s, w - m * 2.0)
+    } else {
+        let fw = (w - m * 4.0 - panel_w * 2.0).clamp(180.0 * s, 280.0 * s);
+        ((w - fw) * 0.5, panel_y + (panel_h - fight_h) * 0.5, fw)
+    };
     button(
         list,
         regions,
         model.cursor,
-        UiRect::new(fx, fy, fw, 68.0 * s),
+        UiRect::new(fx, fy, fw, fight_h),
         "FIGHT!",
-        28.0 * s,
+        if narrow { 24.0 * s } else { 28.0 * s },
         true,
         GOLD,
         UiAction::StartMatch,
@@ -900,6 +964,22 @@ fn draw_fight(
         false,
         MUTED,
         UiAction::TogglePause,
+    );
+    let sfx_rect = if w < 620.0 {
+        UiRect::new(16.0 * s, 54.0 * s, 96.0 * s, 30.0 * s)
+    } else {
+        UiRect::new(120.0 * s, 14.0 * s, 102.0 * s, 34.0 * s)
+    };
+    button(
+        list,
+        regions,
+        model.cursor,
+        sfx_rect,
+        if model.muted { "SFX: OFF" } else { "SFX: ON" },
+        12.5 * s,
+        false,
+        if model.muted { MUTED } else { GOLD },
+        UiAction::ToggleMute,
     );
     button(
         list,
@@ -1056,6 +1136,32 @@ fn draw_fight(
             Align::Right,
             &pct_str,
         );
+
+        // Active Hit Combo Banner when chaining 2+ consecutive hits!
+        if f.combo_hits >= 2 && f.combo_timer > 0.0 {
+            let bw = 132.0 * s;
+            let bx = rx + (card_w - bw) * 0.5;
+            let by = ry - 28.0 * s;
+            list.rounded_rect(
+                bx,
+                by,
+                bw,
+                22.0 * s,
+                11.0,
+                [0.10, 0.06, 0.02, 0.92],
+                1.5,
+                GOLD,
+            );
+            list.text_shadow(
+                bx + bw * 0.5,
+                by + 3.0 * s,
+                13.0 * s,
+                GOLD,
+                SHADOW,
+                Align::Center,
+                &format!("{} HIT COMBO!", f.combo_hits),
+            );
+        }
     }
 
     // 4. K.O. celebratory flash
@@ -1150,7 +1256,7 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     let h = model.height;
     list.rect(0.0, 0.0, w, h, [0.01, 0.015, 0.03, 0.72]);
     let mw = 360.0 * s;
-    let mh = 390.0 * s;
+    let mh = 446.0 * s;
     let mx = (w - mw) * 0.5;
     let my = (h - mh) * 0.5;
     list.gradient_rect(mx, my, mw, mh, 18.0, PANEL_BG, PANEL_DARK, 2.0, GOLD);
@@ -1167,10 +1273,16 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     let bw = mw - 56.0 * s;
     let bx = mx + 28.0 * s;
     let mut by = my + 84.0 * s;
+    let sound_label = if model.muted {
+        "SOUND:  OFF  (M)"
+    } else {
+        "SOUND:  ON  (M)"
+    };
     for (label, primary, action) in [
         ("RESUME  FIGHT", true, UiAction::Resume),
         ("RESTART  MATCH", false, UiAction::RestartMatch),
         ("CHANGE  FIGHTERS", false, UiAction::OpenSelect),
+        (sound_label, false, UiAction::ToggleMute),
         ("CONTROLS", false, UiAction::ToggleControls),
         ("MAIN  MENU", false, UiAction::BackToTitle),
     ] {
@@ -1232,7 +1344,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
     );
 
     // Match Stats Panel on left side so right/center shows winner doing victory animation!
-    let sw = (420.0 * s).min(w * 0.44);
+    let sw = (420.0 * s).min(if w < 560.0 { w * 0.54 } else { w * 0.44 });
     let sx = 32.0 * s;
     let sy = 140.0 * s;
     let sh = 270.0 * s;
@@ -1450,7 +1562,7 @@ fn draw_controls_modal(
             13.0 * s,
             MUTED,
             Align::Left,
-            "Esc / P: Pause  |  Drop .vrm onto window to play!",
+            "Esc / P: Pause  |  M: Mute  |  Drop .vrm to play!",
         );
     } else {
         let c2 = mx + mw * 0.52;
@@ -1514,7 +1626,7 @@ fn draw_controls_modal(
             14.0 * s,
             MUTED,
             Align::Left,
-            "Press Esc or P anytime to pause. Drop any .vrm onto the window for custom avatars!",
+            "Esc / P: Pause  |  M: Mute SFX  |  Drop any .vrm onto the window for custom avatars!",
         );
     }
 
