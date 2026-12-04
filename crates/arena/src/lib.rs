@@ -144,6 +144,7 @@ pub struct ArenaWorld {
     pub sound: SoundEngine,
     pub scores: [u32; 2],
     pub popups: Vec<FloatingPopup>,
+    pub status_toast: Option<(String, [f32; 4], f32)>,
 
     accum: f32,
     last_intro_stage: i32,
@@ -242,6 +243,7 @@ impl ArenaWorld {
             sound: SoundEngine::new(),
             scores: [0, 0],
             popups: Vec::new(),
+            status_toast: None,
             accum: 0.0,
             last_intro_stage: -1,
             events: Vec::new(),
@@ -250,6 +252,10 @@ impl ArenaWorld {
         world.sync_active_fighters(engine, device, queue)?;
         world.pose_for_menu(queue, engine);
         Ok(world)
+    }
+
+    pub fn set_toast(&mut self, msg: impl Into<String>, color: [f32; 4], secs: f32) {
+        self.status_toast = Some((msg.into(), color, secs.max(0.2)));
     }
 
     pub fn add_custom_fighter(
@@ -261,7 +267,13 @@ impl ArenaWorld {
         bytes: &[u8],
         file_name: &str,
     ) -> Result<()> {
+        let slot = if slot >= 2 {
+            self.active_slot.min(1)
+        } else {
+            slot
+        };
         let (mut spec, avatar) = load_custom_vrm_from_bytes(bytes, file_name)?;
+        let display_name = spec.name.clone();
         spec.accent = if slot == 0 {
             [0.24, 0.86, 1.0]
         } else {
@@ -297,6 +309,16 @@ impl ArenaWorld {
             self.p2_pick = idx;
         }
         self.sync_active_fighters(engine, device, queue)?;
+        if matches!(self.screen, Screen::Title | Screen::Select) {
+            self.pose_for_menu(queue, engine);
+        }
+        let slot_tag = if slot == 0 { "P1" } else { "P2" };
+        self.set_toast(
+            format!("LOADED {display_name} -> {slot_tag}"),
+            [0.32, 0.94, 0.76, 1.0],
+            2.8,
+        );
+        self.sound.play_ui(true);
         Ok(())
     }
 
@@ -503,6 +525,12 @@ impl ArenaWorld {
 
         if self.ko_banner_timer > 0.0 {
             self.ko_banner_timer = (self.ko_banner_timer - dt).max(0.0);
+        }
+        if let Some((_, _, ref mut ttl)) = self.status_toast {
+            *ttl -= dt;
+            if *ttl <= 0.0 {
+                self.status_toast = None;
+            }
         }
         for p in &mut self.popups {
             p.age += dt;
@@ -800,6 +828,10 @@ impl ArenaWorld {
             scores: self.scores,
             fighters: &self.fighters,
             popups: &self.popups,
+            status_toast: self
+                .status_toast
+                .as_ref()
+                .map(|(m, c, t)| (m.as_str(), *c, *t)),
             frame: &frame,
             stage: &self.stage,
         };
@@ -827,7 +859,7 @@ impl ArenaWorld {
         self.fighters[win_idx].body.face_right = true;
         self.fighters[win_idx].reset_springs();
         self.fighters[lose_idx].action = Action::Defeat;
-        self.fighters[lose_idx].body.position = Vec3::new(3.2, 0.0, -1.8);
+        self.fighters[lose_idx].body.position = Vec3::new(2.15, 0.0, -2.1);
         self.fighters[lose_idx].body.velocity = Vec3::ZERO;
         self.fighters[lose_idx].body.grounded = true;
         self.fighters[lose_idx].body.face_right = false;
@@ -850,13 +882,18 @@ impl ArenaWorld {
                     self.screen,
                     Screen::Victory | Screen::Title | Screen::Select
                 );
-            // Blink lightly during spawn invulnerability.
-            let invuln_hide = f.invuln > 0.0 && ((self.time * 22.0) as i32 % 2 == 0);
-            engine.set_character_visible(cid, visible && !invuln_hide);
+            engine.set_character_visible(cid, visible);
             engine.set_character_palette(queue, cid, &f.palette);
 
+            let invuln_pulse = if f.invuln > 0.0 {
+                0.5 + 0.5 * (self.time * 18.0).sin()
+            } else {
+                0.0
+            };
             let flash = if f.flash_timer > 0.0 {
                 [1.0, 0.96, 0.9, 0.85]
+            } else if f.invuln > 0.0 {
+                [0.45, 0.94, 1.0, 0.24 * invuln_pulse]
             } else {
                 [1.0, 1.0, 1.0, 0.0]
             };
@@ -864,7 +901,7 @@ impl ArenaWorld {
             let rim = if f.is_dodging() {
                 [0.24, 0.94, 1.0, 0.98]
             } else if f.invuln > 0.0 {
-                [0.4, 0.9, 1.0, 0.85]
+                [0.42, 0.94, 1.0, 0.72 + 0.28 * invuln_pulse]
             } else {
                 [accent[0], accent[1], accent[2], 0.42]
             };
@@ -1353,6 +1390,11 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                             fname,
                         ) {
                             log::warn!("Failed loading dropped VRM '{}': {e:#}", path.display());
+                            w.set_toast(
+                                format!("INVALID .VRM: {fname}"),
+                                [1.0, 0.34, 0.48, 1.0],
+                                3.0,
+                            );
                         }
                     }
                 }
@@ -1420,6 +1462,11 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                             &fname,
                         ) {
                             log::warn!("Custom VRM failed: {e:#}");
+                            w.set_toast(
+                                format!("INVALID .VRM: {fname}"),
+                                [1.0, 0.34, 0.48, 1.0],
+                                3.0,
+                            );
                         }
                     }
                 }

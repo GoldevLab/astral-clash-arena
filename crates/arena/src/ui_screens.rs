@@ -101,6 +101,7 @@ pub struct UiModel<'a> {
     pub scores: [u32; 2],
     pub fighters: &'a [Fighter; 2],
     pub popups: &'a [FloatingPopup],
+    pub status_toast: Option<(&'a str, [f32; 4], f32)>,
     pub frame: &'a FrameView,
     pub stage: &'a StageGeometry,
 }
@@ -234,6 +235,36 @@ pub fn build_ui(
         }
     }
 
+    if let Some((msg, col, timer)) = model.status_toast {
+        let alpha = (timer * 2.5).clamp(0.0, 1.0);
+        let tw = (measure(14.5 * s, msg) + 42.0 * s).clamp(240.0 * s, model.width - 28.0);
+        let tx = (model.width - tw) * 0.5;
+        let ty = if model.screen == Screen::Fight {
+            60.0 * s
+        } else {
+            16.0 * s
+        };
+        list.rounded_rect(
+            tx,
+            ty,
+            tw,
+            34.0 * s,
+            17.0,
+            [0.04, 0.055, 0.11, 0.92 * alpha],
+            1.5,
+            [col[0], col[1], col[2], alpha],
+        );
+        list.text_shadow(
+            model.width * 0.5,
+            ty + 8.0 * s,
+            14.5 * s,
+            [col[0], col[1], col[2], alpha],
+            [0.0, 0.0, 0.0, 0.85 * alpha],
+            Align::Center,
+            msg,
+        );
+    }
+
     UiFrameOutput {
         regions,
         touch_buttons,
@@ -363,10 +394,16 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     );
 
     // Bottom bar
+    let tip_w = (520.0 * s).min(w - 28.0);
+    let tip_msg = if w < 540.0 {
+        "Tap FIGHTERS to pick or load custom .vrm avatars"
+    } else {
+        "Drag & drop any .vrm file onto the window to play with custom avatars"
+    };
     list.rounded_rect(
-        w * 0.5 - 260.0 * s,
+        w * 0.5 - tip_w * 0.5,
         h - 46.0 * s,
-        520.0 * s,
+        tip_w,
         32.0 * s,
         16.0,
         [0.03, 0.04, 0.08, 0.78],
@@ -376,10 +413,10 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     list.text(
         w * 0.5,
         h - 38.0 * s,
-        14.0 * s,
+        if w < 540.0 { 12.5 * s } else { 14.0 * s },
         MUTED,
         Align::Center,
-        "Drag & drop any .vrm file onto the window to play with custom avatars",
+        tip_msg,
     );
 }
 
@@ -1025,6 +1062,8 @@ fn draw_fight(
             if sx < 24.0 || sx > w - 24.0 || sy < 24.0 || sy > h - 24.0 {
                 let bx = sx.clamp(38.0 * s, w - 38.0 * s);
                 let by = sy.clamp(68.0 * s, h - 140.0 * s);
+                let danger = f.percent >= 90.0 && ((model.time * 10.0) as i32 % 2 == 0);
+                let ring_col = if danger { [1.0, 0.28, 0.25, 1.0] } else { col };
                 list.rounded_rect(
                     bx - 24.0 * s,
                     by - 24.0 * s,
@@ -1032,8 +1071,8 @@ fn draw_fight(
                     48.0 * s,
                     24.0,
                     [0.05, 0.06, 0.12, 0.92],
-                    2.5,
-                    col,
+                    if f.percent >= 90.0 { 3.0 } else { 2.5 },
+                    ring_col,
                 );
                 if let Some(&tex) = model.portraits.get(pick) {
                     list.image(
@@ -1048,6 +1087,16 @@ fn draw_fight(
                         [1.0; 4],
                     );
                 }
+                let pct = f.percent.round() as u32;
+                list.text_shadow(
+                    bx,
+                    by + 26.0 * s,
+                    12.5 * s,
+                    percent_color(f.percent),
+                    SHADOW,
+                    Align::Center,
+                    &format!("{pct}%"),
+                );
             }
         }
     }
@@ -1371,9 +1420,19 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
     );
 
     // Match Stats Panel on left side so right/center shows winner doing victory animation!
-    let sw = (420.0 * s).min(if w < 560.0 { w * 0.54 } else { w * 0.44 });
-    let sx = 32.0 * s;
-    let sy = 140.0 * s;
+    let narrow = w < 640.0;
+    let start_x = if narrow { 16.0 * s } else { 32.0 * s };
+    let sw = if narrow {
+        (w - start_x * 2.0).min(360.0 * s)
+    } else {
+        (420.0 * s).min(w * 0.44)
+    };
+    let sx = start_x;
+    let sy = if narrow {
+        h - 84.0 * s - 284.0 * s
+    } else {
+        140.0 * s
+    };
     let sh = 270.0 * s;
     list.gradient_rect(
         sx,
@@ -1458,17 +1517,17 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         );
     }
 
-    let by = h - 84.0 * s;
-    let bw = 190.0 * s;
-    let gap = 16.0 * s;
-    let start_x = 32.0 * s;
+    let by = h - 76.0 * s;
+    let gap = if narrow { 10.0 * s } else { 16.0 * s };
+    let bw = ((w - start_x * 2.0 - gap * 2.0) / 3.0).min(190.0 * s);
+    let btn_px = if narrow { 14.5 * s } else { 18.0 * s };
     button(
         list,
         regions,
         model.cursor,
         UiRect::new(start_x, by, bw, 52.0 * s),
         "REMATCH",
-        18.0 * s,
+        btn_px,
         true,
         GOLD,
         UiAction::Rematch,
@@ -1479,7 +1538,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         model.cursor,
         UiRect::new(start_x + bw + gap, by, bw, 52.0 * s),
         "FIGHTERS",
-        18.0 * s,
+        btn_px,
         false,
         P1_COL,
         UiAction::OpenSelect,
@@ -1490,7 +1549,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         model.cursor,
         UiRect::new(start_x + (bw + gap) * 2.0, by, bw, 52.0 * s),
         "MAIN  MENU",
-        18.0 * s,
+        btn_px,
         false,
         MUTED,
         UiAction::BackToTitle,
@@ -1588,18 +1647,18 @@ fn draw_controls_modal(
         list.text(
             c1,
             my + 384.0 * s,
-            13.0 * s,
+            12.5 * s,
             MUTED,
             Align::Left,
-            "W+Atk: Up-Kick  |  S+Atk: Sweep / Air Spike",
+            "W+Atk: Up-Kick/Up-Air  |  S+Atk: Sweep/Spike",
         );
         list.text(
             c1,
             my + 408.0 * s,
-            13.0 * s,
+            12.5 * s,
             MUTED,
             Align::Left,
-            "Esc / P: Pause  |  M: Mute  |  Drop .vrm to play!",
+            "Esc/P: Pause | M: Mute | T: Touch | Drop .vrm!",
         );
     } else {
         let c2 = mx + mw * 0.52;
@@ -1655,15 +1714,15 @@ fn draw_controls_modal(
             13.5 * s,
             MUTED,
             Align::Left,
-            "W+Atk: Up-Kick Launcher  |  S+Atk: Ground Sweep  |  Air S+Atk: Meteor Spike!",
+            "W+Atk: Up-Kick / Up-Air  |  S+Atk: Ground Sweep  |  Air S+Atk: Meteor Spike!",
         );
         list.text(
             c1,
             my + 312.0 * s,
-            14.0 * s,
+            13.5 * s,
             MUTED,
             Align::Left,
-            "Esc / P: Pause  |  M: Mute SFX  |  Drop any .vrm onto the window for custom avatars!",
+            "Esc/P: Pause  |  M: Mute SFX  |  T: Touch Pad  |  Drop .vrm for custom fighters!",
         );
     }
 
@@ -1678,4 +1737,123 @@ fn draw_controls_modal(
         P1_COL,
         UiAction::ToggleControls,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Mat4;
+    use motor_core::{Avatar, HumanBone, Skeleton, Transform};
+
+    fn test_avatar() -> Avatar {
+        let skeleton = Skeleton::new(
+            vec!["hips".into(), "head".into()],
+            vec![None, Some(0)],
+            vec![
+                Transform {
+                    translation: Vec3::Y * 0.9,
+                    ..Transform::IDENTITY
+                },
+                Transform {
+                    translation: Vec3::Y * 0.6,
+                    ..Transform::IDENTITY
+                },
+            ],
+        )
+        .unwrap();
+        let mut humanoid = [None; HumanBone::COUNT];
+        humanoid[HumanBone::Hips.index()] = Some(0);
+        humanoid[HumanBone::Head.index()] = Some(1);
+        Avatar {
+            name: "test".into(),
+            skeleton,
+            humanoid,
+            faces_negative_z: false,
+            joints: vec![0, 1],
+            inverse_bind: vec![Mat4::IDENTITY; 2],
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            parts: Vec::new(),
+            materials: Vec::new(),
+            images: Vec::new(),
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::new(0.5, 1.65, 0.5),
+            springs: Vec::new(),
+            collider_groups: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn all_screens_fit_hit_regions_inside_mobile_and_desktop_viewports() {
+        let av = test_avatar();
+        let specs = vec![
+            FighterSpec::custom("Nova".into(), "n".into()),
+            FighterSpec::custom("Sophia".into(), "s".into()),
+            FighterSpec::custom("Kitsaki".into(), "k".into()),
+            FighterSpec::custom("Nanami".into(), "m".into()),
+        ];
+        let portraits = vec![UiTextureId(0); specs.len()];
+        let f0 = Fighter::new(&av, specs[0].clone(), -2.0, true).unwrap();
+        let f1 = Fighter::new(&av, specs[1].clone(), 2.0, false).unwrap();
+        let fighters = [f0, f1];
+        let stage = StageGeometry::default();
+        let frame = FrameView {
+            view: Mat4::IDENTITY,
+            proj: Mat4::IDENTITY,
+            eye: Vec3::Z * 10.0,
+            time: 0.0,
+            dt: 0.016,
+        };
+        let mut list = UiList::new();
+
+        for (w, h) in [(360.0_f32, 640.0_f32), (428.0, 674.0), (1280.0, 720.0)] {
+            for screen in [
+                Screen::Title,
+                Screen::Select,
+                Screen::Fight,
+                Screen::Pause,
+                Screen::Victory,
+            ] {
+                let model = UiModel {
+                    screen,
+                    show_controls: false,
+                    show_touch_pad: screen == Screen::Fight,
+                    muted: false,
+                    width: w,
+                    height: h,
+                    cursor: [0.0, 0.0],
+                    time: 1.0,
+                    specs: &specs,
+                    portraits: &portraits,
+                    p1_pick: 0,
+                    p2_pick: 1,
+                    active_slot: 0,
+                    p2_is_cpu: true,
+                    difficulty: Difficulty::Normal,
+                    intro_elapsed: 0.0,
+                    match_clock: 180.0,
+                    ko_banner_timer: 0.0,
+                    ko_banner_text: "",
+                    winner: Some(0),
+                    scores: [1, 0],
+                    fighters: &fighters,
+                    popups: &[],
+                    status_toast: Some(("LOADED CUSTOM VRM", GOLD, 2.0)),
+                    frame: &frame,
+                    stage: &stage,
+                };
+                let out = build_ui(&model, &|px, txt| txt.len() as f32 * px * 0.55, &mut list);
+                for r in out.regions {
+                    assert!(
+                        r.rect.x >= 0.0
+                            && r.rect.y >= 0.0
+                            && r.rect.x + r.rect.w <= w + 0.5
+                            && r.rect.y + r.rect.h <= h + 0.5,
+                        "hit region out of viewport {w}x{h} on {screen:?}: {:?}",
+                        r.rect
+                    );
+                }
+            }
+        }
+    }
 }

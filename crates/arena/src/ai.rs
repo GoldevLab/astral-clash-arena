@@ -146,6 +146,8 @@ impl CpuBrain {
             if !me.body.grounded {
                 if dy < -0.45 && self.rand01() < 0.65 {
                     input.down = true;
+                } else if dy > 0.45 && self.rand01() < 0.70 {
+                    input.up = true;
                 }
                 input.attack = true;
                 self.cooldown = strike_rate;

@@ -70,6 +70,7 @@ pub enum MoveKind {
     UpTilt,
     DownSweep,
     Nair,
+    Uair,
     Dair,
 }
 
@@ -137,6 +138,16 @@ impl MoveKind {
                 kb_scale: 0.088,
                 angle_deg: 46.0,
                 hitlag: 0.10,
+            },
+            MoveKind::Uair => MoveData {
+                startup: 0.08,
+                active: 0.16,
+                duration: 0.44,
+                damage: 12.5,
+                base_kb: 7.0,
+                kb_scale: 0.095,
+                angle_deg: 84.0,
+                hitlag: 0.11,
             },
             MoveKind::Dair => MoveData {
                 startup: 0.11,
@@ -590,6 +601,8 @@ impl Fighter {
             let kind = if !self.body.grounded {
                 if input.down {
                     MoveKind::Dair
+                } else if input.up {
+                    MoveKind::Uair
                 } else {
                     MoveKind::Nair
                 }
@@ -615,7 +628,7 @@ impl Fighter {
                 MoveKind::UpTilt | MoveKind::DownSweep => {
                     self.body.velocity.x = dir * 0.8;
                 }
-                MoveKind::Nair | MoveKind::Dair => {}
+                MoveKind::Nair | MoveKind::Uair | MoveKind::Dair => {}
             }
             let swing_id = self.next_swing_id;
             self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
@@ -913,7 +926,7 @@ impl Fighter {
             Action::Attack { kind, timer, .. } => match kind {
                 MoveKind::Jab => clips.jab.sample(timer, &mut target),
                 MoveKind::Smash => clips.smash.sample(timer, &mut target),
-                MoveKind::UpTilt => clips.up_atk.sample(timer * 1.45, &mut target),
+                MoveKind::UpTilt | MoveKind::Uair => clips.up_atk.sample(timer * 1.45, &mut target),
                 MoveKind::DownSweep => clips.down_atk.sample(timer * 1.45, &mut target),
                 MoveKind::Nair => clips.nair.sample(timer, &mut target),
                 MoveKind::Dair => clips.dair.sample(timer * 1.35, &mut target),
@@ -1053,6 +1066,14 @@ impl Fighter {
     }
 
     pub fn active_hitbox(&self, avatar: &Avatar) -> Option<(MoveKind, u32, Capsule)> {
+        let (kind, swing_id, caps) = self.active_hitboxes(avatar)?;
+        caps[0].map(|c| (kind, swing_id, c))
+    }
+
+    pub fn active_hitboxes(
+        &self,
+        avatar: &Avatar,
+    ) -> Option<(MoveKind, u32, [Option<Capsule>; 2])> {
         let Action::Attack {
             kind,
             timer,
@@ -1070,7 +1091,7 @@ impl Fighter {
         } else {
             Vec3::NEG_X
         };
-        let cap = match kind {
+        let caps = match kind {
             MoveKind::Jab => {
                 let arm = self.bone_world(
                     avatar,
@@ -1082,11 +1103,14 @@ impl Fighter {
                     HumanBone::RightHand,
                     self.body.position + Vec3::Y * 1.2 + dir * 0.5,
                 );
-                Capsule {
-                    a: arm,
-                    b: hand + dir * 0.28,
-                    radius: 0.27,
-                }
+                [
+                    Some(Capsule {
+                        a: arm,
+                        b: hand + dir * 0.28,
+                        radius: 0.27,
+                    }),
+                    None,
+                ]
             }
             MoveKind::Smash => {
                 let knee = self.bone_world(
@@ -1099,73 +1123,115 @@ impl Fighter {
                     HumanBone::RightFoot,
                     self.body.position + Vec3::Y * 1.0 + dir * 0.75,
                 );
-                Capsule {
-                    a: knee,
-                    b: foot + dir * 0.36,
-                    radius: 0.34,
-                }
+                [
+                    Some(Capsule {
+                        a: knee,
+                        b: foot + dir * 0.36,
+                        radius: 0.34,
+                    }),
+                    None,
+                ]
             }
-            MoveKind::UpTilt => {
+            MoveKind::UpTilt | MoveKind::Uair => {
                 let chest = self.bone_world(
                     avatar,
                     HumanBone::Chest,
                     self.body.position + Vec3::Y * 1.15,
                 );
-                let foot = self.bone_world(
+                let r_foot = self.bone_world(
                     avatar,
                     HumanBone::RightFoot,
                     self.body.position + Vec3::Y * 1.65 + dir * 0.3,
                 );
-                Capsule {
-                    a: chest,
-                    b: foot + Vec3::Y * 0.35 + dir * 0.2,
-                    radius: 0.34,
-                }
+                [
+                    Some(Capsule {
+                        a: chest,
+                        b: r_foot + Vec3::Y * 0.38 + dir * 0.2,
+                        radius: 0.34,
+                    }),
+                    None,
+                ]
             }
             MoveKind::DownSweep => {
                 let hips =
                     self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.55);
-                let foot = self.bone_world(
+                let r_foot = self.bone_world(
                     avatar,
                     HumanBone::RightFoot,
                     self.body.position + Vec3::Y * 0.2 + dir * 0.75,
                 );
-                Capsule {
-                    a: hips - dir * 0.2,
-                    b: foot + dir * 0.38,
-                    radius: 0.32,
-                }
+                let l_foot = self.bone_world(
+                    avatar,
+                    HumanBone::LeftFoot,
+                    self.body.position + Vec3::Y * 0.2 - dir * 0.65,
+                );
+                [
+                    Some(Capsule {
+                        a: hips - dir * 0.2,
+                        b: r_foot + dir * 0.38,
+                        radius: 0.32,
+                    }),
+                    Some(Capsule {
+                        a: hips,
+                        b: l_foot - dir * 0.24,
+                        radius: 0.29,
+                    }),
+                ]
             }
             MoveKind::Nair => {
                 let hips =
                     self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.9);
-                let foot = self.bone_world(
+                let r_foot = self.bone_world(
                     avatar,
                     HumanBone::RightFoot,
                     self.body.position + Vec3::Y * 0.6 + dir * 0.5,
                 );
-                Capsule {
-                    a: hips - dir * 0.22,
-                    b: foot + dir * 0.24,
-                    radius: 0.35,
-                }
+                let l_foot = self.bone_world(
+                    avatar,
+                    HumanBone::LeftFoot,
+                    self.body.position + Vec3::Y * 0.7 - dir * 0.45,
+                );
+                [
+                    Some(Capsule {
+                        a: hips - dir * 0.22,
+                        b: r_foot + dir * 0.24,
+                        radius: 0.35,
+                    }),
+                    Some(Capsule {
+                        a: hips,
+                        b: l_foot - dir * 0.18,
+                        radius: 0.30,
+                    }),
+                ]
             }
             MoveKind::Dair => {
                 let hips =
                     self.bone_world(avatar, HumanBone::Hips, self.body.position + Vec3::Y * 0.7);
-                let foot = self.bone_world(
+                let r_foot = self.bone_world(
                     avatar,
                     HumanBone::RightFoot,
                     self.body.position - Vec3::Y * 0.1 + dir * 0.2,
                 );
-                Capsule {
-                    a: hips,
-                    b: foot - Vec3::Y * 0.32 + dir * 0.18,
-                    radius: 0.36,
-                }
+                let l_foot = self.bone_world(
+                    avatar,
+                    HumanBone::LeftFoot,
+                    self.body.position - Vec3::Y * 0.1 - dir * 0.1,
+                );
+                [
+                    Some(Capsule {
+                        a: hips,
+                        b: r_foot - Vec3::Y * 0.32 + dir * 0.18,
+                        radius: 0.36,
+                    }),
+                    Some(Capsule {
+                        a: hips,
+                        b: l_foot - Vec3::Y * 0.28,
+                        radius: 0.32,
+                    }),
+                ]
             }
         };
-        Some((kind, swing_id, cap))
+        Some((kind, swing_id, caps))
     }
 }
 
@@ -1428,10 +1494,87 @@ mod tests {
                 ..
             }
         ));
-        for _ in 0..8 {
-            dair_f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        // 4) Airborne Up-Air Juggle (Air + W + Attack)
+        let mut uair_f = new_fighter();
+        uair_f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                jump: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        for _ in 0..5 {
+            uair_f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
-        assert!(dair_f.active_hitbox(&avatar).is_some());
+        uair_f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                up: true,
+                attack: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(matches!(
+            uair_f.action,
+            Action::Attack {
+                kind: MoveKind::Uair,
+                ..
+            }
+        ));
+        for _ in 0..6 {
+            uair_f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(uair_f.active_hitbox(&avatar).is_some());
+    }
+
+    #[test]
+    fn dual_foot_sweep_hits_behind_fighter_too() {
+        let avatar = dummy_avatar();
+        let stage = StageGeometry::default();
+        let mut att = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Att".into(), "a".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        let mut def = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Def".into(), "d".into()),
+            -0.65,
+            true,
+        )
+        .unwrap();
+        att.action = Action::Attack {
+            kind: MoveKind::DownSweep,
+            timer: MoveKind::DownSweep.data().startup + 0.02,
+            swing_id: 12,
+        };
+        att.update_world(&avatar, 0.0);
+        def.update_world(&avatar, 0.0);
+
+        let mut fighters = [att, def];
+        let mut events = Vec::new();
+        let mut bursts = Vec::new();
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [&avatar, &avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        assert!(fighters[1].percent > 0.0);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, crate::combat::CombatEvent::Hit { defender: 1, .. })));
     }
 
     #[test]

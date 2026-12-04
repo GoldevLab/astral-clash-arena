@@ -96,16 +96,24 @@ pub fn resolve_combat(
         if !fighters[att].is_alive() || !fighters[def].is_alive() {
             continue;
         }
-        let Some((kind, swing_id, hitbox)) = fighters[att].active_hitbox(avatars[att]) else {
+        let Some((kind, swing_id, hitboxes)) = fighters[att].active_hitboxes(avatars[att]) else {
             continue;
         };
+        let hurtboxes = fighters[def].hurtboxes(avatars[def]);
+        let mut first_overlap = None;
+        for hitbox in hitboxes.into_iter().flatten() {
+            for hb in &hurtboxes {
+                if let Some(contact) = capsules_overlap(hitbox, *hb) {
+                    first_overlap = Some(contact);
+                    break;
+                }
+            }
+            if first_overlap.is_some() {
+                break;
+            }
+        }
         if fighters[def].is_dodging() {
-            if fighters[def].last_evaded_swing != swing_id
-                && fighters[def]
-                    .hurtboxes(avatars[def])
-                    .into_iter()
-                    .any(|hb| capsules_overlap(hitbox, hb).is_some())
-            {
+            if fighters[def].last_evaded_swing != swing_id && first_overlap.is_some() {
                 fighters[def].last_evaded_swing = swing_id;
                 let contact = fighters[def].body.position + Vec3::Y * 0.95;
                 bursts.push(Burst::spawn_ring(contact, Vec3::new(0.24, 0.94, 1.0)));
@@ -119,12 +127,8 @@ pub fn resolve_combat(
         if !fighters[def].is_vulnerable() {
             continue;
         }
-        let hurtboxes = fighters[def].hurtboxes(avatars[def]);
-        for hb in hurtboxes {
-            if let Some(contact) = capsules_overlap(hitbox, hb) {
-                hits.push((att, def, kind, swing_id, contact));
-                break;
-            }
+        if let Some(contact) = first_overlap {
+            hits.push((att, def, kind, swing_id, contact));
         }
     }
 

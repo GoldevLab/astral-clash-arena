@@ -225,7 +225,7 @@
     canvas.addEventListener("drop", async (e) => {
       e.preventDefault();
       const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (file) await loadVrmFile(0, file);
+      if (file) await loadVrmFile(0xffffffff, file);
     });
 
     // Register Service Worker for offline PWA playback.
