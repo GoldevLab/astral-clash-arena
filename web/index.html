@@ -230,7 +230,7 @@
 
     // Register Service Worker for offline PWA playback.
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
+      navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {});
     }
 
     let deferredPrompt = null;

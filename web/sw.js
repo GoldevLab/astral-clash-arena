@@ -1,4 +1,4 @@
-const CACHE_NAME = "astral-clash-v2";
+const CACHE_NAME = "astral-clash-v3";
 
 const PRECACHE_URLS = [
   "./",
@@ -67,16 +67,36 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for HTML navigation, cache-first for immutable wasm/assets.
+  // Network-first for HTML navigation, wasm/js bundle, and fighter manifest so deployments update immediately while staying offline-capable.
   if (event.request.mode === "navigate") {
     event.respondWith(
       fetch(event.request)
         .then((resp) => {
-          const clone = resp.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+          if (resp && resp.status === 200) {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+          }
           return resp;
         })
-        .catch(() => caches.match("./index.html"))
+        .catch(() => caches.match(event.request).then((c) => c || caches.match("./index.html")))
+    );
+    return;
+  }
+
+  if (
+    url.pathname.includes("/pkg/") ||
+    url.pathname.endsWith("/assets/fighters.json")
+  ) {
+    event.respondWith(
+      fetch(event.request)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(event.request))
     );
     return;
   }

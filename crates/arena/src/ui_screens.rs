@@ -204,20 +204,20 @@ pub fn build_ui(
     let mut touch_buttons = Vec::new();
     let s = scale_ui(model.width, model.height);
 
-    match model.screen {
-        Screen::Title => draw_title(model, s, list, &mut regions),
-        Screen::Select => draw_select(model, s, measure, list, &mut regions),
-        Screen::Intro => draw_intro(model, s, list),
-        Screen::Fight => draw_fight(model, s, list, &mut regions, &mut touch_buttons),
-        Screen::Pause => {
-            draw_fight(model, s, list, &mut Vec::new(), &mut Vec::new());
-            draw_pause(model, s, list, &mut regions);
-        }
-        Screen::Victory => draw_victory(model, s, list, &mut regions),
-    }
-
     if model.show_controls {
         draw_controls_modal(model, s, list, &mut regions);
+    } else {
+        match model.screen {
+            Screen::Title => draw_title(model, s, list, &mut regions),
+            Screen::Select => draw_select(model, s, measure, list, &mut regions),
+            Screen::Intro => draw_intro(model, s, list),
+            Screen::Fight => draw_fight(model, s, list, &mut regions, &mut touch_buttons),
+            Screen::Pause => {
+                draw_fight(model, s, list, &mut Vec::new(), &mut Vec::new());
+                draw_pause(model, s, list, &mut regions);
+            }
+            Screen::Victory => draw_victory(model, s, list, &mut regions),
+        }
     }
 
     UiFrameOutput {
@@ -1351,107 +1351,172 @@ fn draw_controls_modal(
     let w = model.width;
     let h = model.height;
     list.rect(0.0, 0.0, w, h, [0.0, 0.01, 0.03, 0.80]);
-    let mw = (680.0 * s).min(w - 40.0 * s);
-    let mh = (430.0 * s).min(h - 40.0 * s);
+    let stacked = w < 580.0;
+    let mw = (680.0 * s).min(w - 28.0);
+    let mh = if stacked {
+        (530.0 * s).min(h - 28.0)
+    } else {
+        (430.0 * s).min(h - 40.0 * s)
+    };
     let mx = (w - mw) * 0.5;
     let my = (h - mh) * 0.5;
     list.gradient_rect(mx, my, mw, mh, 18.0, PANEL_BG, PANEL_DARK, 2.0, P1_COL);
     list.text_shadow(
         w * 0.5,
-        my + 24.0 * s,
-        28.0 * s,
+        my + 22.0 * s,
+        26.0 * s,
         WHITE,
         SHADOW,
         Align::Center,
         "CONTROLS  &  MOVESET",
     );
 
-    let c1 = mx + 34.0 * s;
-    let c2 = mx + mw * 0.52;
-    list.text(
-        c1,
-        my + 78.0 * s,
-        18.0 * s,
-        P1_COL,
-        Align::Left,
-        "PLAYER 1 (KEYBOARD)",
-    );
-    for (i, line) in [
+    let p1_lines = [
         "A / D       Move & Run",
         "W / S       Jump / Drop / Fast-Fall",
         "J / F / Space  Attack (Jab / Tilt / Air)",
         "Shift / E / Q  Roll & Air Dodge (i-frames)",
-    ]
-    .iter()
-    .enumerate()
-    {
-        list.text(
-            c1,
-            my + (112.0 + i as f32 * 30.0) * s,
-            13.5 * s,
-            WHITE,
-            Align::Left,
-            line,
-        );
-    }
-
-    list.text(
-        c2,
-        my + 78.0 * s,
-        18.0 * s,
-        P2_COL,
-        Align::Left,
-        "PLAYER 2 (2P VERSUS)",
-    );
-    for (i, line) in [
+    ];
+    let p2_lines = [
         "Left / Right   Move & Run",
         "Up / Down      Jump / Drop / Fast-Fall",
         "K / Enter      Attack (Jab / Tilt / Air)",
         "RShift / /     Roll & Air Dodge (i-frames)",
-    ]
-    .iter()
-    .enumerate()
-    {
+    ];
+
+    let c1 = mx + 26.0 * s;
+    if stacked {
+        list.text(
+            c1,
+            my + 66.0 * s,
+            16.0 * s,
+            P1_COL,
+            Align::Left,
+            "PLAYER 1 (KEYBOARD)",
+        );
+        for (i, line) in p1_lines.iter().enumerate() {
+            list.text(
+                c1,
+                my + (94.0 + i as f32 * 26.0) * s,
+                13.5 * s,
+                WHITE,
+                Align::Left,
+                line,
+            );
+        }
+        list.text(
+            c1,
+            my + 212.0 * s,
+            16.0 * s,
+            P2_COL,
+            Align::Left,
+            "PLAYER 2 (2P VERSUS)",
+        );
+        for (i, line) in p2_lines.iter().enumerate() {
+            list.text(
+                c1,
+                my + (240.0 + i as f32 * 26.0) * s,
+                13.5 * s,
+                WHITE,
+                Align::Left,
+                line,
+            );
+        }
+        list.text(
+            c1,
+            my + 358.0 * s,
+            15.0 * s,
+            GOLD,
+            Align::Left,
+            "MOVESET & TIPS",
+        );
+        list.text(
+            c1,
+            my + 384.0 * s,
+            13.0 * s,
+            MUTED,
+            Align::Left,
+            "W+Atk: Up-Kick  |  S+Atk: Sweep / Air Spike",
+        );
+        list.text(
+            c1,
+            my + 408.0 * s,
+            13.0 * s,
+            MUTED,
+            Align::Left,
+            "Esc / P: Pause  |  Drop .vrm onto window to play!",
+        );
+    } else {
+        let c2 = mx + mw * 0.52;
+        list.text(
+            c1,
+            my + 78.0 * s,
+            18.0 * s,
+            P1_COL,
+            Align::Left,
+            "PLAYER 1 (KEYBOARD)",
+        );
+        for (i, line) in p1_lines.iter().enumerate() {
+            list.text(
+                c1,
+                my + (112.0 + i as f32 * 30.0) * s,
+                13.5 * s,
+                WHITE,
+                Align::Left,
+                line,
+            );
+        }
+
         list.text(
             c2,
-            my + (112.0 + i as f32 * 30.0) * s,
-            13.5 * s,
-            WHITE,
+            my + 78.0 * s,
+            18.0 * s,
+            P2_COL,
             Align::Left,
-            line,
+            "PLAYER 2 (2P VERSUS)",
+        );
+        for (i, line) in p2_lines.iter().enumerate() {
+            list.text(
+                c2,
+                my + (112.0 + i as f32 * 30.0) * s,
+                13.5 * s,
+                WHITE,
+                Align::Left,
+                line,
+            );
+        }
+
+        list.text(
+            c1,
+            my + 258.0 * s,
+            16.0 * s,
+            GOLD,
+            Align::Left,
+            "MOVESET & TIPS",
+        );
+        list.text(
+            c1,
+            my + 286.0 * s,
+            13.5 * s,
+            MUTED,
+            Align::Left,
+            "W+Atk: Up-Kick Launcher  |  S+Atk: Ground Sweep  |  Air S+Atk: Meteor Spike!",
+        );
+        list.text(
+            c1,
+            my + 312.0 * s,
+            14.0 * s,
+            MUTED,
+            Align::Left,
+            "Press Esc or P anytime to pause. Drop any .vrm onto the window for custom avatars!",
         );
     }
-
-    list.text(
-        c1,
-        my + 258.0 * s,
-        16.0 * s,
-        GOLD,
-        Align::Left,
-        "MOVESET & TIPS",
-    );
-    list.text(
-        c1,
-        my + 286.0 * s,
-        13.5 * s,
-        MUTED,
-        Align::Left,
-        "W+Atk: Up-Kick Launcher  |  S+Atk: Ground Sweep  |  Air S+Atk: Meteor Spike!",
-    );
-    list.text(
-        c1,
-        my + 312.0 * s,
-        14.0 * s,
-        MUTED,
-        Align::Left,
-        "Press Esc or P anytime to pause. Drop any .vrm onto the window for custom avatars!",
-    );
 
     button(
         list,
         regions,
         model.cursor,
-        UiRect::new(w * 0.5 - 90.0 * s, my + mh - 66.0 * s, 180.0 * s, 44.0 * s),
+        UiRect::new(w * 0.5 - 90.0 * s, my + mh - 62.0 * s, 180.0 * s, 44.0 * s),
         "GOT IT",
         16.0 * s,
         true,
