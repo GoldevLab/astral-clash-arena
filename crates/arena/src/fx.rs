@@ -1,4 +1,6 @@
-//! Per-fighter visual effects. Each kit has its own look so a fight reads at a glance:
+//! Per-fighter visual effects. Hits share a Smash Ultimate vocabulary (white star core,
+//! yellow comic blast, long KB bolts, blue/red chromatic shards, impact smoke), then each
+//! kit paints its accent on top so a fight still reads at a glance:
 //!
 //! * **Blade** – razor cyan light: thin straight streaks, X-shaped slash cuts.
 //! * **Fox** – living flame: licking fire wisps and rising crimson embers.
@@ -44,11 +46,153 @@ fn rot(v: Vec3, deg: f32) -> Vec3 {
 
 fn flash(origin: Vec3, color: Vec3, scale: f32) -> Burst {
     let mut b = Burst::shockwave_flash(origin, color, scale * 1.15);
-    b.color_start = color.lerp(WHITE, 0.35);
-    b.emissive = 5.5;
-    b.opacity = 0.62;
-    b.count = 4;
+    b.color_start = color.lerp(WHITE, 0.45);
+    b.emissive = 6.2;
+    b.opacity = 0.72;
+    b.count = 5;
     b
+}
+
+/// Smash Ultimate hit vocabulary shared by every kit:
+/// white star core, yellow comic blast, long KB bolts, chromatic shards, smoke.
+const ULT_YELLOW: Vec3 = Vec3::new(1.0, 0.86, 0.12);
+const ULT_ORANGE: Vec3 = Vec3::new(1.0, 0.48, 0.05);
+const ULT_BLUE: Vec3 = Vec3::new(0.25, 0.55, 1.0);
+const ULT_RED: Vec3 = Vec3::new(1.0, 0.18, 0.22);
+
+fn ultimate_hit_layers(
+    contact: Vec3,
+    dir: Vec3,
+    power: f32,
+    heavy: bool,
+    accent: Vec3,
+) -> Vec<Burst> {
+    let scale = if heavy {
+        1.35 + power * 0.55
+    } else {
+        0.85 + power * 0.35
+    };
+    let bolt_n = if heavy { 28 + (power * 14.0) as u32 } else { 16 + (power * 10.0) as u32 };
+    let mut out = Vec::with_capacity(8);
+
+    // 1. White multi-point star at the contact epicenter.
+    out.push(Burst {
+        radius: 0.04,
+        speed_jitter: 7.5 + power * 3.0,
+        drag: 3.8,
+        life: 0.12 + if heavy { 0.05 } else { 0.0 },
+        size_start: 0.16 * scale,
+        size_end: 0.02,
+        stretch: 0.04,
+        emissive: 90.0,
+        opacity: 1.0,
+        breakup: 0.55,
+        color_start: WHITE,
+        color_end: WHITE.lerp(ULT_YELLOW, 0.35),
+        count: if heavy { 42 } else { 26 },
+        ..base(contact)
+    });
+
+    // 2. Large jagged yellow "POW" silhouette behind the fighters.
+    out.push(Burst {
+        radius: 0.06,
+        speed_jitter: 1.1 * scale,
+        drag: 4.5,
+        life: 0.14,
+        size_start: 0.55 * scale,
+        size_end: 1.85 * scale,
+        emissive: 8.5,
+        opacity: 0.82,
+        breakup: 0.95,
+        color_start: WHITE.lerp(ULT_YELLOW, 0.55),
+        color_end: ULT_ORANGE.lerp(accent, 0.2),
+        count: if heavy { 7 } else { 4 },
+        ..base(contact)
+    });
+
+    // 3. Long horizontal yellow bolts along knockback (the signature Ultimate streaks).
+    out.push(Burst {
+        radius: 0.05,
+        velocity: dir * (14.0 + power * 8.0),
+        speed_jitter: 2.4,
+        force: Vec3::new(0.0, -2.5, 0.0),
+        drag: 2.8,
+        life: 0.18 + power * 0.06,
+        size_start: 0.09 * scale,
+        size_end: 0.01,
+        stretch: 0.22 + power * 0.06,
+        turbulence: 0.6,
+        emissive: 70.0,
+        opacity: 1.0,
+        breakup: 0.2,
+        color_start: WHITE,
+        color_end: ULT_YELLOW.lerp(accent, 0.15),
+        count: bolt_n,
+        ..base(contact)
+    });
+    // Mirror bolts slightly opposite for the crossed-star read.
+    out.push(Burst {
+        radius: 0.04,
+        velocity: -dir * (6.0 + power * 3.0) + Vec3::Y * 1.5,
+        speed_jitter: 2.0,
+        drag: 3.2,
+        life: 0.14,
+        size_start: 0.06 * scale,
+        size_end: 0.01,
+        stretch: 0.14,
+        emissive: 48.0,
+        color_start: WHITE.lerp(ULT_YELLOW, 0.3),
+        color_end: ULT_ORANGE,
+        count: bolt_n / 2,
+        ..base(contact)
+    });
+
+    // 4. Chromatic aberration shards (electric blue + red) for violence/contrast.
+    for (ang, col) in [(62.0, ULT_BLUE), (-58.0, ULT_RED), (118.0, ULT_BLUE), (-125.0, ULT_RED)] {
+        out.push(Burst {
+            radius: 0.03,
+            velocity: rot(dir, ang) * (9.0 + power * 4.0),
+            speed_jitter: 1.4,
+            drag: 3.6,
+            life: 0.15,
+            size_start: 0.045 * scale,
+            size_end: 0.008,
+            stretch: 0.15,
+            emissive: 55.0,
+            color_start: WHITE.lerp(col, 0.35),
+            color_end: col,
+            count: if heavy { 10 } else { 6 },
+            ..base(contact)
+        });
+    }
+
+    // 5. Soft smoke puffs displaced by the hit (non-emissive so they read as volume).
+    out.push(Burst {
+        origin: contact + Vec3::new(-dir.x * 0.15, -0.1, 0.0),
+        radius: 0.28 * scale,
+        velocity: Vec3::new(-dir.x * 1.8, 1.6, 0.0),
+        speed_jitter: 1.2 * scale,
+        force: Vec3::new(0.0, 1.2, 0.0),
+        drag: 2.2,
+        life: 0.55,
+        size_start: 0.4 * scale,
+        size_end: 1.15 * scale,
+        stretch: 0.0,
+        turbulence: 1.6,
+        emissive: 0.0,
+        opacity: if heavy { 0.7 } else { 0.5 },
+        breakup: 0.0,
+        bounce: 0.0,
+        color_start: Vec3::new(0.95, 0.95, 0.97),
+        color_end: Vec3::new(0.72, 0.74, 0.78),
+        count: if heavy { 9 } else { 5 },
+    });
+
+    if heavy {
+        // Extra secondary yellow blast for smash/lethal weight.
+        out.push(flash(contact, ULT_YELLOW.lerp(accent, 0.25), 1.7 + power * 0.35));
+    }
+    out
 }
 
 /// Colors of a kit: (hot core, cool tail, accent).
@@ -85,94 +229,87 @@ fn hit_raw(kit: Kit, contact: Vec3, dir: Vec3, power: f32, heavy: bool) -> Vec<B
     } else {
         Vec3::X
     };
-    let n = (power * 18.0) as u32;
+    let n = (power * 14.0) as u32;
+    // Kit accent first so kit identity still leads the burst list / tests.
     let mut out = Vec::new();
     match kit {
         Kit::Blade => {
-            // Tight forward streaks plus an X-shaped cut across the impact.
+            // Razor cyan X-cut over the Ultimate base.
             out.push(Burst {
-                velocity: dir * (9.0 + power * 5.0),
-                speed_jitter: 2.6,
-                drag: 2.8,
-                life: 0.28 + power * 0.08,
-                size_start: 0.06,
-                stretch: 0.12,
-                emissive: 70.0,
+                velocity: dir * (10.0 + power * 4.0),
+                speed_jitter: 1.8,
+                drag: 3.2,
+                life: 0.2,
+                size_start: 0.055,
+                stretch: 0.14,
+                emissive: 75.0,
                 color_start: hot,
                 color_end: cool,
-                count: 30 + n,
+                count: 18 + n,
                 ..base(contact)
             });
             for ang in [48.0, -48.0] {
                 out.push(Burst {
-                    velocity: rot(dir, ang) * (8.0 + power * 3.5),
-                    speed_jitter: 1.2,
+                    velocity: rot(dir, ang) * (9.0 + power * 3.0),
+                    speed_jitter: 1.0,
                     drag: 4.0,
-                    life: 0.26,
-                    size_start: 0.05,
-                    stretch: 0.13,
+                    life: 0.18,
+                    size_start: 0.045,
+                    stretch: 0.15,
                     emissive: 80.0,
                     color_start: hot,
                     color_end: accent,
-                    count: 14 + n / 2,
+                    count: 10 + n / 2,
                     ..base(contact)
                 });
             }
-            out.push(flash(contact, accent, 1.15 + power * 0.65));
-            if heavy {
-                out.push(flash(contact, hot, 1.6 + power * 0.4));
-            }
         }
         Kit::Fox => {
-            // A lick of fire that drifts up, with embers thrown off it.
+            // Embers riding the Ultimate blast.
             out.push(Burst {
-                radius: 0.22,
-                velocity: dir * 3.2 + Vec3::Y * 1.8,
-                speed_jitter: 2.4,
-                force: Vec3::new(0.0, 3.6, 0.0),
-                drag: 1.5,
-                life: 0.6 + power * 0.12,
-                size_start: 0.42,
-                size_end: 0.05,
-                turbulence: 3.5,
-                emissive: 8.0,
-                opacity: 0.6,
+                radius: 0.18,
+                velocity: dir * 4.0 + Vec3::Y * 2.2,
+                speed_jitter: 2.8,
+                force: Vec3::new(0.0, 3.2, 0.0),
+                drag: 1.4,
+                life: 0.55 + power * 0.1,
+                size_start: 0.28,
+                size_end: 0.04,
+                turbulence: 3.2,
+                emissive: 10.0,
+                opacity: 0.65,
                 breakup: 1.0,
                 color_start: hot,
                 color_end: cool,
-                count: 34 + n,
+                count: 22 + n,
                 ..base(contact)
             });
             out.push(Burst {
-                velocity: dir * 6.0 + Vec3::Y * 2.4,
-                speed_jitter: 4.0,
-                force: Vec3::new(0.0, 2.2, 0.0),
-                drag: 1.1,
-                life: 0.85,
-                size_start: 0.06,
-                size_end: 0.015,
+                velocity: dir * 7.0 + Vec3::Y * 2.0,
+                speed_jitter: 3.5,
+                force: Vec3::new(0.0, 2.0, 0.0),
+                drag: 1.2,
+                life: 0.7,
+                size_start: 0.05,
+                size_end: 0.012,
                 stretch: 0.06,
-                turbulence: 2.8,
-                emissive: 48.0,
+                turbulence: 2.4,
+                emissive: 42.0,
                 color_start: hot,
                 color_end: accent,
-                count: 26 + n,
+                count: 18 + n,
                 ..base(contact)
             });
-            out.push(flash(contact, hot, 1.0 + power * 0.5));
-            if heavy {
-                out.push(flash(contact, accent, 1.5));
-            }
         }
         Kit::Sentinel => {
-            // Heavy golden sparks that fall and bounce, inside a wide radiant halo.
+            // Heavy golden sparks that fall and bounce.
             out.push(Burst {
-                radius: 0.15,
-                velocity: dir * 4.5 + Vec3::Y * 5.0,
-                speed_jitter: 4.0,
+                radius: 0.14,
+                velocity: dir * 5.0 + Vec3::Y * 5.5,
+                speed_jitter: 3.6,
                 force: Vec3::new(0.0, -15.0, 0.0),
                 drag: 0.55,
-                life: 1.0,
+                life: 0.9,
                 size_start: 0.1,
                 size_end: 0.03,
                 stretch: 0.05,
@@ -180,63 +317,43 @@ fn hit_raw(kit: Kit, contact: Vec3, dir: Vec3, power: f32, heavy: bool) -> Vec<B
                 bounce: 0.45,
                 color_start: hot,
                 color_end: cool,
-                count: 32 + n,
-                ..base(contact)
-            });
-            out.push(flash(contact, accent, 1.7 + power * 0.8));
-            out.push(Burst {
-                radius: 0.3,
-                velocity: Vec3::Y * 0.45,
-                speed_jitter: 1.6,
-                drag: 2.8,
-                life: 0.45,
-                size_start: 0.35,
-                size_end: 1.05,
-                emissive: 3.5,
-                opacity: 0.45,
-                breakup: 0.35,
-                color_start: hot,
-                color_end: cool,
-                count: 7,
+                count: 24 + n,
                 ..base(contact)
             });
         }
         Kit::Striker => {
-            // Radial star burst, then a cloud of violet motes that hangs in the air.
+            // Lingering violet motes after the Ultimate flash.
             out.push(Burst {
-                speed_jitter: 6.5,
-                drag: 1.6,
-                life: 0.75,
-                size_start: 0.09,
+                speed_jitter: 5.5,
+                drag: 1.5,
+                life: 0.65,
+                size_start: 0.08,
                 size_end: 0.02,
-                turbulence: 2.5,
-                emissive: 40.0,
+                turbulence: 2.2,
+                emissive: 36.0,
                 color_start: hot,
                 color_end: accent,
-                count: 46 + n,
+                count: 28 + n,
                 ..base(contact)
             });
             out.push(Burst {
-                radius: 0.35,
-                velocity: dir * 1.8,
-                speed_jitter: 2.0,
-                drag: 0.3,
-                life: 1.8,
-                size_start: 0.07,
-                size_end: 0.02,
-                turbulence: 2.0,
-                emissive: 26.0,
+                radius: 0.3,
+                velocity: dir * 1.6,
+                speed_jitter: 1.8,
+                drag: 0.35,
+                life: 1.4,
+                size_start: 0.06,
+                size_end: 0.018,
+                turbulence: 1.8,
+                emissive: 22.0,
                 color_start: accent,
                 color_end: cool,
-                count: 20 + n / 2,
+                count: 14 + n / 2,
                 ..base(contact)
             });
-            out.push(flash(contact, accent, 1.05 + power * 0.55));
         }
     }
-    if heavy {
-        out.push(flash(contact, accent, 1.45));
-    }
+    out.extend(ultimate_hit_layers(contact, dir, power, heavy, accent));
     out
 }
 

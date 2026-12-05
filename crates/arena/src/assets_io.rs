@@ -16,10 +16,10 @@ pub struct LoadedAssets {
     pub clips: Clips,
 }
 
-fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 33]) -> Result<Clips> {
+fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 36]) -> Result<Clips> {
     let mut iter = clip_bytes.into_iter();
     let mut next = || -> Result<motor_core::HumanoidClip> {
-        let (name, bytes) = iter.next().expect("33 clips");
+        let (name, bytes) = iter.next().expect("36 clips");
         parse_mclip(&bytes).with_context(|| format!("loading clip '{name}'"))
     };
     Ok(Clips {
@@ -35,7 +35,10 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 33]) -> Result<Clips> {
         jab: next()?,
         jab2: next()?,
         smash: next()?,
+        ftilt: next()?,
         nair: next()?,
+        fair: next()?,
+        bair: next()?,
         up_atk: next()?,
         down_atk: next()?,
         dair: next()?,
@@ -59,7 +62,7 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 33]) -> Result<Clips> {
     })
 }
 
-const CLIP_FILES: [&str; 33] = [
+const CLIP_FILES: [&str; 36] = [
     "clips/idle.mclip",
     "clips/walk.mclip",
     "clips/walk_to_run.mclip",
@@ -72,7 +75,10 @@ const CLIP_FILES: [&str; 33] = [
     "clips/jab.mclip",
     "clips/jab2.mclip",
     "clips/smash.mclip",
+    "clips/ftilt.mclip",
     "clips/nair.mclip",
+    "clips/fair.mclip",
+    "clips/bair.mclip",
     "clips/up_atk.mclip",
     "clips/down_atk.mclip",
     "clips/dair.mclip",
@@ -134,9 +140,9 @@ pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<L
             Ok((*rel, bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    let clip_arr: [(&str, Vec<u8>); 33] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 36] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 33 clip entries"))?;
+        .map_err(|_| anyhow!("expected 36 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);
@@ -203,9 +209,9 @@ pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<L
         let bytes = fetch_bytes(&format!("assets/{rel}")).await?;
         clip_vec.push((*rel, bytes));
     }
-    let clip_arr: [(&str, Vec<u8>); 33] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 36] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 33 clip entries"))?;
+        .map_err(|_| anyhow!("expected 36 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);

@@ -269,21 +269,24 @@ impl CpuBrain {
             return self.throw(me, foe, stage, diff);
         }
 
-        // Ledge mixup: climb, drop, or getup attack by difficulty.
+        // Ledge mixup: climb, jump, roll, drop, or getup attack by difficulty.
         if matches!(me.action, Action::LedgeHang { .. }) {
             let mut hang = Input::default();
             let r = self.rand01();
-            let (drop_p, atk_p) = match diff {
-                Difficulty::Chill => (0.04, 0.08),
-                Difficulty::Normal => (0.08, 0.18),
-                Difficulty::Rival => (0.12, 0.28),
+            let (drop_p, atk_p, roll_p, jump_p) = match diff {
+                Difficulty::Chill => (0.04, 0.08, 0.10, 0.25),
+                Difficulty::Normal => (0.08, 0.16, 0.18, 0.28),
+                Difficulty::Rival => (0.10, 0.22, 0.24, 0.28),
             };
             if r < drop_p {
                 hang.down = true;
             } else if r < drop_p + atk_p {
                 hang.attack = true;
-            } else {
+            } else if r < drop_p + atk_p + roll_p {
+                hang.shield = true;
+            } else if r < drop_p + atk_p + roll_p + jump_p {
                 hang.jump = true;
+            } else {
                 hang.up = true;
             }
             return hang;
@@ -653,6 +656,15 @@ impl CpuBrain {
                     input.down = true;
                 } else if dy > 0.45 && self.rand01() < 0.70 {
                     input.up = true;
+                } else {
+                    // Fair when approaching, Bair when the foe is behind facing.
+                    let facing = if me.body.face_right { 1.0 } else { -1.0 };
+                    let ahead = dx.signum() == facing;
+                    if ahead && dist_x > 0.35 {
+                        input.move_x = dx.signum();
+                    } else if !ahead && dist_x > 0.35 && self.rand01() < 0.55 {
+                        input.move_x = -facing;
+                    }
                 }
                 input.attack = true;
                 self.cooldown = strike_rate;
@@ -666,22 +678,26 @@ impl CpuBrain {
                 } else if dy > 0.45 && r < 0.48 {
                     input.up = true;
                     input.attack = true;
+                    input.attack_held = foe.percent > 75.0 && r > 0.85;
                     self.cooldown = strike_rate;
                 } else if r < 0.65 && foe.percent < 55.0 {
                     input.down = true;
                     input.attack = true;
                     self.cooldown = strike_rate;
                 } else {
-                    // Keep run speed into a dash attack (tap A) instead of charging a smash.
+                    // Soft stick → F-tilt; hard / hold → smash; run → dash attack.
                     let running = me.body.velocity.x.abs() > 2.2;
+                    let smash = !running && foe.percent > 70.0 && r > 0.88;
                     input.move_x = dx.signum()
-                        * if running || foe.percent > 65.0 || r < 0.85 {
+                        * if running || smash || r < 0.55 {
                             1.0
+                        } else if r < 0.85 {
+                            0.45
                         } else {
                             0.0
                         };
                     input.attack = true;
-                    input.attack_held = !running && foe.percent > 70.0 && r > 0.9;
+                    input.attack_held = smash;
                     self.cooldown = strike_rate;
                 }
             }

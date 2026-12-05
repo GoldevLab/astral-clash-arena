@@ -84,7 +84,7 @@ pub enum TouchControl {
     Jump,
     Down,
     Attack,
-    /// Shield while held; a roll with a direction and an air dodge in the air.
+    /// Shield while held; tap for spot dodge / roll / air dodge.
     Dodge,
     Special,
     Grab,
@@ -744,7 +744,12 @@ fn glass_touch(
         (draw * 0.22).clamp(6.0, 12.0),
         1.4 * s,
     );
-    let font_sz = if label.len() > 4 { 13.5 * s } else { 16.5 * s };
+    // Scale label to the button width so "SHIELD" stays readable on small targets.
+    let font_sz = if label.len() > 4 {
+        (r.w * 0.22).clamp(11.0 * s, 14.5 * s)
+    } else {
+        (r.w * 0.28).clamp(13.0 * s, 17.0 * s)
+    };
     list.text_shadow(
         r.x + r.w * 0.5,
         r.y + (r.h - font_sz * 1.05) * 0.5,
@@ -2942,17 +2947,13 @@ fn draw_mobile_battle_hud(
 
     // Right action cluster — WCAG-ish 44px+ targets, tighter in landscape.
     let atk = if chrome.landscape {
-        (h * 0.28).clamp(56.0 * s, 78.0 * s)
+        (h * 0.26).clamp(56.0 * s, 72.0 * s)
     } else {
         (short * 0.15).clamp(64.0 * s, 92.0 * s)
     };
     let mid = atk * 0.70;
-    let sm = atk * 0.56;
-    let gap = if chrome.landscape {
-        (7.0 * s).max(6.0)
-    } else {
-        (10.0 * s).max(8.0)
-    };
+    let sm = (atk * 0.56).max(44.0 * s);
+    let gap = (8.0 * s).max(8.0);
     let atk_x = w - pad_r - atk;
     let atk_y = h - pad_b - atk;
 
@@ -2970,19 +2971,19 @@ fn draw_mobile_battle_hud(
     let drop_x = atk_x - sm - gap;
     let drop_y = atk_y + (atk - sm) * 0.62;
     add(drop_x, drop_y, sm, "DROP", MUTED, TouchControl::Down);
-    let guard_x = drop_x;
-    let guard_y = drop_y - sm - gap;
+    let shield_x = drop_x;
+    let shield_y = drop_y - sm - gap;
     add(
-        guard_x,
-        guard_y,
+        shield_x,
+        shield_y,
         sm,
-        "GUARD",
+        "SHIELD",
         [0.35, 0.92, 1.0, 1.0],
         TouchControl::Dodge,
     );
     add(
-        guard_x - sm - gap,
-        guard_y,
+        shield_x - sm - gap,
+        shield_y,
         sm,
         "SPEC",
         [1.0, 0.45, 0.6, 1.0],
@@ -2996,10 +2997,16 @@ fn draw_mobile_battle_hud(
         [0.55, 0.95, 0.72, 1.0],
         TouchControl::Grab,
     );
-    let run_s = sm * 0.92;
+    // RUN/SLIDE sit just right of the stick, never overlapping the action cluster.
+    let run_s = if chrome.landscape {
+        (sm * 0.85).max(40.0 * s)
+    } else {
+        sm * 0.92
+    };
+    let cluster_left = shield_x - sm - gap;
     let run_x = (stick_zone.x + stick_zone.w + gap)
         .max(pad_l)
-        .min((w * 0.48 - run_s).max(pad_l));
+        .min((cluster_left - run_s - gap).max(pad_l));
     let run_y = h - pad_b - run_s;
     add(
         run_x,
@@ -3587,14 +3594,14 @@ mod tests {
         };
         let mut list = UiList::new();
 
-        for (w, h) in [
-            (320.0_f32, 568.0_f32),
-            (360.0, 640.0),
-            (390.0, 844.0),
-            (844.0, 390.0),
-            (667.0, 375.0),
-            (428.0, 674.0),
-            (1280.0, 720.0),
+        for (w, h, safe) in [
+            (320.0_f32, 568.0_f32, [0.0_f32; 4]),
+            (360.0, 640.0, [0.0; 4]),
+            (390.0, 844.0, [47.0, 0.0, 34.0, 0.0]), // iPhone-class safe areas
+            (844.0, 390.0, [0.0, 47.0, 21.0, 47.0]),
+            (667.0, 375.0, [0.0; 4]),
+            (428.0, 674.0, [0.0; 4]),
+            (1280.0, 720.0, [0.0; 4]),
         ] {
             for mode in [MatchMode::VsCpu, MatchMode::Local2P, MatchMode::Training] {
                 for screen in [
@@ -3612,7 +3619,7 @@ mod tests {
                         touch_stick_origin: [0.0, 0.0],
                         touch_stick_active: false,
                         touch_points: &[],
-                        safe_inset: [0.0; 4],
+                        safe_inset: safe,
                         muted: false,
                         width: w,
                         height: h,
@@ -3720,6 +3727,11 @@ mod tests {
                         assert!(
                             r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w && r.y + r.h <= h,
                             "{:?} button out of viewport {w}x{h}: {r:?}",
+                            b.control
+                        );
+                        assert!(
+                            !overlaps(r, stick),
+                            "{:?} overlaps stick zone in {w}x{h}",
                             b.control
                         );
                         for other in out.touch_buttons.iter().skip(i + 1) {

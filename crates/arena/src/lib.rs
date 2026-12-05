@@ -571,9 +571,9 @@ impl ArenaWorld {
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowDown))
             || self.is_touch_held(TouchControl::Down)
             || (stick_vert && stick_y > 0.48);
+        // JUMP must not feed aim-up: holding JUMP + ATK was forcing Uair/UpTilt on touch.
         let up1 = self.held_keys.contains(&KeyCode::KeyW)
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowUp))
-            || self.is_touch_held(TouchControl::Jump)
             || (stick_vert && stick_y < -0.55);
         let atk1 = self.just_pressed_keys.contains(&KeyCode::KeyQ)
             || (p1_alt
@@ -589,6 +589,8 @@ impl ArenaWorld {
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ArrowUp))
             || self.touch_jump_pulse)
             && !atk1;
+        // Full hop needs JUMP held; do not route this through aim-up.
+        let jump_held1 = up1 || self.is_touch_held(TouchControl::Jump);
         let shield1 = self.held_keys.contains(&KeyCode::KeyE)
             || (p1_alt && self.held_keys.contains(&KeyCode::ShiftRight))
             || self.is_touch_held(TouchControl::Dodge);
@@ -613,7 +615,7 @@ impl ArenaWorld {
             move_x,
             up: up1,
             jump: jump1,
-            jump_held: up1,
+            jump_held: jump_held1,
             down: down1,
             attack: atk1,
             attack_held: atk1_held,
@@ -1756,10 +1758,12 @@ impl ArenaWorld {
                     TouchControl::Jump => self.touch_jump_pulse = true,
                     TouchControl::Attack => self.touch_attack_pulse = true,
                     TouchControl::Dodge => {
-                        // GUARD = shield while held. Only pulse a roll with clear stick/DROP intent.
-                        let roll_intent = self.stick_vec[0].abs() > 0.45
+                        // Hold = shield. Pulse dodge when directed (roll / air dodge) or with DROP
+                        // (spot). Neutral grounded press alone must not steal the shield raise.
+                        let directed = self.stick_vec[0].abs() > 0.35
+                            || self.stick_vec[1].abs() > 0.35
                             || self.is_touch_held(TouchControl::Down);
-                        if roll_intent {
+                        if directed {
                             self.touch_dodge_pulse = true;
                         }
                     }

@@ -236,9 +236,17 @@ pub enum ShieldOutcome {
 pub enum MoveKind {
     Jab,
     Smash,
+    /// Soft forward tilt (between jab and smash).
+    FTilt,
     UpTilt,
+    /// Charged up smash (shares up-tilt clip, stronger data).
+    UpSmash,
     DownSweep,
+    /// Charged down smash (shares down-sweep clip, stronger data).
+    DownSmash,
     Nair,
+    Fair,
+    Bair,
     Uair,
     Dair,
     /// Fortnite-style grounded slide (run + Ctrl).
@@ -250,6 +258,14 @@ pub enum MoveKind {
     SpecialS,
     SpecialU,
     SpecialD,
+}
+
+/// Which smash is being charged (stick / hold intent).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmashDir {
+    Forward,
+    Up,
+    Down,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +286,8 @@ impl MoveKind {
     pub fn aerial_landing_lag(self) -> Option<f32> {
         match self {
             MoveKind::Nair => Some(0.18),
+            MoveKind::Fair => Some(0.20),
+            MoveKind::Bair => Some(0.22),
             MoveKind::Uair => Some(0.20),
             MoveKind::Dair => Some(0.26),
             // Soft landings after a dive feel like a Fortnite/Smash stomp recovery.
@@ -333,6 +351,16 @@ impl MoveKind {
                 angle_deg: 36.0,
                 hitlag: 0.15,
             },
+            MoveKind::FTilt => MoveData {
+                startup: 0.14,
+                active: 0.20,
+                duration: 0.52,
+                damage: 9.5,
+                base_kb: 5.8,
+                kb_scale: 0.07,
+                angle_deg: 38.0,
+                hitlag: 0.08,
+            },
             MoveKind::UpTilt => MoveData {
                 startup: 0.16,
                 active: 0.22,
@@ -342,6 +370,16 @@ impl MoveKind {
                 kb_scale: 0.085,
                 angle_deg: 78.0,
                 hitlag: 0.09,
+            },
+            MoveKind::UpSmash => MoveData {
+                startup: 0.18,
+                active: 0.20,
+                duration: 0.64,
+                damage: 16.5,
+                base_kb: 8.2,
+                kb_scale: 0.12,
+                angle_deg: 88.0,
+                hitlag: 0.14,
             },
             MoveKind::DownSweep => MoveData {
                 startup: 0.18,
@@ -353,6 +391,16 @@ impl MoveKind {
                 angle_deg: 52.0,
                 hitlag: 0.09,
             },
+            MoveKind::DownSmash => MoveData {
+                startup: 0.18,
+                active: 0.24,
+                duration: 0.66,
+                damage: 15.5,
+                base_kb: 7.6,
+                kb_scale: 0.11,
+                angle_deg: 32.0,
+                hitlag: 0.13,
+            },
             MoveKind::Nair => MoveData {
                 startup: 0.12,
                 active: 0.22,
@@ -362,6 +410,26 @@ impl MoveKind {
                 kb_scale: 0.088,
                 angle_deg: 46.0,
                 hitlag: 0.10,
+            },
+            MoveKind::Fair => MoveData {
+                startup: 0.14,
+                active: 0.20,
+                duration: 0.54,
+                damage: 13.0,
+                base_kb: 6.8,
+                kb_scale: 0.1,
+                angle_deg: 40.0,
+                hitlag: 0.11,
+            },
+            MoveKind::Bair => MoveData {
+                startup: 0.12,
+                active: 0.18,
+                duration: 0.50,
+                damage: 13.5,
+                base_kb: 7.2,
+                kb_scale: 0.105,
+                angle_deg: 148.0,
+                hitlag: 0.12,
             },
             MoveKind::Uair => MoveData {
                 startup: 0.14,
@@ -487,6 +555,7 @@ pub enum Action {
     },
     ChargeSmash {
         timer: f32,
+        dir: SmashDir,
     },
     Attack {
         kind: MoveKind,
@@ -523,7 +592,10 @@ pub struct Clips {
     pub jab: HumanoidClip,
     pub jab2: HumanoidClip,
     pub smash: HumanoidClip,
+    pub ftilt: HumanoidClip,
     pub nair: HumanoidClip,
+    pub fair: HumanoidClip,
+    pub bair: HumanoidClip,
     pub up_atk: HumanoidClip,
     pub down_atk: HumanoidClip,
     pub dair: HumanoidClip,
@@ -954,7 +1026,7 @@ impl Fighter {
 
     pub fn is_charging_smash(&self) -> f32 {
         match self.action {
-            Action::ChargeSmash { timer } => (timer / SMASH_CHARGE_MAX).clamp(0.0, 1.0),
+            Action::ChargeSmash { timer, .. } => (timer / SMASH_CHARGE_MAX).clamp(0.0, 1.0),
             _ => 0.0,
         }
     }
@@ -1265,7 +1337,7 @@ impl Fighter {
                     self.action = Action::Land { timer };
                 }
             }
-            Action::ChargeSmash { timer } => {
+            Action::ChargeSmash { timer, dir: smash_dir } => {
                 let next_t = timer + dt;
                 // Smash Ultimate / Melee habit: drop charge straight into a shield or roll.
                 if input.shield || input.dodge || self.buf_dodge > 0.0 {
@@ -1273,10 +1345,13 @@ impl Fighter {
                     self.action = Action::Idle;
                     self.anim_time = 0.0;
                 } else if input.attack_held && next_t < SMASH_CHARGE_MAX {
-                    if input.move_x.abs() > 0.45 {
+                    if smash_dir == SmashDir::Forward && input.move_x.abs() > 0.45 {
                         self.body.face_right = input.move_x > 0.0;
                     }
-                    self.action = Action::ChargeSmash { timer: next_t };
+                    self.action = Action::ChargeSmash {
+                        timer: next_t,
+                        dir: smash_dir,
+                    };
                     if (next_t / 0.14).floor() > (timer / 0.14).floor() {
                         let dir = if self.body.face_right { 1.0 } else { -1.0 };
                         self.burst_dust = Some((self.body.position, -dir, 3));
@@ -1288,16 +1363,28 @@ impl Fighter {
                         (next_t / SMASH_CHARGE_MAX).clamp(0.0, 1.0)
                     };
                     self.attack_charge = charge;
-                    let dir = if self.body.face_right { 1.0 } else { -1.0 };
-                    self.body.velocity.x = dir * (5.8 + charge * 2.2);
-                    self.burst_dust = Some((self.body.position, -dir, 8 + (charge * 6.0) as u32));
+                    let kind = match smash_dir {
+                        SmashDir::Forward => MoveKind::Smash,
+                        SmashDir::Up => MoveKind::UpSmash,
+                        SmashDir::Down => MoveKind::DownSmash,
+                    };
+                    let face = if self.body.face_right { 1.0 } else { -1.0 };
+                    match smash_dir {
+                        SmashDir::Forward => {
+                            self.body.velocity.x = face * (5.8 + charge * 2.2);
+                        }
+                        SmashDir::Up | SmashDir::Down => {
+                            self.body.velocity.x = face * (1.2 + charge * 0.8);
+                        }
+                    }
+                    self.burst_dust = Some((self.body.position, -face, 8 + (charge * 6.0) as u32));
                     if charge >= 0.45 {
                         self.burst_ring = Some(self.body.position + Vec3::Y * 0.7);
                     }
                     let swing_id = self.next_swing_id;
                     self.next_swing_id = self.next_swing_id.wrapping_add(1).max(1);
                     self.action = Action::Attack {
-                        kind: MoveKind::Smash,
+                        kind,
                         timer: 0.0,
                         swing_id,
                     };
@@ -1541,7 +1628,48 @@ impl Fighter {
                 self.sfx_swing = Some(true);
                 self.sfx_ledge = true;
                 self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 8));
-            } else if input.jump || input.up || self.buf_jump > 0.0 {
+            } else if input.shield || input.dodge || self.buf_dodge > 0.0 {
+                // Ledge roll: invulnerable roll onto the deck.
+                self.buf_dodge = 0.0;
+                self.body.position.x = edge_x + inward * 0.45;
+                self.body.position.y = top + 0.05;
+                self.body.grounded = true;
+                self.body.face_right = inward > 0.0;
+                self.body.velocity = Vec3::new(inward * 8.2, 0.0, 0.0);
+                self.invuln = self.invuln.max(0.32);
+                self.ledge_cooldown = 0.6;
+                self.body.air_jumps = 1;
+                self.wall_jumps = 1;
+                self.special_up_used = false;
+                self.body.air_dodges = 1;
+                self.action = Action::Dodge {
+                    timer: 0.0,
+                    air: false,
+                };
+                self.anim_time = 0.0;
+                self.sfx_dodge = true;
+                self.sfx_ledge = true;
+                self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 9));
+            } else if input.jump || self.buf_jump > 0.0 {
+                // Ledge jump: quick hop onto the stage (faster than Mixamo climb).
+                self.buf_jump = 0.0;
+                self.body.position.x = edge_x + inward * 0.4;
+                self.body.position.y = top + 0.08;
+                self.body.grounded = false;
+                self.body.on_platform = false;
+                self.body.face_right = inward > 0.0;
+                self.body.velocity = Vec3::new(inward * 4.5, 7.8, 0.0);
+                self.invuln = self.invuln.max(0.22);
+                self.ledge_cooldown = 0.5;
+                self.body.air_jumps = 1;
+                self.wall_jumps = 1;
+                self.special_up_used = false;
+                self.body.air_dodges = 1;
+                self.action = Action::Jump;
+                self.anim_time = 0.0;
+                self.sfx_ledge = true;
+                self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 7));
+            } else if input.up {
                 self.buf_jump = 0.0;
                 self.invuln = self.invuln.max(LEDGE_CLIMB_DUR + 0.12);
                 self.action = Action::LedgeClimb {
@@ -1660,7 +1788,12 @@ impl Fighter {
         // Down without a horizontal stick: spot dodge. Plain E/LB hold stays shield.
         let spot_press = input.dodge && self.body.grounded && wish_raw.abs() <= 0.25 && input.down;
         let want_dodge = roll_press || spot_press || roll_from_shield || self.buf_dodge > 0.0;
-        let want_attack = (input.attack || self.buf_attack > 0.0) && !shield_ok;
+        // Sustained A + direction arms smash charge without a fresh press frame.
+        let hold_smash_intent = input.attack_held
+            && !input.attack
+            && (input.up || input.down || wish_raw.abs() > 0.35);
+        let want_attack =
+            (input.attack || self.buf_attack > 0.0 || hold_smash_intent) && !shield_ok;
         let want_jump = input.jump || self.buf_jump > 0.0;
         let want_special = input.special || self.buf_special > 0.0;
         let want_grab = (input.grab || self.buf_grab > 0.0) && self.body.grounded;
@@ -1904,44 +2037,88 @@ impl Fighter {
             self.buf_jump = 0.0;
             self.buf_special = 0.0;
             self.buf_grab = 0.0;
+            let facing_sign = if self.body.face_right { 1.0 } else { -1.0 };
+            let stick_fwd = wish * facing_sign;
+            // Sustained A hold (not the press frame) arms vertical / soft-stick smash charge.
+            // Fresh press keeps tilts, Fair/Bair, dash attack, and hard-flick smash usable.
+            let smash_charge = input.attack_held && !input.attack;
             let kind = if !self.body.grounded {
                 if input.down {
                     MoveKind::Dair
                 } else if input.up {
                     MoveKind::Uair
+                } else if stick_fwd > 0.35 {
+                    MoveKind::Fair
+                } else if stick_fwd < -0.35 {
+                    MoveKind::Bair
                 } else {
                     MoveKind::Nair
                 }
             } else if input.up {
-                MoveKind::UpTilt
+                if smash_charge {
+                    MoveKind::UpSmash
+                } else {
+                    MoveKind::UpTilt
+                }
             } else if input.down {
-                MoveKind::DownSweep
-            } else if wish.abs() > 0.35 || self.body.velocity.x.abs() > 2.2 {
+                if smash_charge {
+                    MoveKind::DownSmash
+                } else {
+                    MoveKind::DownSweep
+                }
+            } else if self.body.velocity.x.abs() > 2.2 && input.attack {
+                // Dash attack: run + A press (even when the key is also "held" that frame).
                 MoveKind::Smash
+            } else if wish.abs() > 0.72 {
+                MoveKind::Smash
+            } else if wish.abs() > 0.35 && smash_charge {
+                MoveKind::Smash
+            } else if wish.abs() > 0.28 {
+                MoveKind::FTilt
             } else {
                 MoveKind::Jab
             };
-            if wish != 0.0 {
+            // Face the stick for grounded moves and Fair; Bair keeps facing (hits behind).
+            if self.body.grounded {
+                if wish != 0.0 {
+                    self.body.face_right = wish > 0.0;
+                }
+            } else if kind == MoveKind::Fair && wish.abs() > 0.15 {
                 self.body.face_right = wish > 0.0;
             }
-            if matches!(kind, MoveKind::Smash) && input.attack_held {
+            let will_dash = kind == MoveKind::Smash
+                && self.body.grounded
+                && self.body.velocity.x.abs() > 2.2
+                && input.attack;
+            let charge_dir = if matches!(kind, MoveKind::UpSmash) {
+                Some(SmashDir::Up)
+            } else if matches!(kind, MoveKind::DownSmash) {
+                Some(SmashDir::Down)
+            } else if matches!(kind, MoveKind::Smash) && input.attack_held && !will_dash {
+                // Hold-to-charge smash; dash attack skips the charge windup.
+                Some(SmashDir::Forward)
+            } else {
+                None
+            };
+            if let Some(smash_dir) = charge_dir {
                 self.attack_charge = 0.0;
                 self.jab_chain = 0;
                 self.is_dash_attack = false;
                 self.body.velocity.x *= 0.25;
-                self.action = Action::ChargeSmash { timer: 0.0 };
+                self.action = Action::ChargeSmash {
+                    timer: 0.0,
+                    dir: smash_dir,
+                };
                 self.anim_time = 0.0;
                 self.sfx_charge = true;
             } else {
                 self.attack_charge = 0.0;
                 let dir = if self.body.face_right { 1.0 } else { -1.0 };
                 self.jab_chain = if kind == MoveKind::Jab { 1 } else { 0 };
-                self.is_dash_attack = kind == MoveKind::Smash
-                    && self.body.grounded
-                    && self.body.velocity.x.abs() > 2.2
-                    && !input.attack_held;
+                self.is_dash_attack = will_dash;
                 match kind {
                     MoveKind::Jab => self.body.velocity.x = dir * 1.4,
+                    MoveKind::FTilt => self.body.velocity.x = dir * 2.2,
                     MoveKind::Smash => {
                         let speed = if self.is_dash_attack { 7.4 } else { 5.8 };
                         self.body.velocity.x = dir * speed;
@@ -1951,10 +2128,18 @@ impl Fighter {
                             if self.is_dash_attack { 10 } else { 8 },
                         ));
                     }
-                    MoveKind::UpTilt | MoveKind::DownSweep => {
+                    MoveKind::UpTilt
+                    | MoveKind::UpSmash
+                    | MoveKind::DownSweep
+                    | MoveKind::DownSmash => {
                         self.body.velocity.x = dir * 0.8;
                     }
-                    MoveKind::Nair | MoveKind::Uair | MoveKind::Dair | MoveKind::Dive => {}
+                    MoveKind::Nair
+                    | MoveKind::Fair
+                    | MoveKind::Bair
+                    | MoveKind::Uair
+                    | MoveKind::Dair
+                    | MoveKind::Dive => {}
                     MoveKind::Slide => {}
                     MoveKind::Grab
                     | MoveKind::SpecialN
@@ -1973,6 +2158,10 @@ impl Fighter {
                 self.sfx_swing = Some(matches!(
                     kind,
                     MoveKind::Smash
+                        | MoveKind::UpSmash
+                        | MoveKind::DownSmash
+                        | MoveKind::Fair
+                        | MoveKind::Bair
                         | MoveKind::Dair
                         | MoveKind::Dive
                         | MoveKind::DownSweep
@@ -2957,10 +3146,13 @@ impl Fighter {
                     clips.ledge_climb.sample(t, &mut target);
                 }
                 Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
-                Action::ChargeSmash { timer } => {
-                    clips
-                        .smash
-                        .sample(0.08 + (timer * 22.0).sin() * 0.012, &mut target);
+                Action::ChargeSmash { timer, dir } => {
+                    let clip = match dir {
+                        SmashDir::Forward => &clips.smash,
+                        SmashDir::Up => &clips.up_atk,
+                        SmashDir::Down => &clips.down_atk,
+                    };
+                    clip.sample(0.08 + (timer * 22.0).sin() * 0.012, &mut target);
                 }
                 Action::Dodge { timer, .. } => {
                     let t = Self::attack_anim_t(timer, DODGE_DURATION, &clips.dodge);
@@ -2988,17 +3180,29 @@ impl Fighter {
                             let t = Self::attack_anim_t(timer, move_dur, clip);
                             clip.sample(t, &mut target);
                         }
-                        MoveKind::UpTilt | MoveKind::Uair => {
+                        MoveKind::FTilt => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.ftilt);
+                            clips.ftilt.sample(t, &mut target);
+                        }
+                        MoveKind::UpTilt | MoveKind::UpSmash | MoveKind::Uair => {
                             let t = Self::attack_anim_t(timer, move_dur, &clips.up_atk);
                             clips.up_atk.sample(t, &mut target);
                         }
-                        MoveKind::DownSweep => {
+                        MoveKind::DownSweep | MoveKind::DownSmash => {
                             let t = Self::attack_anim_t(timer, move_dur, &clips.down_atk);
                             clips.down_atk.sample(t, &mut target);
                         }
                         MoveKind::Nair => {
                             let t = Self::attack_anim_t(timer, move_dur, &clips.nair);
                             clips.nair.sample(t, &mut target);
+                        }
+                        MoveKind::Fair => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.fair);
+                            clips.fair.sample(t, &mut target);
+                        }
+                        MoveKind::Bair => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.bair);
+                            clips.bair.sample(t, &mut target);
                         }
                         MoveKind::Dair => {
                             let t = Self::attack_anim_t(timer, move_dur, &clips.dair);
@@ -3302,11 +3506,22 @@ impl Fighter {
                 self.push_skel(avatar, HumanBone::RightUpperArm, HumanBone::RightLowerArm, fist_r * 0.85, &mut caps, &mut n);
                 self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r, &mut caps, &mut n);
             }
-            MoveKind::Smash | MoveKind::SpecialS | MoveKind::UpTilt | MoveKind::Uair => {
+            MoveKind::Smash
+            | MoveKind::FTilt
+            | MoveKind::SpecialS
+            | MoveKind::UpTilt
+            | MoveKind::UpSmash
+            | MoveKind::Fair
+            | MoveKind::Uair => {
                 self.push_skel(avatar, HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, shin_r, &mut caps, &mut n);
                 self.push_skel(avatar, HumanBone::RightLowerLeg, HumanBone::RightFoot, foot_r, &mut caps, &mut n);
             }
-            MoveKind::DownSweep | MoveKind::Nair | MoveKind::Slide => {
+            MoveKind::Bair => {
+                // Back aerial: trailing leg/foot (still skeleton-exact).
+                self.push_skel(avatar, HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, shin_r, &mut caps, &mut n);
+                self.push_skel(avatar, HumanBone::LeftLowerLeg, HumanBone::LeftFoot, foot_r, &mut caps, &mut n);
+            }
+            MoveKind::DownSweep | MoveKind::DownSmash | MoveKind::Nair | MoveKind::Slide => {
                 for (u, l, f) in [
                     (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
                     (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
@@ -3476,7 +3691,10 @@ mod tests {
             jab: one(false),
             jab2: one(false),
             smash: one(false),
+            ftilt: one(false),
             nair: one(false),
+            fair: one(false),
+            bair: one(false),
             up_atk: one(false),
             down_atk: one(false),
             dair: one(false),
@@ -3916,7 +4134,6 @@ mod tests {
         assert!(f.invuln > 0.0);
 
         let climb = Input {
-            jump: true,
             up: true,
             ..Input::default()
         };
@@ -3927,6 +4144,254 @@ mod tests {
         }
         assert!(f.body.grounded, "climb should plant on the deck");
         assert!(f.body.position.y > -0.05);
+    }
+
+    #[test]
+    fn ledge_jump_and_roll_are_distinct_getups() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let hang = |f: &mut Fighter| {
+            f.body.grounded = false;
+            f.body.position.x = stage.main_floor.min_x - 0.35;
+            f.body.position.y = -0.35;
+            f.body.velocity = Vec3::new(1.5, -2.5, 0.0);
+            f.body.air_jumps = 0;
+            f.ledge_cooldown = 0.0;
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            assert!(matches!(f.action, Action::LedgeHang { .. }));
+        };
+        let mut fj = Fighter::new(
+            &avatar,
+            FighterSpec::custom("J".into(), "j".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        hang(&mut fj);
+        fj.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                jump: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(fj.action, Action::Jump),
+            "ledge jump should hop, got {:?}",
+            fj.action
+        );
+
+        let mut fr = Fighter::new(
+            &avatar,
+            FighterSpec::custom("R".into(), "r".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        hang(&mut fr);
+        fr.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                shield: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(fr.action, Action::Dodge { air: false, .. }),
+            "ledge roll should dodge onto deck, got {:?}",
+            fr.action
+        );
+        assert!(fr.body.grounded);
+    }
+
+    #[test]
+    fn aerial_stick_picks_fair_and_bair_without_flipping_on_bair() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut fair_f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("F".into(), "f".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        fair_f.body.grounded = false;
+        fair_f.body.face_right = true;
+        fair_f.body.position.y = 1.2;
+        fair_f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                move_x: 1.0,
+                attack: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(
+                fair_f.action,
+                Action::Attack {
+                    kind: MoveKind::Fair,
+                    ..
+                }
+            ),
+            "expected Fair, got {:?}",
+            fair_f.action
+        );
+        assert!(fair_f.body.face_right);
+
+        let mut bair_f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("B".into(), "b".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        bair_f.body.grounded = false;
+        bair_f.body.face_right = true;
+        bair_f.body.position.y = 1.2;
+        bair_f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                move_x: -1.0,
+                attack: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(
+                bair_f.action,
+                Action::Attack {
+                    kind: MoveKind::Bair,
+                    ..
+                }
+            ),
+            "expected Bair, got {:?}",
+            bair_f.action
+        );
+        assert!(
+            bair_f.body.face_right,
+            "Bair must keep facing; got face_right={}",
+            bair_f.body.face_right
+        );
+    }
+
+    #[test]
+    fn soft_stick_is_ftilt_and_hold_up_charges_up_smash() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut ft = Fighter::new(
+            &avatar,
+            FighterSpec::custom("T".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        ft.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                move_x: 0.45,
+                attack: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(
+                ft.action,
+                Action::Attack {
+                    kind: MoveKind::FTilt,
+                    ..
+                }
+            ),
+            "expected FTilt, got {:?}",
+            ft.action
+        );
+
+        let mut us = Fighter::new(
+            &avatar,
+            FighterSpec::custom("U".into(), "u".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        // Sustained A hold (no press frame) + up arms up-smash charge.
+        us.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                up: true,
+                attack_held: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(
+                us.action,
+                Action::ChargeSmash {
+                    dir: SmashDir::Up,
+                    ..
+                }
+            ),
+            "expected Up smash charge, got {:?}",
+            us.action
+        );
+        // Fresh up+A must stay an up-tilt, not a charge.
+        let mut ut = Fighter::new(
+            &avatar,
+            FighterSpec::custom("UT".into(), "ut".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        ut.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                up: true,
+                attack: true,
+                attack_held: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(
+                ut.action,
+                Action::Attack {
+                    kind: MoveKind::UpTilt,
+                    ..
+                }
+            ),
+            "up+A tap should be UpTilt, got {:?}",
+            ut.action
+        );
     }
 
     #[test]
@@ -5784,7 +6249,10 @@ mod tests {
         let clips = dummy_clips();
         let stage = StageGeometry::default();
         let mut f = test_fighter(&avatar, 0.0, true);
-        f.action = Action::ChargeSmash { timer: 0.2 };
+        f.action = Action::ChargeSmash {
+            timer: 0.2,
+            dir: SmashDir::Forward,
+        };
         f.step(
             &avatar,
             &clips,

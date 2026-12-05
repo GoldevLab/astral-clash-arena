@@ -222,11 +222,21 @@ pub fn resolve_combat(
             }
             let heavy0 = matches!(
                 k0,
-                MoveKind::Smash | MoveKind::Dair | MoveKind::Dive | MoveKind::Slide
+                MoveKind::Smash
+                    | MoveKind::UpSmash
+                    | MoveKind::DownSmash
+                    | MoveKind::Dair
+                    | MoveKind::Dive
+                    | MoveKind::Slide
             );
             let heavy1 = matches!(
                 k1,
-                MoveKind::Smash | MoveKind::Dair | MoveKind::Dive | MoveKind::Slide
+                MoveKind::Smash
+                    | MoveKind::UpSmash
+                    | MoveKind::DownSmash
+                    | MoveKind::Dair
+                    | MoveKind::Dive
+                    | MoveKind::Slide
             );
             if let Some(pos) = clash_pos {
                 if heavy0 == heavy1 && k0 != MoveKind::Grab && k1 != MoveKind::Grab {
@@ -389,7 +399,11 @@ pub fn resolve_combat(
             continue;
         }
         let data = kind.data_ex(fighters[att].is_dash_attack);
-        let charge = if matches!(kind, MoveKind::Smash) && !fighters[att].is_dash_attack {
+        let charge = if matches!(
+            kind,
+            MoveKind::Smash | MoveKind::UpSmash | MoveKind::DownSmash
+        ) && !fighters[att].is_dash_attack
+        {
             fighters[att].attack_charge
         } else {
             0.0
@@ -463,7 +477,14 @@ pub fn resolve_combat(
             fighters[def].combo_timer = 0.0;
             let heavy = matches!(
                 kind,
-                MoveKind::Smash | MoveKind::Dair | MoveKind::Dive | MoveKind::Slide
+                MoveKind::Smash
+                    | MoveKind::UpSmash
+                    | MoveKind::DownSmash
+                    | MoveKind::Fair
+                    | MoveKind::Bair
+                    | MoveKind::Dair
+                    | MoveKind::Dive
+                    | MoveKind::Slide
             ) || kb_speed >= 13.5;
             let accent = Vec3::from_array(fighters[att].spec.accent);
             let power = if lethal {
@@ -473,6 +494,7 @@ pub fn resolve_combat(
             } else {
                 0.75
             };
+            // Ultimate-style layered hit lives in fx::hit; heavy/lethal only add weight.
             fx::hit(
                 fighters[att].spec.kit,
                 contact,
@@ -483,25 +505,18 @@ pub fn resolve_combat(
             );
             if heavy || lethal {
                 bursts.push(Burst::hit_sparks(contact, kb_dir, power, accent));
-                bursts.push(Burst::shockwave_flash(
-                    contact,
-                    accent,
-                    if lethal { 2.0 } else { 1.35 },
-                ));
             }
             if lethal {
                 bursts.push(Burst::shockwave_flash(
                     contact,
-                    Vec3::new(1.0, 0.25, 0.22),
-                    2.2,
+                    Vec3::new(1.0, 0.22, 0.18),
+                    2.35,
                 ));
                 bursts.push(Burst::shockwave_flash(
                     contact,
-                    Vec3::new(1.0, 0.88, 0.32),
-                    1.5,
+                    Vec3::new(1.0, 0.88, 0.2),
+                    1.75,
                 ));
-            } else if heavy {
-                bursts.push(Burst::shockwave_flash(contact, accent, 1.35));
             }
             events.push(CombatEvent::Hit {
                 attacker: att,

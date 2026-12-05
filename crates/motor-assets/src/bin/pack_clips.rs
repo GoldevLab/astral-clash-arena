@@ -128,6 +128,30 @@ fn main() -> Result<()> {
             range: Some((0.12, 0.72)),
         },
         ClipSpec {
+            // Capoeira high kick — forward aerial.
+            out_name: "fair",
+            src: "vr:Capoeira High Kick With Forward Step.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.15, 0.95)),
+        },
+        ClipSpec {
+            // Flipping Backwards To Kick — back aerial (keep facing; hit behind).
+            out_name: "bair",
+            src: "vr:Flipping Backwards To Kick.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.10, 0.85)),
+        },
+        ClipSpec {
+            // Capoeira thrust kick — forward tilt.
+            out_name: "ftilt",
+            src: "vr:Capoeira Thrust Kick.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.10, 0.90)),
+        },
+        ClipSpec {
             out_name: "hitstun",
             src: "mu:hit_reaction.fbx",
             looping: false,

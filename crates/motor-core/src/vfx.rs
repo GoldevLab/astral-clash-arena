@@ -261,52 +261,53 @@ impl Burst {
     }
 
     /// Bright directional impact sparks when a strike lands.
+    /// Smash Ultimate style: long yellow bolts along knockback, hot white tips.
     pub fn hit_sparks(origin: Vec3, dir: Vec3, power: f32, accent: Vec3) -> Self {
         let dir = dir.normalize_or_zero();
-        let speed = 6.5 + power * 5.5;
+        let speed = 11.0 + power * 7.5;
         Self {
             origin,
-            radius: 0.16,
+            radius: 0.1,
             velocity: dir * speed,
-            speed_jitter: 5.5 + power * 3.0,
-            force: Vec3::new(0.0, -8.0, 0.0),
-            drag: 2.0,
-            life: 0.34 + power * 0.16,
-            size_start: 0.08 + power * 0.04,
-            size_end: 0.015,
-            stretch: 0.07,
-            turbulence: 1.8,
-            emissive: 42.0,
+            speed_jitter: 3.2 + power * 2.0,
+            force: Vec3::new(0.0, -4.0, 0.0),
+            drag: 2.6,
+            life: 0.22 + power * 0.1,
+            size_start: 0.1 + power * 0.05,
+            size_end: 0.012,
+            stretch: 0.16 + power * 0.05,
+            turbulence: 0.9,
+            emissive: 55.0,
             opacity: 1.0,
-            breakup: 0.0,
+            breakup: 0.15,
             bounce: 0.0,
-            color_start: Vec3::new(1.0, 0.96, 0.80).lerp(accent, 0.35),
-            color_end: Vec3::new(1.0, 0.28, 0.04).lerp(accent, 0.5),
-            count: (40.0 + power * 36.0) as u32,
+            color_start: Vec3::new(1.0, 1.0, 0.95).lerp(accent, 0.12),
+            color_end: Vec3::new(1.0, 0.72, 0.08).lerp(accent, 0.25),
+            count: (36.0 + power * 28.0) as u32,
         }
     }
 
-    /// Crisp flash halo on heavy smash / clash impacts.
+    /// Crisp jagged flash halo on heavy smash / clash impacts (comic "POW" silhouette).
     pub fn shockwave_flash(origin: Vec3, color: Vec3, scale: f32) -> Self {
         Self {
             origin,
-            radius: 0.05,
+            radius: 0.04,
             velocity: Vec3::ZERO,
-            speed_jitter: 0.5 * scale,
+            speed_jitter: 0.85 * scale,
             force: Vec3::ZERO,
-            drag: 3.6,
-            life: 0.2,
-            size_start: 0.22 * scale,
-            size_end: 1.1 * scale,
+            drag: 4.2,
+            life: 0.16,
+            size_start: 0.35 * scale,
+            size_end: 1.55 * scale,
             stretch: 0.0,
             turbulence: 0.0,
-            emissive: 7.5,
-            opacity: 0.62,
-            breakup: 0.4,
+            emissive: 9.5,
+            opacity: 0.78,
+            breakup: 0.85,
             bounce: 0.0,
-            color_start: Vec3::new(1.0, 0.94, 0.82),
-            color_end: color,
-            count: 3,
+            color_start: Vec3::new(1.0, 0.98, 0.72),
+            color_end: color.lerp(Vec3::new(1.0, 0.55, 0.05), 0.35),
+            count: 5,
         }
     }
 
