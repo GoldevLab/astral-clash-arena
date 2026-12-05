@@ -25,7 +25,7 @@ use glam::{Mat4, Vec3};
 use motor_core::{perspective_webgpu, Avatar, Burst, Clock, FrameView, HumanBone};
 use motor_gpu::{wgpu, Engine, PostSettings, UiList, UiTextureId};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
@@ -145,6 +145,12 @@ pub struct ArenaWorld {
     pub intro_elapsed: f32,
     /// Title boot cinematic over the live WebGPU stage (seconds since engine ready).
     pub boot_reveal: f32,
+    /// Title: Online PVP submenu open (pick 1v1 / 2v2).
+    pub title_online_open: bool,
+    /// Title menu list scroll offset in px.
+    pub title_menu_scroll: f32,
+    /// Last computed max scroll for the Title menu.
+    title_scroll_max: f32,
     pub match_clock: f32,
     pub ko_banner_timer: f32,
     pub ko_banner_text: String,
@@ -282,6 +288,9 @@ impl ArenaWorld {
             show_touch_pad: false,
             intro_elapsed: 0.0,
             boot_reveal: 0.0,
+            title_online_open: false,
+            title_menu_scroll: 0.0,
+            title_scroll_max: 0.0,
             match_clock: 180.0,
             ko_banner_timer: 0.0,
             ko_banner_text: String::new(),
@@ -1505,6 +1514,8 @@ impl ArenaWorld {
             training_dummy_pct: self.training_dummy_pct,
             intro_elapsed: self.intro_elapsed,
             boot_reveal: self.boot_reveal,
+            title_online_open: self.title_online_open,
+            title_menu_scroll: self.title_menu_scroll,
             match_clock: self.match_clock,
             ko_banner_timer: self.ko_banner_timer,
             ko_banner_text: &self.ko_banner_text,
@@ -1532,6 +1543,8 @@ impl ArenaWorld {
         self.hit_regions = out.regions;
         self.touch_buttons = out.touch_buttons;
         self.touch_stick_zone = out.touch_stick;
+        self.title_scroll_max = out.title_scroll_max;
+        self.title_menu_scroll = self.title_menu_scroll.clamp(0.0, self.title_scroll_max);
         engine.set_ui(device, queue, &mut self.ui_list);
 
         frame
@@ -1830,6 +1843,7 @@ impl ArenaWorld {
             action,
             UiAction::PlayVsCpu
                 | UiAction::Play2P
+                | UiAction::ToggleOnlineMenu
                 | UiAction::Queue1v1
                 | UiAction::Queue2v2
                 | UiAction::StartMatch
@@ -1847,7 +1861,15 @@ impl ArenaWorld {
                 self.active_slot = 0;
                 self.screen = Screen::Select;
             }
+            UiAction::ToggleOnlineMenu => {
+                self.title_online_open = !self.title_online_open;
+                // Keep the expanded rows in view when opening PVP.
+                if self.title_online_open {
+                    self.title_menu_scroll = 0.0;
+                }
+            }
             UiAction::Queue1v1 => {
+                self.title_online_open = false;
                 self.mode = MatchMode::Online1v1;
                 self.active_slot = 0;
                 self.screen = Screen::Select;
@@ -1860,6 +1882,7 @@ impl ArenaWorld {
                 self.pose_for_menu(queue, engine);
             }
             UiAction::Queue2v2 => {
+                self.title_online_open = false;
                 self.mode = MatchMode::Online2v2;
                 self.active_slot = 0;
                 self.screen = Screen::Select;
@@ -1873,6 +1896,7 @@ impl ArenaWorld {
             }
             UiAction::CancelQueue => {
                 self.net.cancel();
+                self.boot_reveal = 3.0;
                 self.screen = Screen::Title;
             }
             UiAction::OpenSelect => {
@@ -2018,6 +2042,7 @@ impl ArenaWorld {
                     self.net.cancel();
                 }
                 self.show_controls = false;
+                self.boot_reveal = 3.0;
                 self.screen = Screen::Title;
                 let _ = self.sync_active_fighters(engine, device, queue);
                 self.pose_for_menu(queue, engine);
@@ -2402,6 +2427,18 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                     w.cursor = [position.x as f32, position.y as f32];
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(w) = &mut self.world {
+                    if w.screen == Screen::Title {
+                        let dy = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => -y * 36.0,
+                            MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+                        };
+                        w.title_menu_scroll =
+                            (w.title_menu_scroll + dy).clamp(0.0, w.title_scroll_max);
+                    }
+                }
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -2477,6 +2514,20 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                                 w.just_pressed_keys.insert(code);
                             }
                             w.held_keys.insert(code);
+                            // Title menu scroll: arrows / page keys.
+                            if w.screen == Screen::Title {
+                                let step = match code {
+                                    KeyCode::ArrowDown => 40.0,
+                                    KeyCode::ArrowUp => -40.0,
+                                    KeyCode::PageDown => 90.0,
+                                    KeyCode::PageUp => -90.0,
+                                    _ => 0.0,
+                                };
+                                if step != 0.0 {
+                                    w.title_menu_scroll = (w.title_menu_scroll + step)
+                                        .clamp(0.0, w.title_scroll_max);
+                                }
+                            }
                         }
                         ElementState::Released => {
                             w.held_keys.remove(&code);

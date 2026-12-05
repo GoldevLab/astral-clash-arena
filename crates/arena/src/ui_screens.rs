@@ -50,6 +50,8 @@ impl MatchMode {
 pub enum UiAction {
     PlayVsCpu,
     Play2P,
+    /// Expand / collapse the Online PVP submenu (1v1 / 2v2).
+    ToggleOnlineMenu,
     Queue1v1,
     Queue2v2,
     CancelQueue,
@@ -114,6 +116,8 @@ pub struct UiFrameOutput {
     pub touch_buttons: Vec<TouchButton>,
     /// Left-side Free Fire style move stick (dynamic origin).
     pub touch_stick: Option<UiRect>,
+    /// Max scroll offset for the Title menu list (0 when content fits).
+    pub title_scroll_max: f32,
 }
 
 pub struct UiModel<'a> {
@@ -150,6 +154,10 @@ pub struct UiModel<'a> {
     pub intro_elapsed: f32,
     /// Seconds into the Title boot cinematic (0 = just entered engine).
     pub boot_reveal: f32,
+    /// Title menu: Online PVP submenu expanded.
+    pub title_online_open: bool,
+    /// Title menu list scroll in pixels (wheel / drag).
+    pub title_menu_scroll: f32,
     pub match_clock: f32,
     pub ko_banner_timer: f32,
     pub ko_banner_text: &'a str,
@@ -796,13 +804,16 @@ pub fn build_ui(
     let mut regions = Vec::new();
     let mut touch_buttons = Vec::new();
     let mut touch_stick = None;
+    let mut title_scroll_max = 0.0;
     let s = scale_ui(model.width, model.height);
 
     if model.show_controls {
         draw_controls_modal(model, s, list, &mut regions);
     } else {
         match model.screen {
-            Screen::Title => draw_title(model, s, list, &mut regions),
+            Screen::Title => {
+                title_scroll_max = draw_title(model, s, list, &mut regions);
+            }
             Screen::Select => draw_select(model, s, measure, list, &mut regions),
             Screen::Queue => draw_queue(model, s, list, &mut regions),
             Screen::Intro => draw_intro(model, s, list),
@@ -895,10 +906,11 @@ pub fn build_ui(
         regions,
         touch_buttons,
         touch_stick,
+        title_scroll_max,
     }
 }
 
-fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
+fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) -> f32 {
     let w = model.width;
     let h = model.height;
     let chrome = layout_chrome(w, h, s, model.safe_inset);
@@ -1105,77 +1117,177 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
 
         let bx = pad_x;
         let bw = card_w.min(w - pad_x - chrome.inset_right);
-        let bh = if chrome.short { 48.0 * s } else { 58.0 * s };
-        let gap = if chrome.short { 8.0 * s } else { 11.0 * s };
-        let mut by = rule_y + 36.0 * s;
-        let btn_h = if chrome.short { 44.0 * s } else { bh };
+        let gap = if chrome.short { 7.0 * s } else { 10.0 * s };
+        let btn_h = if chrome.short { 42.0 * s } else { 52.0 * s };
+        let sub_h = btn_h * 0.82;
+        let panel_bottom = top_y - 14.0 * s + panel_h;
+        let viewport_top = rule_y + 34.0 * s;
+        let viewport_bottom = (panel_bottom - 14.0 * s).max(viewport_top + 80.0 * s);
+        let viewport_h = (viewport_bottom - viewport_top).max(1.0);
 
-        // Hit targets only once the menu is visible enough to click.
-        if menu_a > 0.55 {
-            button(
-                list,
-                regions,
-                model.cursor,
-                model.time,
-                UiRect::new(bx, by, bw, btn_h),
-                "ONLINE 1V1",
-                18.0 * s,
+        // Single ONLINE entry expands into 1v1 / 2v2; list scrolls for future items.
+        let online_label = if model.title_online_open {
+            "ONLINE PVP  ▾"
+        } else {
+            "ONLINE PVP  ▸"
+        };
+        let mut items: Vec<(&str, f32, f32, bool, [f32; 4], UiAction)> = vec![(
+            online_label,
+            btn_h,
+            17.0 * s,
+            true,
+            GOLD,
+            UiAction::ToggleOnlineMenu,
+        )];
+        if model.title_online_open {
+            items.push((
+                "1V1 MATCH",
+                sub_h,
+                15.0 * s,
                 true,
                 GOLD,
                 UiAction::Queue1v1,
-            );
-            by += btn_h + gap;
-            button(
-                list,
-                regions,
-                model.cursor,
-                model.time,
-                UiRect::new(bx, by, bw, btn_h),
-                "ONLINE 2V2",
-                18.0 * s,
+            ));
+            items.push((
+                "2V2 MATCH",
+                sub_h,
+                15.0 * s,
                 true,
                 [1.0, 0.55, 0.82, 1.0],
                 UiAction::Queue2v2,
+            ));
+        }
+        items.push((
+            "VS CPU",
+            btn_h,
+            16.0 * s,
+            false,
+            P1_COL,
+            UiAction::PlayVsCpu,
+        ));
+        items.push((
+            "LOCAL 2P",
+            btn_h,
+            15.0 * s,
+            false,
+            [0.45, 0.95, 0.78, 1.0],
+            UiAction::Play2P,
+        ));
+        items.push((
+            "SELECT / CONTROLS",
+            btn_h * 0.9,
+            14.0 * s,
+            false,
+            MUTED,
+            UiAction::OpenSelect,
+        ));
+
+        let content_h: f32 = items
+            .iter()
+            .map(|(_, h, _, _, _, _)| *h)
+            .sum::<f32>()
+            + gap * (items.len().saturating_sub(1) as f32);
+        let scroll_max = (content_h - viewport_h).max(0.0);
+        let scroll = model.title_menu_scroll.clamp(0.0, scroll_max);
+
+        // Soft fade masks so scrolled rows don't draw over the brand header / panel edge.
+        list.gradient_rect(
+            bx - 4.0 * s,
+            viewport_top - 10.0 * s,
+            bw + 20.0 * s,
+            12.0 * s,
+            0.0,
+            [0.02, 0.05, 0.10, 0.55 * menu_a],
+            [0.02, 0.05, 0.10, 0.0],
+            0.0,
+            [0.0; 4],
+        );
+
+        if menu_a > 0.55 {
+            let mut y = viewport_top - scroll;
+            for (label, height, font, primary, accent, action) in &items {
+                let row_bottom = y + *height;
+                let drawable = row_bottom > viewport_top + 1.0 && y < viewport_bottom - 1.0;
+                // Only accept clicks on rows fully inside the scroll viewport.
+                let hittable = y >= viewport_top - 0.5 && row_bottom <= viewport_bottom + 0.5;
+                if drawable {
+                    let indent = matches!(action, UiAction::Queue1v1 | UiAction::Queue2v2);
+                    let row_x = if indent { bx + 18.0 * s } else { bx };
+                    let row_w = if indent { bw - 18.0 * s } else { bw };
+                    let mut scratch = Vec::new();
+                    let hit_sink = if hittable {
+                        &mut *regions
+                    } else {
+                        &mut scratch
+                    };
+                    button(
+                        list,
+                        hit_sink,
+                        model.cursor,
+                        model.time,
+                        UiRect::new(row_x, y, row_w, *height),
+                        label,
+                        *font,
+                        *primary,
+                        *accent,
+                        *action,
+                    );
+                }
+                y += *height + gap;
+            }
+        }
+
+        // Scrollbar when the list overflows.
+        if scroll_max > 1.0 && menu_a > 0.4 {
+            let track_x = bx + bw + 6.0 * s;
+            let track_w = 4.0 * s;
+            list.rounded_rect(
+                track_x,
+                viewport_top,
+                track_w,
+                viewport_h,
+                2.0,
+                with_alpha(P1_COL, 0.18 * menu_a),
+                0.0,
+                [0.0; 4],
             );
-            by += btn_h + gap;
-            button(
-                list,
-                regions,
-                model.cursor,
-                model.time,
-                UiRect::new(bx, by, bw, btn_h),
-                "VS CPU",
-                17.0 * s,
-                false,
-                P1_COL,
-                UiAction::PlayVsCpu,
+            let thumb_h = (viewport_h * (viewport_h / content_h)).clamp(18.0 * s, viewport_h);
+            let thumb_t = if scroll_max > 0.0 {
+                scroll / scroll_max
+            } else {
+                0.0
+            };
+            let thumb_y = viewport_top + (viewport_h - thumb_h) * thumb_t;
+            list.rounded_rect(
+                track_x,
+                thumb_y,
+                track_w,
+                thumb_h,
+                2.0,
+                with_alpha(GOLD, 0.7 * menu_a),
+                0.0,
+                [0.0; 4],
             );
-            by += btn_h + gap;
-            button(
-                list,
-                regions,
-                model.cursor,
-                model.time,
-                UiRect::new(bx, by, bw, btn_h),
-                "LOCAL 2P",
-                16.0 * s,
-                false,
-                [0.45, 0.95, 0.78, 1.0],
-                UiAction::Play2P,
-            );
-            by += btn_h + gap;
-            button(
-                list,
-                regions,
-                model.cursor,
-                model.time,
-                UiRect::new(bx, by, bw, btn_h * 0.9),
-                "SELECT / CONTROLS",
-                15.0 * s,
-                false,
-                MUTED,
-                UiAction::OpenSelect,
-            );
+            if scroll > 1.0 {
+                list.text(
+                    bx + bw * 0.5,
+                    viewport_top + 2.0 * s,
+                    11.0 * s,
+                    with_alpha(MUTED, menu_a),
+                    Align::Center,
+                    "▴",
+                );
+            }
+            if scroll < scroll_max - 1.0 {
+                list.text(
+                    bx + bw * 0.5,
+                    viewport_bottom - 16.0 * s,
+                    11.0 * s,
+                    with_alpha(MUTED, menu_a),
+                    Align::Center,
+                    "▾",
+                );
+            }
         }
 
         // Bottom match tip strip
@@ -1226,7 +1338,9 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
             Align::Center,
             tip_msg,
         );
+        return scroll_max;
     }
+    0.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3715,6 +3829,8 @@ mod tests {
                         training_dummy_pct: 50.0,
                         intro_elapsed: 0.0,
                         boot_reveal: 3.0,
+                        title_online_open: false,
+                        title_menu_scroll: 0.0,
                         match_clock: 180.0,
                         ko_banner_timer: 0.0,
                         ko_banner_text: "",
