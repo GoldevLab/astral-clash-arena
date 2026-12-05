@@ -1104,9 +1104,14 @@ impl Fighter {
             }
         }
         if on_rock && self.body.grounded {
+            // Stick to the rock profile every frame so bumps/dips are followed exactly.
+            // A drop steeper than a step becomes a walk-off instead of a teleport.
             if let Some(t) = solid.top_at(pos.x) {
-                if (t - pos.y).abs() <= SOLID_STEP_UP {
+                let dy = t - pos.y;
+                if dy.abs() <= SOLID_STEP_UP {
                     pos.y = t;
+                } else if dy < -SOLID_STEP_UP {
+                    self.body.grounded = false;
                 }
             }
         }
@@ -2472,7 +2477,10 @@ impl Fighter {
             {
                 clips.crouch_walk.sample(self.anim_time, &mut target);
             } else {
-                clips.crouch.sample(self.anim_time, &mut target);
+                // Planted crouch-walk stance with a tiny sway — dedicated Mixamo
+                // crouch idles fold the torso flat and look broken.
+                let sway = (self.anim_time * 1.6).sin() * 0.025;
+                clips.crouch.sample((0.05 + sway).max(0.0), &mut target);
             }
         } else {
             match self.action {
@@ -2635,14 +2643,16 @@ impl Fighter {
             ) * scale_m
                 * facing
         };
-        // Probe once without plant, then sink the root so the lowest sole meets the stage.
+        // Probe once without plant, then sink the root so the lowest sole meets the
+        // contact surface (`body.position.y` — flat floors, soft platforms, or solid rock).
         let mut root = build_root(0.0);
         avatar
             .skeleton
             .world_matrices(&self.locals, root, &mut self.world);
         if self.wants_foot_plant() {
             if let Some(low) = Self::lowest_support_y_from(avatar, &self.world) {
-                self.foot_plant = (low - self.sole_clearance).clamp(-0.12, 0.35);
+                let target = self.body.position.y + self.sole_clearance;
+                self.foot_plant = (low - target).clamp(-0.15, 0.55);
             } else {
                 self.foot_plant = 0.0;
             }
@@ -4437,12 +4447,51 @@ mod tests {
         }
         assert!(f.body.grounded);
         if let Some(low) = Fighter::lowest_support_y_from(&avatar, &f.world) {
+            let target = f.body.position.y + f.sole_clearance;
             assert!(
-                (low - f.sole_clearance).abs() < 0.05,
-                "support bone y={low} sole_clearance={}",
+                (low - target).abs() < 0.05,
+                "support bone y={low} target={target} sole_clearance={}",
                 f.sole_clearance
             );
         }
+    }
+
+    #[test]
+    fn foot_plant_targets_elevated_platforms_not_world_zero() {
+        let avatar = dummy_avatar();
+        let mut clips = dummy_clips();
+        clips.idle.hips = vec![Vec3::Y];
+        clips.idle.looping = true;
+        let stage = StageGeometry::for_kind(crate::stage::StageKind::Colosseum);
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.grounded = true;
+        f.body.on_platform = true;
+        f.body.position.y = 2.15;
+        f.action = Action::Idle;
+        f.posed = false;
+        for _ in 0..8 {
+            f.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input::default(),
+                STEP,
+                true,
+            );
+        }
+        if let Some(low) = Fighter::lowest_support_y_from(&avatar, &f.world) {
+            let target = f.body.position.y + f.sole_clearance;
+            assert!(
+                (low - target).abs() < 0.08,
+                "platform plant missed: low={low} target={target} plant={}",
+                f.foot_plant
+            );
+        }
+        assert!(
+            f.foot_plant < 0.5,
+            "plant should not clamp from absolute Y, got {}",
+            f.foot_plant
+        );
     }
 
     #[test]

@@ -79,11 +79,12 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "crouch",
-            // Mixamo Crouch Idle — natural squat without an extreme torso fold.
-            src: "mu:crouch_idle.fbx",
+            // Planted slice of Crouch Walk Forward — same stance as crouch locomotion
+            // (dedicated Mixamo crouch idles fold the torso flat and look broken).
+            src: "mu:crouch_walk.fbx",
             looping: true,
             hold_height: false,
-            range: None,
+            range: Some((0.0, 0.10)),
         },
         ClipSpec {
             // Full Cross Punch: windup → peak → short retract (trim idle tails only).

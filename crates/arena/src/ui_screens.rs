@@ -150,13 +150,14 @@ const P2_COL: [f32; 4] = [1.0, 0.22, 0.48, 1.0];
 /// Callouts, timers under pressure, primary CTAs.
 const GOLD: [f32; 4] = [1.0, 0.78, 0.18, 1.0];
 const WHITE: [f32; 4] = [0.98, 0.99, 1.0, 1.0];
-const MUTED: [f32; 4] = [0.62, 0.72, 0.84, 1.0];
-const PANEL_BG: [f32; 4] = [0.035, 0.045, 0.085, 0.92];
-const PANEL_DARK: [f32; 4] = [0.012, 0.018, 0.040, 0.96];
-const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.82];
-/// Sharp arena chrome — not soft SaaS cards.
-const PANEL_R: f32 = 4.0;
-const BTN_R: f32 = 3.0;
+const MUTED: [f32; 4] = [0.70, 0.82, 0.96, 1.0];
+/// Frosted cyber panels (glassmorphism stand-in: translucent cool fills + neon edge).
+const PANEL_BG: [f32; 4] = [0.07, 0.11, 0.20, 0.52];
+const PANEL_DARK: [f32; 4] = [0.015, 0.03, 0.08, 0.78];
+const SHADOW: [f32; 4] = [0.0, 0.04, 0.12, 0.75];
+const PANEL_R: f32 = 14.0;
+const BTN_R: f32 = 11.0;
+const MAGENTA: [f32; 4] = [1.0, 0.28, 0.72, 1.0];
 
 fn pulse(t: f32, speed: f32) -> f32 {
     0.55 + 0.45 * (t * speed).sin()
@@ -166,7 +167,16 @@ fn with_alpha(c: [f32; 4], a: f32) -> [f32; 4] {
     [c[0], c[1], c[2], a]
 }
 
-/// Smash-style impact type: thick outline then fill (reads through busy 3D stages).
+fn mix_rgb(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+    ]
+}
+
+/// Impact type with cool neon halo (reads through busy 3D stages).
 fn arcade_text(
     list: &mut UiList,
     x: f32,
@@ -177,7 +187,16 @@ fn arcade_text(
     align: Align,
     text: &str,
 ) {
-    let o = (px * 0.085).clamp(1.6, 7.0);
+    let o = (px * 0.078).clamp(1.4, 6.5);
+    let halo = with_alpha(mix_rgb(outline, P1_COL, 0.35), outline[3] * 0.55);
+    for (dx, dy) in [
+        (-o * 1.15, 0.0),
+        (o * 1.15, 0.0),
+        (0.0, -o * 1.05),
+        (0.0, o * 1.05),
+    ] {
+        list.text(x + dx, y + dy, px, halo, align, text);
+    }
     for (dx, dy) in [
         (-o, 0.0),
         (o, 0.0),
@@ -190,14 +209,20 @@ fn arcade_text(
     ] {
         list.text(x + dx, y + dy, px, outline, align, text);
     }
-    // Soft drop so letters sit above the stage.
-    list.text(x + o * 0.35, y + o * 0.55, px, with_alpha(outline, 0.55), align, text);
+    list.text(
+        x + o * 0.28,
+        y + o * 0.48,
+        px,
+        with_alpha(outline, 0.45),
+        align,
+        text,
+    );
     list.text(x, y, px, fill, align, text);
 }
 
-/// Diagonal energy slash used as a Smash-y title accent.
+/// Diagonal energy slash — cyber title accent.
 fn energy_slash(list: &mut UiList, x: f32, y: f32, w: f32, h: f32, col: [f32; 4], s: f32) {
-    let steps = 7;
+    let steps = 8;
     for i in 0..steps {
         let t = i as f32 / (steps - 1) as f32;
         let px = x + t * w;
@@ -205,43 +230,127 @@ fn energy_slash(list: &mut UiList, x: f32, y: f32, w: f32, h: f32, col: [f32; 4]
         list.rect(
             px,
             py,
-            (w / steps as f32 + 4.0 * s).max(3.0),
-            3.2 * s,
-            with_alpha(col, 0.25 + t * 0.7),
+            (w / steps as f32 + 3.5 * s).max(2.5),
+            2.6 * s,
+            with_alpha(col, 0.18 + t * 0.75),
         );
     }
+    list.rect(
+        x + w * 0.15,
+        y + h * 0.55,
+        w * 0.7,
+        1.2 * s,
+        with_alpha(col, 0.35),
+    );
 }
 
-/// Arena panel: dark gradient + full border + corner ticks.
+/// Tech L-brackets at panel / button corners.
+fn corner_brackets(
+    list: &mut UiList,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    col: [f32; 4],
+    len: f32,
+    thick: f32,
+) {
+    let a = with_alpha(col, col[3].clamp(0.35, 1.0));
+    // TL
+    list.rect(x, y, len, thick, a);
+    list.rect(x, y, thick, len, a);
+    // TR
+    list.rect(x + w - len, y, len, thick, a);
+    list.rect(x + w - thick, y, thick, len, a);
+    // BL
+    list.rect(x, y + h - thick, len, thick, a);
+    list.rect(x, y + h - len, thick, len, a);
+    // BR
+    list.rect(x + w - len, y + h - thick, len, thick, a);
+    list.rect(x + w - thick, y + h - len, thick, len, a);
+}
+
+/// Glass panel: bloom, frosted fill, specular sheen, neon rim, corner ticks.
 fn arena_panel(list: &mut UiList, x: f32, y: f32, w: f32, h: f32, border: [f32; 4], s: f32) {
-    list.gradient_rect(x, y, w, h, PANEL_R, PANEL_BG, PANEL_DARK, 2.0, border);
-    let tick = 11.0 * s;
-    let tw = 2.2 * s;
-    let c = with_alpha(border, border[3].max(0.75));
-    // Top-left
-    list.rect(x, y, tick, tw, c);
-    list.rect(x, y, tw, tick, c);
-    // Top-right
-    list.rect(x + w - tick, y, tick, tw, c);
-    list.rect(x + w - tw, y, tw, tick, c);
-    // Bottom-left
-    list.rect(x, y + h - tw, tick, tw, c);
-    list.rect(x, y + h - tick, tw, tick, c);
-    // Bottom-right
-    list.rect(x + w - tick, y + h - tw, tick, tw, c);
-    list.rect(x + w - tw, y + h - tick, tw, tick, c);
+    let glow = with_alpha(border, (border[3] * 0.32).clamp(0.10, 0.40));
+    list.rounded_rect(
+        x - 4.0 * s,
+        y - 4.0 * s,
+        w + 8.0 * s,
+        h + 8.0 * s,
+        PANEL_R + 3.0,
+        glow,
+        0.0,
+        [0.0; 4],
+    );
+    list.gradient_rect(
+        x,
+        y,
+        w,
+        h,
+        PANEL_R,
+        PANEL_BG,
+        PANEL_DARK,
+        1.4,
+        with_alpha(border, border[3].max(0.58)),
+    );
+    // Top glass reflection.
+    list.rounded_rect(
+        x + 5.0 * s,
+        y + 3.5 * s,
+        (w - 10.0 * s).max(0.0),
+        (h * 0.26).min(34.0 * s),
+        PANEL_R - 3.0,
+        [0.88, 0.94, 1.0, 0.11],
+        0.0,
+        [0.0; 4],
+    );
+    // Soft mid sheen strip.
+    list.rect(
+        x + 10.0 * s,
+        y + h * 0.42,
+        (w - 20.0 * s).max(0.0),
+        1.0 * s,
+        [1.0, 1.0, 1.0, 0.04],
+    );
+    // Bottom neon rail.
+    list.rect(
+        x + 14.0 * s,
+        y + h - 2.2 * s,
+        (w - 28.0 * s).max(0.0),
+        1.5 * s,
+        with_alpha(border, 0.55),
+    );
+    corner_brackets(
+        list,
+        x + 3.0 * s,
+        y + 3.0 * s,
+        w - 6.0 * s,
+        h - 6.0 * s,
+        with_alpha(border, 0.85),
+        (14.0 * s).min(w * 0.12).min(h * 0.18),
+        1.6 * s,
+    );
 }
 
 /// Thin scanning underline under titles.
 fn title_rule(list: &mut UiList, x: f32, y: f32, w: f32, col: [f32; 4], t: f32, s: f32) {
-    list.rect(x, y, w, 2.0 * s, with_alpha(col, 0.35));
-    let sweep = ((t * 0.55).fract()) * (w + 40.0 * s) - 20.0 * s;
+    list.rect(x, y, w, 1.5 * s, with_alpha(col, 0.28));
+    list.rect(x, y + 3.0 * s, w, 1.0 * s, with_alpha(MAGENTA, 0.18));
+    let sweep = ((t * 0.62).fract()) * (w + 48.0 * s) - 24.0 * s;
     list.rect(
         x + sweep,
-        y - 1.0 * s,
-        36.0 * s,
-        4.0 * s,
+        y - 1.2 * s,
+        42.0 * s,
+        4.2 * s,
         with_alpha(col, 0.95),
+    );
+    list.rect(
+        x + sweep + 8.0 * s,
+        y + 2.0 * s,
+        22.0 * s,
+        2.0 * s,
+        with_alpha(MAGENTA, 0.55),
     );
 }
 
@@ -258,6 +367,7 @@ fn button(
     list: &mut UiList,
     regions: &mut Vec<HitRegion>,
     cursor: [f32; 2],
+    time: f32,
     rect: UiRect,
     label: &str,
     font_px: f32,
@@ -273,33 +383,79 @@ fn button(
         rect.w + pad * 2.0,
         rect.h + pad,
     );
-    let (top, bot, border) = if primary {
+
+    // Soft neon bloom (stand-in for backdrop blur).
+    let bloom = if over { 6.0 } else { 3.5 };
+    list.rounded_rect(
+        r.x - bloom,
+        r.y - bloom,
+        r.w + bloom * 2.0,
+        r.h + bloom * 2.0,
+        BTN_R + 4.0,
+        with_alpha(accent, if over { 0.32 } else if primary { 0.18 } else { 0.09 }),
+        0.0,
+        [0.0; 4],
+    );
+    if over || primary {
+        list.rounded_rect(
+            r.x - bloom * 0.45,
+            r.y - bloom * 0.45,
+            r.w + bloom * 0.9,
+            r.h + bloom * 0.9,
+            BTN_R + 2.0,
+            with_alpha(accent, if over { 0.16 } else { 0.08 }),
+            0.0,
+            [0.0; 4],
+        );
+    }
+
+    let (top, bot, border_a) = if primary {
         if over {
             (
-                [accent[0] * 1.05, accent[1] * 0.95, accent[2] * 0.55, 1.0],
-                [accent[0] * 0.78, accent[1] * 0.52, accent[2] * 0.22, 1.0],
-                WHITE,
+                mix_rgb(
+                    [accent[0] * 0.55 + 0.22, accent[1] * 0.48 + 0.24, accent[2] * 0.40 + 0.30, 0.82],
+                    WHITE,
+                    0.08,
+                ),
+                [
+                    accent[0] * 0.24 + 0.05,
+                    accent[1] * 0.18 + 0.07,
+                    accent[2] * 0.22 + 0.14,
+                    0.90,
+                ],
+                1.0,
             )
         } else {
             (
-                [accent[0] * 0.88, accent[1] * 0.72, accent[2] * 0.38, 0.98],
-                [accent[0] * 0.42, accent[1] * 0.28, accent[2] * 0.12, 0.98],
-                with_alpha(accent, 0.95),
+                [
+                    accent[0] * 0.40 + 0.14,
+                    accent[1] * 0.36 + 0.16,
+                    accent[2] * 0.34 + 0.24,
+                    0.62,
+                ],
+                [
+                    accent[0] * 0.14 + 0.03,
+                    accent[1] * 0.12 + 0.04,
+                    accent[2] * 0.16 + 0.10,
+                    0.74,
+                ],
+                0.78,
             )
         }
     } else if over {
         (
-            [0.12, 0.18, 0.30, 0.96],
-            [0.05, 0.08, 0.16, 0.96],
-            with_alpha(accent, 1.0),
+            [0.20, 0.30, 0.46, 0.72],
+            [0.06, 0.10, 0.20, 0.84],
+            0.95,
         )
     } else {
         (
-            [0.055, 0.075, 0.13, 0.90],
-            [0.025, 0.035, 0.07, 0.90],
-            [0.28, 0.42, 0.62, 0.55],
+            [0.12, 0.18, 0.30, 0.40],
+            PANEL_DARK,
+            0.42,
         )
     };
+
     list.gradient_rect(
         r.x,
         r.y,
@@ -308,70 +464,162 @@ fn button(
         BTN_R,
         top,
         bot,
-        if over { 2.8 } else { 2.0 },
-        border,
+        if over { 1.75 } else { 1.2 },
+        with_alpha(accent, border_a),
     );
-    // Lit top bevel + lane accent — arcade cabinet face.
+
+    // Specular glass band.
+    list.rounded_rect(
+        r.x + 4.0,
+        r.y + 2.5,
+        (r.w - 8.0).max(0.0),
+        (r.h * 0.40).max(5.0),
+        (BTN_R - 2.0).max(4.0),
+        [1.0, 1.0, 1.0, if over { 0.20 } else { 0.10 }],
+        0.0,
+        [0.0; 4],
+    );
+
+    // Animated scan sweep across the glass.
+    let sweep = ((time * 0.85 + r.y * 0.01).fract()) * (r.w + 30.0) - 15.0;
+    list.rect(
+        r.x + sweep,
+        r.y + 2.0,
+        18.0,
+        (r.h - 4.0).max(1.0),
+        [1.0, 1.0, 1.0, if over { 0.10 } else { 0.045 }],
+    );
+
+    // Left neon rail (gaming HUD cue).
+    let rail_a = if over {
+        0.95
+    } else if primary {
+        0.55 + pulse(time, 3.0) * 0.35
+    } else {
+        0.28
+    };
     list.rect(
         r.x + 3.0,
-        r.y + 2.0,
-        (r.w - 6.0).max(0.0),
-        2.0,
-        if primary {
-            [1.0, 0.96, 0.72, if over { 0.65 } else { 0.34 }]
-        } else {
-            [0.78, 0.90, 1.0, if over { 0.42 } else { 0.16 }]
-        },
+        r.y + 6.0,
+        2.2,
+        (r.h - 12.0).max(2.0),
+        with_alpha(accent, rail_a),
     );
+    if over {
+        list.rect(
+            r.x + 6.0,
+            r.y + 8.0,
+            1.2,
+            (r.h - 16.0).max(1.0),
+            with_alpha(MAGENTA, 0.55),
+        );
+    }
+
+    // Bottom neon hairline.
     list.rect(
+        r.x + 12.0,
+        r.y + r.h - 2.4,
+        (r.w - 24.0).max(0.0),
+        1.5,
+        with_alpha(accent, if over { 0.90 } else if primary { 0.50 } else { 0.24 }),
+    );
+
+    corner_brackets(
+        list,
+        r.x + 2.0,
+        r.y + 2.0,
+        r.w - 4.0,
+        r.h - 4.0,
+        with_alpha(accent, if over { 0.95 } else if primary { 0.55 } else { 0.28 }),
+        (r.h * 0.28).clamp(7.0, 14.0),
+        1.5,
+    );
+
+    let tx = r.x + r.w * 0.5;
+    let ty = r.y + (r.h - font_px) * 0.5 - font_px * 0.05;
+    let txt = if primary {
+        if over {
+            WHITE
+        } else {
+            [
+                (accent[0] * 0.30 + 0.78).min(1.0),
+                (accent[1] * 0.30 + 0.84).min(1.0),
+                (accent[2] * 0.22 + 0.94).min(1.0),
+                1.0,
+            ]
+        }
+    } else if over {
+        WHITE
+    } else {
+        MUTED
+    };
+    let glow = with_alpha(accent, if over { 0.72 } else { 0.38 });
+    list.text_shadow(tx, ty, font_px, txt, glow, Align::Center, label);
+    regions.push(HitRegion { rect: r, action });
+}
+
+fn glass_touch(
+    list: &mut UiList,
+    x: f32,
+    y: f32,
+    size: f32,
+    label: &str,
+    accent: [f32; 4],
+    s: f32,
+) -> UiRect {
+    let r = UiRect::new(x, y, size, size);
+    list.rounded_rect(
+        r.x - 3.0 * s,
+        r.y - 3.0 * s,
+        r.w + 6.0 * s,
+        r.h + 6.0 * s,
+        12.0,
+        with_alpha(accent, 0.18),
+        0.0,
+        [0.0; 4],
+    );
+    list.gradient_rect(
         r.x,
         r.y,
-        5.0,
+        r.w,
         r.h,
-        if primary {
-            with_alpha(accent, if over { 1.0 } else { 0.85 })
-        } else {
-            with_alpha(accent, if over { 0.95 } else { 0.45 })
-        },
+        10.0,
+        [0.12, 0.18, 0.30, 0.55],
+        [0.03, 0.05, 0.10, 0.78],
+        1.6,
+        with_alpha(accent, 0.72),
     );
-    // Leading chevron for that Smash menu snap.
-    let ch = font_px * 0.55;
-    let cx0 = r.x + 14.0;
-    let cy0 = r.y + r.h * 0.5;
-    list.rect(cx0, cy0 - ch * 0.15, ch * 0.85, ch * 0.32, WHITE);
-    list.rect(
-        cx0 + ch * 0.45,
-        cy0 - ch * 0.45,
-        ch * 0.32,
-        ch * 0.9,
-        with_alpha(WHITE, 0.85),
+    list.rounded_rect(
+        r.x + 4.0 * s,
+        r.y + 3.0 * s,
+        (r.w - 8.0 * s).max(0.0),
+        r.h * 0.38,
+        8.0,
+        [1.0, 1.0, 1.0, 0.10],
+        0.0,
+        [0.0; 4],
     );
-    let tx = r.x + r.w * 0.5 + 4.0;
-    let ty = r.y + (r.h - font_px) * 0.5 - font_px * 0.06;
-    let txt_col = if primary && over {
-        [0.08, 0.05, 0.02, 1.0]
-    } else {
-        WHITE
-    };
-    if primary {
-        arcade_text(
-            list,
-            tx,
-            ty,
-            font_px,
-            txt_col,
-            if over {
-                [0.25, 0.12, 0.0, 0.95]
-            } else {
-                [0.0, 0.0, 0.0, 0.9]
-            },
-            Align::Center,
-            label,
-        );
-    } else {
-        list.text_shadow(tx, ty, font_px, txt_col, SHADOW, Align::Center, label);
-    }
-    regions.push(HitRegion { rect: r, action });
+    corner_brackets(
+        list,
+        r.x + 3.0 * s,
+        r.y + 3.0 * s,
+        r.w - 6.0 * s,
+        r.h - 6.0 * s,
+        with_alpha(accent, 0.7),
+        (size * 0.22).clamp(6.0, 12.0),
+        1.4 * s,
+    );
+    let font_sz = if label.len() > 4 { 13.5 * s } else { 16.5 * s };
+    list.text_shadow(
+        r.x + r.w * 0.5,
+        r.y + (r.h - font_sz * 1.05) * 0.5,
+        font_sz,
+        WHITE,
+        with_alpha(accent, 0.55),
+        Align::Center,
+        label,
+    );
+    r
 }
 
 fn percent_color(pct: f32) -> [f32; 4] {
@@ -441,21 +689,39 @@ pub fn build_ui(
             16.0 * s
         };
         list.rounded_rect(
+            tx - 3.0 * s,
+            ty - 3.0 * s,
+            tw + 6.0 * s,
+            40.0 * s,
+            14.0,
+            [col[0], col[1], col[2], 0.22 * alpha],
+            0.0,
+            [0.0; 4],
+        );
+        list.gradient_rect(
             tx,
             ty,
             tw,
             34.0 * s,
-            17.0,
-            [0.04, 0.055, 0.11, 0.92 * alpha],
-            1.5,
+            12.0,
+            [0.10, 0.14, 0.24, 0.72 * alpha],
+            [0.03, 0.05, 0.10, 0.88 * alpha],
+            1.35,
             [col[0], col[1], col[2], alpha],
+        );
+        list.rect(
+            tx + 12.0 * s,
+            ty + 31.0 * s,
+            (tw - 24.0 * s).max(0.0),
+            1.4 * s,
+            [col[0], col[1], col[2], 0.65 * alpha],
         );
         list.text_shadow(
             model.width * 0.5,
             ty + 8.0 * s,
             14.5 * s,
             [col[0], col[1], col[2], alpha],
-            [0.0, 0.0, 0.0, 0.85 * alpha],
+            [0.0, 0.05, 0.12, 0.85 * alpha],
             Align::Center,
             msg,
         );
@@ -512,7 +778,23 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         s,
     );
 
-    // Brand first: product name is the hero (Smash-style stacked impact type).
+    // Side neon tick — HUD framing.
+    list.rect(
+        pad_x - 26.0 * s,
+        top_y + 8.0 * s,
+        3.0 * s,
+        120.0 * s,
+        with_alpha(P1_COL, 0.35 + pulse_a * 0.4),
+    );
+    list.rect(
+        pad_x - 22.0 * s,
+        top_y + 8.0 * s,
+        1.5 * s,
+        48.0 * s,
+        with_alpha(MAGENTA, 0.45),
+    );
+
+    // Brand first: stacked impact title with cyber slash.
     energy_slash(
         list,
         pad_x + card_w * 0.55,
@@ -588,8 +870,9 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(bx, by, bw, bh),
-        "VS CPU  BRAWL!",
+        "VS CPU",
         22.0 * s,
         true,
         GOLD,
@@ -600,8 +883,9 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(bx, by, bw, bh),
-        "2P  LOCAL  BRAWL",
+        "LOCAL 2P",
         20.0 * s,
         false,
         P1_COL,
@@ -612,8 +896,9 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(bx, by, bw, bh),
-        "PICK  FIGHTERS",
+        "FIGHTER SELECT",
         18.5 * s,
         false,
         [0.45, 0.95, 0.78, 1.0],
@@ -624,6 +909,7 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(bx, by, bw, 50.0 * s),
         "CONTROLS",
         17.0 * s,
@@ -639,23 +925,42 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     } else {
         "DROP A .VRM ON THE WINDOW  ·  WEBGPU ARENA FIGHTER"
     };
-    list.rect(
-        w * 0.5 - tip_w * 0.5,
-        h - 44.0 * s,
-        tip_w,
-        28.0 * s,
-        [0.02, 0.03, 0.06, 0.82],
+    let tip_x = w * 0.5 - tip_w * 0.5;
+    let tip_y = h - 48.0 * s;
+    list.rounded_rect(
+        tip_x - 3.0 * s,
+        tip_y - 3.0 * s,
+        tip_w + 6.0 * s,
+        36.0 * s,
+        14.0,
+        with_alpha(P1_COL, 0.12 + pulse_a * 0.10),
+        0.0,
+        [0.0; 4],
     );
-    list.rect(
-        w * 0.5 - tip_w * 0.5,
-        h - 44.0 * s,
+    list.gradient_rect(
+        tip_x,
+        tip_y,
         tip_w,
-        2.0 * s,
-        with_alpha(GOLD, 0.55 + pulse_a * 0.35),
+        30.0 * s,
+        12.0,
+        PANEL_BG,
+        PANEL_DARK,
+        1.25,
+        with_alpha(P1_COL, 0.40 + pulse_a * 0.35),
+    );
+    corner_brackets(
+        list,
+        tip_x + 4.0 * s,
+        tip_y + 3.0 * s,
+        tip_w - 8.0 * s,
+        24.0 * s,
+        with_alpha(P1_COL, 0.55 + pulse_a * 0.25),
+        10.0 * s,
+        1.4 * s,
     );
     list.text(
         w * 0.5,
-        h - 36.0 * s,
+        tip_y + 8.0 * s,
         if w < 540.0 { 11.5 * s } else { 13.0 * s },
         MUTED,
         Align::Center,
@@ -737,6 +1042,7 @@ fn draw_select(
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(m, 14.0 * s, 106.0 * s, 38.0 * s),
         "BACK",
         15.0 * s,
@@ -801,6 +1107,7 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
+                model.time,
                 UiRect::new(m, mode_y, stw, 38.0 * s),
                 &stage_label,
                 11.5 * s,
@@ -812,6 +1119,7 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
+                model.time,
                 UiRect::new(m + stw + gap_top, mode_y, sw, 38.0 * s),
                 &stocks_label,
                 11.5 * s,
@@ -823,6 +1131,7 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
+                model.time,
                 UiRect::new(m + stw + sw + gap_top * 2.0, mode_y, mw, 38.0 * s),
                 mode_label,
                 11.5 * s,
@@ -835,6 +1144,7 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
+                model.time,
                 UiRect::new(m + stw + sw + mw + gap_top * 3.0, mode_y, dw, 38.0 * s),
                 &diff_label,
                 11.5 * s,
@@ -850,6 +1160,7 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
+                model.time,
                 UiRect::new(m, mode_y, stw, 38.0 * s),
                 &stage_label,
                 12.5 * s,
@@ -861,6 +1172,7 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
+                model.time,
                 UiRect::new(m + stw + gap_top, mode_y, sw, 38.0 * s),
                 &stocks_label,
                 12.5 * s,
@@ -872,6 +1184,7 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
+                model.time,
                 UiRect::new(m + stw + sw + gap_top * 2.0, mode_y, mw, 38.0 * s),
                 mode_label,
                 12.5 * s,
@@ -898,6 +1211,7 @@ fn draw_select(
             list,
             regions,
             model.cursor,
+            model.time,
             UiRect::new(stage_x, mode_y, stage_w, 38.0 * s),
             &stage_label,
             13.5 * s,
@@ -909,6 +1223,7 @@ fn draw_select(
             list,
             regions,
             model.cursor,
+            model.time,
             UiRect::new(stocks_x, mode_y, stocks_w, 38.0 * s),
             &stocks_label,
             13.5 * s,
@@ -920,6 +1235,7 @@ fn draw_select(
             list,
             regions,
             model.cursor,
+            model.time,
             UiRect::new(mode_x, mode_y, mode_w, 38.0 * s),
             mode_label,
             13.5 * s,
@@ -933,6 +1249,7 @@ fn draw_select(
                 list,
                 regions,
                 model.cursor,
+                model.time,
                 UiRect::new(right_edge - diff_w, mode_y, diff_w, 38.0 * s),
                 &diff_label,
                 13.5 * s,
@@ -969,17 +1286,49 @@ fn draw_select(
         } else {
             [0.32, 0.42, 0.65, 0.45]
         };
-        let bw = if is_p1 || is_p2 || over { 3.0 } else { 1.5 };
+        let bw = if is_p1 || is_p2 || over { 2.4 } else { 1.35 };
+        if is_p1 || is_p2 || over {
+            list.rounded_rect(
+                cx - 3.0 * s,
+                grid_y - 3.0 * s,
+                card_w + 6.0 * s,
+                card_h + 6.0 * s,
+                16.0,
+                with_alpha(border_col, 0.22),
+                0.0,
+                [0.0; 4],
+            );
+        }
         list.gradient_rect(
             cx,
             grid_y,
             card_w,
             card_h,
             14.0,
-            [0.07, 0.095, 0.16, 0.92],
-            [0.03, 0.04, 0.08, 0.92],
+            [0.10, 0.14, 0.24, 0.58],
+            [0.02, 0.04, 0.08, 0.82],
             bw,
             border_col,
+        );
+        list.rounded_rect(
+            cx + 5.0 * s,
+            grid_y + 4.0 * s,
+            (card_w - 10.0 * s).max(0.0),
+            card_h * 0.22,
+            10.0,
+            [1.0, 1.0, 1.0, if over { 0.12 } else { 0.06 }],
+            0.0,
+            [0.0; 4],
+        );
+        corner_brackets(
+            list,
+            cx + 4.0 * s,
+            grid_y + 4.0 * s,
+            card_w - 8.0 * s,
+            card_h - 8.0 * s,
+            with_alpha(border_col, if is_p1 || is_p2 || over { 0.85 } else { 0.35 }),
+            12.0 * s,
+            1.5 * s,
         );
 
         let p_size = (card_w - 16.0 * s).min(if narrow { 92.0 * s } else { 118.0 * s });
@@ -1289,6 +1638,7 @@ fn draw_select(
             list,
             regions,
             model.cursor,
+            model.time,
             UiRect::new(px + 12.0 * s, row_y, vrm_w, 32.0 * s),
             vrm_label,
             12.0 * s,
@@ -1300,6 +1650,7 @@ fn draw_select(
             list,
             regions,
             model.cursor,
+            model.time,
             UiRect::new(px + 12.0 * s + vrm_w + row_gap, row_y, rnd_w, 32.0 * s),
             "RND",
             12.0 * s,
@@ -1320,8 +1671,9 @@ fn draw_select(
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(fx, fy, fw, fight_h),
-        "LET'S FIGHT!",
+        "ENGAGE",
         if narrow { 22.0 * s } else { 26.0 * s },
         true,
         GOLD,
@@ -1511,15 +1863,16 @@ fn draw_fight(
             w - 140.0 * s
         };
         let pill_w = (measure(12.0 * s, &info) + 28.0 * s).min(max_pw);
-        list.rounded_rect(
+        list.gradient_rect(
             w * 0.5 - pill_w * 0.5,
             pill_y,
             pill_w,
             24.0 * s,
-            12.0,
-            [0.03, 0.045, 0.09, 0.84],
-            1.0,
-            [0.32, 0.85, 1.0, 0.45],
+            10.0,
+            [0.10, 0.16, 0.28, 0.62],
+            [0.03, 0.05, 0.10, 0.82],
+            1.2,
+            [0.32, 0.85, 1.0, 0.55],
         );
         list.text(
             w * 0.5,
@@ -1535,6 +1888,7 @@ fn draw_fight(
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(16.0 * s, 14.0 * s, 96.0 * s, 34.0 * s),
         "PAUSE",
         13.0 * s,
@@ -1551,6 +1905,7 @@ fn draw_fight(
         list,
         regions,
         model.cursor,
+        model.time,
         sfx_rect,
         if model.muted { "SFX: OFF" } else { "SFX: ON" },
         12.5 * s,
@@ -1575,6 +1930,7 @@ fn draw_fight(
             list,
             regions,
             model.cursor,
+            model.time,
             reset_rect,
             "RESET",
             12.0 * s,
@@ -1586,6 +1942,7 @@ fn draw_fight(
             list,
             regions,
             model.cursor,
+            model.time,
             dmg_rect,
             &dmg_label,
             12.0 * s,
@@ -1598,6 +1955,7 @@ fn draw_fight(
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(w - 134.0 * s, 14.0 * s, 118.0 * s, 34.0 * s),
         if model.show_touch_pad {
             "TOUCH: ON"
@@ -1788,13 +2146,23 @@ fn draw_fight(
                 let ox = name_x + orb as f32 * orb_step;
                 let oy = ry + 34.0 * s;
                 if orb < f.stocks {
-                    list.rounded_rect(ox, oy, orb_sz, orb_sz, 3.0, col, 1.5, WHITE);
+                    list.rounded_rect(
+                        ox - 1.5 * s,
+                        oy - 1.5 * s,
+                        orb_sz + 3.0 * s,
+                        orb_sz + 3.0 * s,
+                        4.0,
+                        with_alpha(col, 0.35),
+                        0.0,
+                        [0.0; 4],
+                    );
+                    list.rounded_rect(ox, oy, orb_sz, orb_sz, 3.5, col, 1.4, WHITE);
                     list.rect(
                         ox + 3.0 * s,
-                        oy + 3.0 * s,
+                        oy + 2.5 * s,
                         (orb_sz - 6.0 * s).max(2.0),
-                        (orb_sz - 6.0 * s).max(2.0),
-                        WHITE,
+                        (orb_sz * 0.35).max(2.0),
+                        [1.0, 1.0, 1.0, 0.45],
                     );
                 } else {
                     list.rounded_rect(
@@ -1802,10 +2170,10 @@ fn draw_fight(
                         oy,
                         orb_sz,
                         orb_sz,
-                        3.0,
-                        [0.08, 0.10, 0.16, 0.7],
-                        1.0,
-                        [0.32, 0.38, 0.48, 0.55],
+                        3.5,
+                        [0.06, 0.08, 0.14, 0.55],
+                        1.1,
+                        [0.28, 0.36, 0.48, 0.45],
                     );
                 }
             }
@@ -1873,30 +2241,31 @@ fn draw_fight(
         }
     }
 
-    // 4. K.O. celebratory flash — Smash smash banner
+    // 4. K.O. celebratory flash — neon glass banner
     if model.ko_banner_timer > 0.0 && !model.ko_banner_text.is_empty() {
         let alpha = (model.ko_banner_timer * 2.5).min(1.0);
         let pop = 1.0 + (1.0 - alpha).powi(2) * 0.28;
-        list.rect(
+        let by = h * 0.16;
+        let bh = 92.0 * s * pop;
+        list.gradient_rect(
             0.0,
-            h * 0.16,
+            by,
             w,
-            92.0 * s * pop,
-            [0.0, 0.0, 0.0, 0.52 * alpha],
+            bh,
+            0.0,
+            [0.08, 0.04, 0.12, 0.58 * alpha],
+            [0.0, 0.02, 0.08, 0.72 * alpha],
+            0.0,
+            [0.0; 4],
         );
+        list.rect(0.0, by, w, 2.5 * s, with_alpha(GOLD, 0.85 * alpha));
+        list.rect(0.0, by + 3.0 * s, w, 1.2 * s, with_alpha(MAGENTA, 0.45 * alpha));
         list.rect(
             0.0,
-            h * 0.16,
+            by + bh - 2.5 * s,
             w,
-            3.0 * s,
-            with_alpha(GOLD, 0.75 * alpha),
-        );
-        list.rect(
-            0.0,
-            h * 0.16 + 89.0 * s * pop,
-            w,
-            3.0 * s,
-            with_alpha(P1_COL, 0.65 * alpha),
+            2.5 * s,
+            with_alpha(P1_COL, 0.75 * alpha),
         );
         arcade_text(
             list,
@@ -1934,24 +2303,7 @@ fn draw_fight(
             h - 122.0 * s
         };
         let mut add_t = |x: f32, y: f32, label: &str, col: [f32; 4], control: TouchControl| {
-            let r = UiRect::new(x, y, bsize, bsize);
-            list.rounded_rect(r.x, r.y, r.w, r.h, 8.0, [0.04, 0.07, 0.14, 0.78], 2.2, col);
-            list.rect(
-                r.x + 6.0 * s,
-                r.y + 4.0 * s,
-                (r.w - 12.0 * s).max(0.0),
-                1.5 * s,
-                with_alpha(col, 0.45),
-            );
-            let font_sz = if label.len() > 4 { 14.0 * s } else { 17.0 * s };
-            list.text(
-                r.x + r.w * 0.5,
-                r.y + (r.h - font_sz * 1.1) * 0.5,
-                font_sz,
-                WHITE,
-                Align::Center,
-                label,
-            );
+            let r = glass_touch(list, x, y, bsize, label, col, s);
             touch_buttons.push(TouchButton { rect: r, control });
         };
         add_t(pad, bottom - bsize * 0.5, "<", P1_COL, TouchControl::Left);
@@ -2040,9 +2392,9 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         "SOUND:  ON  (M)"
     };
     for (label, primary, action) in [
-        ("RESUME!", true, UiAction::Resume),
+        ("RESUME", true, UiAction::Resume),
         ("REMATCH", false, UiAction::RestartMatch),
-        ("CHANGE FIGHTERS", false, UiAction::OpenSelect),
+        ("FIGHTER SELECT", false, UiAction::OpenSelect),
         (sound_label, false, UiAction::ToggleMute),
         ("CONTROLS", false, UiAction::ToggleControls),
         ("MAIN MENU", false, UiAction::BackToTitle),
@@ -2051,6 +2403,7 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
             list,
             regions,
             model.cursor,
+            model.time,
             UiRect::new(bx, by, bw, 48.0 * s),
             label,
             17.0 * s,
@@ -2228,6 +2581,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(start_x, by, bw, 52.0 * s),
         "REMATCH",
         btn_px,
@@ -2239,6 +2593,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(start_x + bw + gap, by, bw, 52.0 * s),
         "FIGHTERS",
         btn_px,
@@ -2250,6 +2605,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(start_x + (bw + gap) * 2.0, by, bw, 52.0 * s),
         "MAIN  MENU",
         btn_px,
@@ -2442,6 +2798,7 @@ fn draw_controls_modal(
         list,
         regions,
         model.cursor,
+        model.time,
         UiRect::new(w * 0.5 - 90.0 * s, my + mh - 62.0 * s, 180.0 * s, 44.0 * s),
         "GOT IT",
         16.0 * s,
