@@ -129,7 +129,7 @@ impl FighterSpec {
             title: "Challenger".into(),
             vrm: String::new(),
             weight: 100.0,
-            walk_speed: 2.8,
+            walk_speed: 2.05,
             run_speed: 6.8,
             jump_speed: 9.6,
             air_accel: 8.2,
