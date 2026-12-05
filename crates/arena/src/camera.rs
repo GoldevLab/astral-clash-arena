@@ -64,6 +64,25 @@ impl CameraRig {
         self.impact_zoom = (self.impact_zoom - dt * 4.0).max(0.0);
     }
 
+    /// First-boot title cinematic: crane dive from the arches into the menu orbit.
+    pub fn update_boot_reveal(&mut self, progress: f32, menu_time: f32, dt: f32) {
+        let t = progress.clamp(0.0, 1.0);
+        let s = t * t * (3.0 - 2.0 * t);
+        let angle = (menu_time * 0.14).sin() * 0.42;
+        let end_look = Vec3::new(0.0, 1.6, -0.8);
+        let end_eye = Vec3::new(
+            angle.sin() * 14.5,
+            3.6 + (menu_time * 0.25).sin() * 0.5,
+            angle.cos() * 14.5,
+        );
+        let start_eye = Vec3::new(-11.5, 8.4, 20.0);
+        let start_look = Vec3::new(0.0, 2.4, -4.0);
+        self.eye = start_eye.lerp(end_eye, s);
+        self.look = start_look.lerp(end_look, s);
+        self.shake_trauma = (self.shake_trauma - dt * 2.2).max(0.0);
+        self.impact_zoom = (self.impact_zoom - dt * 3.5).max(0.0);
+    }
+
     /// Cinematic crane fly-in from the colosseum arches down into combat framing.
     pub fn update_intro(&mut self, progress: f32, dt: f32) {
         let t = progress.clamp(0.0, 1.0);

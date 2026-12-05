@@ -148,6 +148,8 @@ pub struct UiModel<'a> {
     pub training_dummy_pct: f32,
 
     pub intro_elapsed: f32,
+    /// Seconds into the Title boot cinematic (0 = just entered engine).
+    pub boot_reveal: f32,
     pub match_clock: f32,
     pub ko_banner_timer: f32,
     pub ko_banner_text: &'a str,
@@ -905,15 +907,26 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     let top_y = (h * 0.10).max(chrome.inset_top + 8.0);
     let title_px = if chrome.narrow { 52.0 * s } else { 68.0 * s };
     let t = model.time;
+    let boot = model.boot_reveal;
+    let boot_active = boot < 2.35;
+    // Menu chrome fades in after the brand slam; during boot the stage is the star.
+    let menu_a = ((boot - 1.35) / 0.85).clamp(0.0, 1.0);
+    let brand_pop = if boot < 0.85 {
+        let u = (boot / 0.85).clamp(0.0, 1.0);
+        1.0 + (1.0 - u).powi(2) * 0.55
+    } else {
+        1.0
+    };
 
     // Full-bleed vignette so the live 3D stage reads as an arena backdrop.
+    let vig = if boot_active { 0.72 } else { 0.55 };
     list.gradient_rect(
         0.0,
         0.0,
         w,
         h * 0.42,
         0.0,
-        [0.01, 0.02, 0.05, 0.55],
+        [0.01, 0.02, 0.05, vig],
         [0.01, 0.015, 0.04, 0.0],
         0.0,
         [0.0; 4],
@@ -930,230 +943,290 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         [0.0; 4],
     );
 
+    if boot_active {
+        // Cinematic letterbox while the crane dive settles.
+        let bar = (h * 0.09).max(chrome.inset_top.max(36.0 * s));
+        let bar_a = (1.0 - ((boot - 1.6) / 0.55).clamp(0.0, 1.0)) * 0.92;
+        list.rect(0.0, 0.0, w, bar, [0.0, 0.0, 0.0, bar_a]);
+        list.rect(0.0, h - bar, w, bar, [0.0, 0.0, 0.0, bar_a]);
+        list.rect(0.0, bar - 2.0 * s, w, 2.0 * s, with_alpha(GOLD, 0.55 * bar_a));
+        list.rect(0.0, h - bar, w, 2.0 * s, with_alpha(P1_COL, 0.5 * bar_a));
+
+        // Center brand slam over the live WebGPU stage.
+        let slam_y = h * 0.38;
+        let slam_px = title_px * 1.35 * brand_pop;
+        energy_slash(
+            list,
+            w * 0.5 - 130.0 * s * brand_pop,
+            slam_y + slam_px * 0.55,
+            260.0 * s * brand_pop,
+            36.0 * s,
+            P1_COL,
+            s,
+        );
+        arcade_text(
+            list,
+            w * 0.5,
+            slam_y - slam_px * 0.55,
+            slam_px,
+            WHITE,
+            [0.0, 0.05, 0.18, 1.0],
+            Align::Center,
+            "ASTRAL",
+        );
+        arcade_text(
+            list,
+            w * 0.5,
+            slam_y + slam_px * 0.35,
+            slam_px,
+            GOLD,
+            [0.22, 0.05, 0.0, 1.0],
+            Align::Center,
+            "CLASH",
+        );
+        if boot > 0.55 {
+            arcade_text(
+                list,
+                w * 0.5,
+                slam_y + slam_px * 1.15,
+                if chrome.narrow { 20.0 * s } else { 28.0 * s },
+                P1_COL,
+                [0.0, 0.0, 0.0, 0.95],
+                Align::Center,
+                "ARENA",
+            );
+        }
+    }
+
     // Brand panel — angular chrome, not a soft card stack.
     let panel_h = (520.0 * s).min(h - top_y - 56.0 * s);
     let pulse_a = pulse(t, 2.4);
-    arena_panel(
-        list,
-        pad_x - 18.0 * s,
-        top_y - 14.0 * s,
-        card_w + 36.0 * s,
-        panel_h,
-        with_alpha(P1_COL, 0.25 + pulse_a * 0.35),
-        s,
-    );
+    if menu_a > 0.02 {
+        arena_panel(
+            list,
+            pad_x - 18.0 * s,
+            top_y - 14.0 * s,
+            card_w + 36.0 * s,
+            panel_h,
+            with_alpha(P1_COL, (0.25 + pulse_a * 0.35) * menu_a),
+            s,
+        );
 
-    // Side neon tick — HUD framing.
-    list.rect(
-        pad_x - 26.0 * s,
-        top_y + 8.0 * s,
-        3.0 * s,
-        120.0 * s,
-        with_alpha(P1_COL, 0.35 + pulse_a * 0.4),
-    );
-    list.rect(
-        pad_x - 22.0 * s,
-        top_y + 8.0 * s,
-        1.5 * s,
-        48.0 * s,
-        with_alpha(MAGENTA, 0.45),
-    );
+        // Side neon tick — HUD framing.
+        list.rect(
+            pad_x - 26.0 * s,
+            top_y + 8.0 * s,
+            3.0 * s,
+            120.0 * s,
+            with_alpha(P1_COL, (0.35 + pulse_a * 0.4) * menu_a),
+        );
+        list.rect(
+            pad_x - 22.0 * s,
+            top_y + 8.0 * s,
+            1.5 * s,
+            48.0 * s,
+            with_alpha(MAGENTA, 0.45 * menu_a),
+        );
 
-    // Brand first: stacked impact title with cyber slash.
-    energy_slash(
-        list,
-        pad_x + card_w * 0.55,
-        top_y - 4.0 * s,
-        110.0 * s,
-        48.0 * s,
-        P1_COL,
-        s,
-    );
-    arcade_text(
-        list,
-        pad_x,
-        top_y + 4.0 * s,
-        title_px,
-        WHITE,
-        [0.0, 0.05, 0.18, 1.0],
-        Align::Left,
-        "ASTRAL",
-    );
-    arcade_text(
-        list,
-        pad_x,
-        top_y + title_px * 0.95,
-        title_px,
-        GOLD,
-        [0.22, 0.05, 0.0, 1.0],
-        Align::Left,
-        "CLASH",
-    );
-    arcade_text(
-        list,
-        pad_x,
-        top_y + title_px * 1.88,
-        if chrome.narrow { 22.0 * s } else { 30.0 * s },
-        P1_COL,
-        [0.0, 0.0, 0.0, 0.95],
-        Align::Left,
-        "ARENA",
-    );
-    let rule_y = top_y + title_px * 2.42;
-    title_rule(
-        list,
-        pad_x,
-        rule_y,
-        (card_w * 0.78).min(300.0 * s),
-        GOLD,
-        t,
-        s,
-    );
+        // Brand first: stacked impact title with cyber slash.
+        energy_slash(
+            list,
+            pad_x + card_w * 0.55,
+            top_y - 4.0 * s,
+            110.0 * s,
+            48.0 * s,
+            P1_COL,
+            s,
+        );
+        arcade_text(
+            list,
+            pad_x,
+            top_y + 4.0 * s,
+            title_px,
+            WHITE,
+            [0.0, 0.05, 0.18, 1.0],
+            Align::Left,
+            "ASTRAL",
+        );
+        arcade_text(
+            list,
+            pad_x,
+            top_y + title_px * 0.95,
+            title_px,
+            GOLD,
+            [0.22, 0.05, 0.0, 1.0],
+            Align::Left,
+            "CLASH",
+        );
+        arcade_text(
+            list,
+            pad_x,
+            top_y + title_px * 1.88,
+            if chrome.narrow { 22.0 * s } else { 30.0 * s },
+            P1_COL,
+            [0.0, 0.0, 0.0, 0.95],
+            Align::Left,
+            "ARENA",
+        );
+        let rule_y = top_y + title_px * 2.42;
+        title_rule(
+            list,
+            pad_x,
+            rule_y,
+            (card_w * 0.78).min(300.0 * s),
+            GOLD,
+            t,
+            s,
+        );
 
-    let title_sub = if chrome.narrow {
-        format!(
-            "{} · {} STOCKS",
-            model.stage.kind.short_label().to_uppercase(),
-            model.stock_count
-        )
-    } else {
-        format!(
-            "{}  ·  {} STOCKS  ·  {} ARENAS",
-            model.stage.kind.name().to_uppercase(),
-            model.stock_count,
-            StageKind::COUNT
-        )
-    };
-    list.text_shadow(
-        pad_x,
-        rule_y + 12.0 * s,
-        if chrome.narrow { 13.0 * s } else { 15.0 * s },
-        MUTED,
-        SHADOW,
-        Align::Left,
-        &title_sub,
-    );
+        let title_sub = if chrome.narrow {
+            format!(
+                "{} · {} STOCKS",
+                model.stage.kind.short_label().to_uppercase(),
+                model.stock_count
+            )
+        } else {
+            format!(
+                "{}  ·  {} STOCKS  ·  {} ARENAS",
+                model.stage.kind.name().to_uppercase(),
+                model.stock_count,
+                StageKind::COUNT
+            )
+        };
+        list.text_shadow(
+            pad_x,
+            rule_y + 12.0 * s,
+            if chrome.narrow { 13.0 * s } else { 15.0 * s },
+            MUTED,
+            SHADOW,
+            Align::Left,
+            &title_sub,
+        );
 
-    let bx = pad_x;
-    let bw = card_w.min(w - pad_x - chrome.inset_right);
-    let bh = if chrome.short { 48.0 * s } else { 58.0 * s };
-    let gap = if chrome.short { 8.0 * s } else { 11.0 * s };
-    let mut by = rule_y + 36.0 * s;
+        let bx = pad_x;
+        let bw = card_w.min(w - pad_x - chrome.inset_right);
+        let bh = if chrome.short { 48.0 * s } else { 58.0 * s };
+        let gap = if chrome.short { 8.0 * s } else { 11.0 * s };
+        let mut by = rule_y + 36.0 * s;
+        let btn_h = if chrome.short { 44.0 * s } else { bh };
 
-    let btn_h = if chrome.short { 44.0 * s } else { bh };
-    button(
-        list,
-        regions,
-        model.cursor,
-        model.time,
-        UiRect::new(bx, by, bw, btn_h),
-        "ONLINE 1V1",
-        18.0 * s,
-        true,
-        GOLD,
-        UiAction::Queue1v1,
-    );
-    by += btn_h + gap;
-    button(
-        list,
-        regions,
-        model.cursor,
-        model.time,
-        UiRect::new(bx, by, bw, btn_h),
-        "ONLINE 2V2",
-        18.0 * s,
-        true,
-        [1.0, 0.55, 0.82, 1.0],
-        UiAction::Queue2v2,
-    );
-    by += btn_h + gap;
-    button(
-        list,
-        regions,
-        model.cursor,
-        model.time,
-        UiRect::new(bx, by, bw, btn_h),
-        "VS CPU",
-        17.0 * s,
-        false,
-        P1_COL,
-        UiAction::PlayVsCpu,
-    );
-    by += btn_h + gap;
-    button(
-        list,
-        regions,
-        model.cursor,
-        model.time,
-        UiRect::new(bx, by, bw, btn_h),
-        "LOCAL 2P",
-        16.0 * s,
-        false,
-        [0.45, 0.95, 0.78, 1.0],
-        UiAction::Play2P,
-    );
-    by += btn_h + gap;
-    button(
-        list,
-        regions,
-        model.cursor,
-        model.time,
-        UiRect::new(bx, by, bw, btn_h * 0.9),
-        "SELECT / CONTROLS",
-        15.0 * s,
-        false,
-        MUTED,
-        UiAction::OpenSelect,
-    );
+        // Hit targets only once the menu is visible enough to click.
+        if menu_a > 0.55 {
+            button(
+                list,
+                regions,
+                model.cursor,
+                model.time,
+                UiRect::new(bx, by, bw, btn_h),
+                "ONLINE 1V1",
+                18.0 * s,
+                true,
+                GOLD,
+                UiAction::Queue1v1,
+            );
+            by += btn_h + gap;
+            button(
+                list,
+                regions,
+                model.cursor,
+                model.time,
+                UiRect::new(bx, by, bw, btn_h),
+                "ONLINE 2V2",
+                18.0 * s,
+                true,
+                [1.0, 0.55, 0.82, 1.0],
+                UiAction::Queue2v2,
+            );
+            by += btn_h + gap;
+            button(
+                list,
+                regions,
+                model.cursor,
+                model.time,
+                UiRect::new(bx, by, bw, btn_h),
+                "VS CPU",
+                17.0 * s,
+                false,
+                P1_COL,
+                UiAction::PlayVsCpu,
+            );
+            by += btn_h + gap;
+            button(
+                list,
+                regions,
+                model.cursor,
+                model.time,
+                UiRect::new(bx, by, bw, btn_h),
+                "LOCAL 2P",
+                16.0 * s,
+                false,
+                [0.45, 0.95, 0.78, 1.0],
+                UiAction::Play2P,
+            );
+            by += btn_h + gap;
+            button(
+                list,
+                regions,
+                model.cursor,
+                model.time,
+                UiRect::new(bx, by, bw, btn_h * 0.9),
+                "SELECT / CONTROLS",
+                15.0 * s,
+                false,
+                MUTED,
+                UiAction::OpenSelect,
+            );
+        }
 
-    // Bottom match tip strip
-    let tip_w = (560.0 * s).min(w - chrome.inset_left - chrome.inset_right);
-    let tip_msg = if chrome.narrow {
-        "ASTRAL CLASH ARENA"
-    } else {
-        "ASTRAL CLASH  ·  WEBGPU ARENA FIGHTER"
-    };
-    let tip_x = w * 0.5 - tip_w * 0.5;
-    let tip_y = h - chrome.inset_bottom - 34.0 * s;
-    list.rounded_rect(
-        tip_x - 3.0 * s,
-        tip_y - 3.0 * s,
-        tip_w + 6.0 * s,
-        36.0 * s,
-        14.0,
-        with_alpha(P1_COL, 0.12 + pulse_a * 0.10),
-        0.0,
-        [0.0; 4],
-    );
-    list.gradient_rect(
-        tip_x,
-        tip_y,
-        tip_w,
-        30.0 * s,
-        12.0,
-        PANEL_BG,
-        PANEL_DARK,
-        1.25,
-        with_alpha(P1_COL, 0.40 + pulse_a * 0.35),
-    );
-    corner_brackets(
-        list,
-        tip_x + 4.0 * s,
-        tip_y + 3.0 * s,
-        tip_w - 8.0 * s,
-        24.0 * s,
-        with_alpha(P1_COL, 0.55 + pulse_a * 0.25),
-        10.0 * s,
-        1.4 * s,
-    );
-    list.text(
-        w * 0.5,
-        tip_y + 8.0 * s,
-        if chrome.narrow { 11.5 * s } else { 13.0 * s },
-        MUTED,
-        Align::Center,
-        tip_msg,
-    );
+        // Bottom match tip strip
+        let tip_w = (560.0 * s).min(w - chrome.inset_left - chrome.inset_right);
+        let tip_msg = if chrome.narrow {
+            "ASTRAL CLASH ARENA"
+        } else {
+            "ASTRAL CLASH  ·  WEBGPU ARENA FIGHTER"
+        };
+        let tip_x = w * 0.5 - tip_w * 0.5;
+        let tip_y = h - chrome.inset_bottom - 34.0 * s;
+        list.rounded_rect(
+            tip_x - 3.0 * s,
+            tip_y - 3.0 * s,
+            tip_w + 6.0 * s,
+            36.0 * s,
+            14.0,
+            with_alpha(P1_COL, (0.12 + pulse_a * 0.10) * menu_a),
+            0.0,
+            [0.0; 4],
+        );
+        list.gradient_rect(
+            tip_x,
+            tip_y,
+            tip_w,
+            30.0 * s,
+            12.0,
+            PANEL_BG,
+            PANEL_DARK,
+            1.25,
+            with_alpha(P1_COL, (0.40 + pulse_a * 0.35) * menu_a),
+        );
+        corner_brackets(
+            list,
+            tip_x + 4.0 * s,
+            tip_y + 3.0 * s,
+            tip_w - 8.0 * s,
+            24.0 * s,
+            with_alpha(P1_COL, (0.55 + pulse_a * 0.25) * menu_a),
+            10.0 * s,
+            1.4 * s,
+        );
+        list.text(
+            w * 0.5,
+            tip_y + 8.0 * s,
+            if chrome.narrow { 11.5 * s } else { 13.0 * s },
+            MUTED,
+            Align::Center,
+            tip_msg,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3641,6 +3714,7 @@ mod tests {
                         training_max_combo: 3,
                         training_dummy_pct: 50.0,
                         intro_elapsed: 0.0,
+                        boot_reveal: 3.0,
                         match_clock: 180.0,
                         ko_banner_timer: 0.0,
                         ko_banner_text: "",

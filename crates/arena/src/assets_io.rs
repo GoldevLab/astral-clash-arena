@@ -194,7 +194,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>> {
 
 #[cfg(target_arch = "wasm32")]
 pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedAssets> {
-    on_progress(0.05, "Fetching roster...");
+    on_progress(0.05, "");
     let json_bytes = fetch_bytes("assets/fighters.json").await?;
     let json = String::from_utf8(json_bytes).context("fighters.json UTF-8")?;
     let specs: Vec<FighterSpec> =
@@ -202,10 +202,7 @@ pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<L
 
     let mut clip_vec = Vec::with_capacity(CLIP_FILES.len());
     for (i, rel) in CLIP_FILES.iter().enumerate() {
-        on_progress(
-            0.1 + 0.25 * (i as f32 / CLIP_FILES.len() as f32),
-            "Loading animations...",
-        );
+        on_progress(0.1 + 0.25 * (i as f32 / CLIP_FILES.len() as f32), "");
         let bytes = fetch_bytes(&format!("assets/{rel}")).await?;
         clip_vec.push((*rel, bytes));
     }
@@ -217,17 +214,14 @@ pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<L
     let total = specs.len().max(1);
     let mut avatars = Vec::with_capacity(specs.len());
     for (i, spec) in specs.iter().enumerate() {
-        on_progress(
-            0.35 + 0.60 * (i as f32 / total as f32),
-            &format!("Loading {}...", spec.name),
-        );
+        on_progress(0.35 + 0.60 * (i as f32 / total as f32), "");
         let bytes = fetch_bytes(&format!("assets/{}", spec.vrm)).await?;
         let avatar = parse_vrm(&bytes, &spec.name)
             .with_context(|| format!("parsing avatar {}", spec.vrm))?;
         avatars.push(avatar);
     }
 
-    on_progress(1.0, "Ready!");
+    on_progress(1.0, "");
     Ok(LoadedAssets {
         specs,
         avatars,

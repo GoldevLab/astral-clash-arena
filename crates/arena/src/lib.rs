@@ -143,6 +143,8 @@ pub struct ArenaWorld {
     pub show_touch_pad: bool,
 
     pub intro_elapsed: f32,
+    /// Title boot cinematic over the live WebGPU stage (seconds since engine ready).
+    pub boot_reveal: f32,
     pub match_clock: f32,
     pub ko_banner_timer: f32,
     pub ko_banner_text: String,
@@ -279,6 +281,7 @@ impl ArenaWorld {
             show_controls: false,
             show_touch_pad: false,
             intro_elapsed: 0.0,
+            boot_reveal: 0.0,
             match_clock: 180.0,
             ko_banner_timer: 0.0,
             ko_banner_text: String::new(),
@@ -866,6 +869,7 @@ impl ArenaWorld {
             {
                 // Soft-fail back so the player can requeue.
                 self.set_toast(self.net.session.status.clone(), [1.0, 0.45, 0.35, 1.0], 2.5);
+                self.boot_reveal = 3.0;
                 self.screen = Screen::Title;
             }
         }
@@ -882,6 +886,28 @@ impl ArenaWorld {
                 self.camera.update_menu(self.time, dt);
             }
             Screen::Title | Screen::Select => {
+                if self.screen == Screen::Title && self.boot_reveal < 3.0 {
+                    let prev = self.boot_reveal;
+                    self.boot_reveal = (self.boot_reveal + dt).min(3.0);
+                    // Slam FX when the brand hits and when the menu unlocks.
+                    if prev < 0.18 && self.boot_reveal >= 0.18 {
+                        self.camera.add_trauma(0.28);
+                        self.camera.add_impact_zoom(0.35);
+                        self.bursts.push(Burst::shockwave_flash(
+                            Vec3::new(0.0, 1.6, 0.0),
+                            Vec3::new(1.0, 0.85, 0.25),
+                            2.2,
+                        ));
+                    }
+                    if prev < 1.45 && self.boot_reveal >= 1.45 {
+                        self.camera.add_trauma(0.12);
+                        self.bursts.push(Burst::shockwave_flash(
+                            Vec3::new(0.0, 1.4, 0.0),
+                            Vec3::new(0.35, 0.85, 1.0),
+                            1.4,
+                        ));
+                    }
+                }
                 self.accum += dt;
                 while self.accum >= STEP {
                     self.accum -= STEP;
@@ -904,7 +930,12 @@ impl ArenaWorld {
                         false,
                     );
                 }
-                self.camera.update_menu(self.time, dt);
+                if self.screen == Screen::Title && self.boot_reveal < 2.35 {
+                    self.camera
+                        .update_boot_reveal(self.boot_reveal / 2.35, self.time, dt);
+                } else {
+                    self.camera.update_menu(self.time, dt);
+                }
             }
             Screen::Intro => {
                 self.intro_elapsed += dt;
@@ -1473,6 +1504,7 @@ impl ArenaWorld {
             training_max_combo: self.training_max_combo,
             training_dummy_pct: self.training_dummy_pct,
             intro_elapsed: self.intro_elapsed,
+            boot_reveal: self.boot_reveal,
             match_clock: self.match_clock,
             ko_banner_timer: self.ko_banner_timer,
             ko_banner_text: &self.ko_banner_text,
@@ -2288,12 +2320,14 @@ impl ApplicationHandler<InitEvent> for AppRunner {
             wasm_bindgen_futures::spawn_local(async move {
                 let mut progress = |p: f32, msg: &str| report_web_progress(p, msg);
                 let res: Result<(Session, ArenaWorld)> = async {
-                    report_web_progress(0.02, "Initializing WebGPU...");
+                    // Progress is silent power for the HTML boot ritual — no "loading" copy.
+                    report_web_progress(0.08, "");
                     let stage = StageGeometry::for_kind(StageKind::Island);
                     let scene = build_epic_stage(&stage);
                     let mut session = Session::open(display, window.clone(), &scene).await?;
+                    report_web_progress(0.22, "");
                     let assets = load_all_assets(&mut progress).await?;
-                    report_web_progress(0.96, "Generating 3D fighter portraits...");
+                    report_web_progress(0.96, "");
                     let mut world = ArenaWorld::build(
                         &mut session.engine,
                         &session.device,
@@ -2309,7 +2343,7 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                             true,
                         );
                     }
-                    report_web_progress(1.0, "Ready!");
+                    report_web_progress(1.0, "");
                     Ok((session, world))
                 }
                 .await;
