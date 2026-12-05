@@ -1,4 +1,4 @@
-//! Complete game UI screens & Smash-style HUD built with `motor_gpu::UiList`.
+//! Cyber-glass game UI screens & HUD built with `motor_gpu::UiList`.
 //! Every button outputs a clickable `HitRegion` so mouse, touch, and keyboard navigation all work.
 
 use glam::{Vec3, Vec4};
@@ -490,50 +490,43 @@ fn button(
         [1.0, 1.0, 1.0, if over { 0.10 } else { 0.045 }],
     );
 
-    // Left neon rail (gaming HUD cue).
+    // Left accent rail — clean HUD cue, no glyph/icons.
     let rail_a = if over {
-        0.95
+        0.88
     } else if primary {
-        0.55 + pulse(time, 3.0) * 0.35
+        0.48 + pulse(time, 2.4) * 0.28
     } else {
-        0.28
+        0.22
     };
     list.rect(
         r.x + 3.0,
-        r.y + 6.0,
-        2.2,
-        (r.h - 12.0).max(2.0),
+        r.y + 7.0,
+        2.0,
+        (r.h - 14.0).max(2.0),
         with_alpha(accent, rail_a),
     );
-    if over {
-        list.rect(
-            r.x + 6.0,
-            r.y + 8.0,
-            1.2,
-            (r.h - 16.0).max(1.0),
-            with_alpha(MAGENTA, 0.55),
-        );
-    }
 
     // Bottom neon hairline.
     list.rect(
         r.x + 12.0,
         r.y + r.h - 2.4,
         (r.w - 24.0).max(0.0),
-        1.5,
-        with_alpha(accent, if over { 0.90 } else if primary { 0.50 } else { 0.24 }),
+        1.4,
+        with_alpha(accent, if over { 0.82 } else if primary { 0.42 } else { 0.20 }),
     );
 
-    corner_brackets(
-        list,
-        r.x + 2.0,
-        r.y + 2.0,
-        r.w - 4.0,
-        r.h - 4.0,
-        with_alpha(accent, if over { 0.95 } else if primary { 0.55 } else { 0.28 }),
-        (r.h * 0.28).clamp(7.0, 14.0),
-        1.5,
-    );
+    if primary || over {
+        corner_brackets(
+            list,
+            r.x + 2.5,
+            r.y + 2.5,
+            r.w - 5.0,
+            r.h - 5.0,
+            with_alpha(accent, if over { 0.78 } else { 0.42 }),
+            (r.h * 0.24).clamp(6.0, 12.0),
+            1.35,
+        );
+    }
 
     let tx = r.x + r.w * 0.5;
     let ty = r.y + (r.h - font_px) * 0.5 - font_px * 0.05;
@@ -873,7 +866,7 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         model.time,
         UiRect::new(bx, by, bw, bh),
         "VS CPU",
-        22.0 * s,
+        21.0 * s,
         true,
         GOLD,
         UiAction::PlayVsCpu,
@@ -886,7 +879,7 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         model.time,
         UiRect::new(bx, by, bw, bh),
         "LOCAL 2P",
-        20.0 * s,
+        19.0 * s,
         false,
         P1_COL,
         UiAction::Play2P,
@@ -898,8 +891,8 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         model.cursor,
         model.time,
         UiRect::new(bx, by, bw, bh),
-        "FIGHTER SELECT",
-        18.5 * s,
+        "SELECT FIGHTER",
+        18.0 * s,
         false,
         [0.45, 0.95, 0.78, 1.0],
         UiAction::OpenSelect,
@@ -921,9 +914,9 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     // Bottom match tip strip
     let tip_w = (560.0 * s).min(w - 28.0);
     let tip_msg = if w < 540.0 {
-        "TAP FIGHTERS TO LOAD CUSTOM .VRM"
+        "LOAD CUSTOM .VRM IN FIGHTER SELECT"
     } else {
-        "DROP A .VRM ON THE WINDOW  ·  WEBGPU ARENA FIGHTER"
+        "DROP A .VRM ON THE WINDOW  ·  WEBGPU ARENA"
     };
     let tip_x = w * 0.5 - tip_w * 0.5;
     let tip_y = h - 48.0 * s;
@@ -989,20 +982,28 @@ fn draw_stat_bar(
         y + 3.0 * s,
         bw,
         bh,
-        5.0,
-        [0.1, 0.13, 0.22, 0.9],
-        0.0,
-        [0.0; 4],
+        4.0,
+        [0.06, 0.09, 0.16, 0.78],
+        1.0,
+        with_alpha(col, 0.28),
     );
+    let fill_w = (bw * norm.clamp(0.08, 1.0)).max(4.0);
     list.rounded_rect(
         bx,
         y + 3.0 * s,
-        bw * norm.clamp(0.1, 1.0),
+        fill_w,
         bh,
-        5.0,
-        col,
+        4.0,
+        with_alpha(col, 0.92),
         0.0,
         [0.0; 4],
+    );
+    list.rect(
+        bx + 2.0 * s,
+        y + 4.0 * s,
+        (fill_w - 4.0 * s).max(0.0),
+        2.0 * s,
+        [1.0, 1.0, 1.0, 0.18],
     );
 }
 
@@ -1058,7 +1059,7 @@ fn draw_select(
         WHITE,
         [0.0, 0.0, 0.0, 0.92],
         Align::Left,
-        "CHOOSE YOUR FIGHTER!",
+        "SELECT FIGHTER",
     );
 
     let mode_label = match model.mode {
@@ -1477,21 +1478,21 @@ fn draw_select(
         let px = if slot == 0 { m } else { w - m - panel_w };
         let col = if slot == 0 { P1_COL } else { P2_COL };
         let active = model.active_slot == slot;
-        list.gradient_rect(
-            px,
-            panel_y,
-            panel_w,
-            panel_h,
-            16.0,
-            PANEL_BG,
-            PANEL_DARK,
-            if active { 3.0 } else { 1.5 },
-            if active {
-                col
-            } else {
-                [col[0], col[1], col[2], 0.4]
-            },
-        );
+        let border = if active {
+            with_alpha(col, 0.95)
+        } else {
+            with_alpha(col, 0.38)
+        };
+        arena_panel(list, px, panel_y, panel_w, panel_h, border, s);
+        if active {
+            list.rect(
+                px + 10.0 * s,
+                panel_y + 4.0 * s,
+                (panel_w - 20.0 * s).max(0.0),
+                2.0 * s,
+                with_alpha(col, 0.85),
+            );
+        }
         regions.push(HitRegion {
             rect: UiRect::new(px, panel_y, panel_w, panel_h - 48.0 * s),
             action: UiAction::SelectSlot(slot),
@@ -1624,15 +1625,15 @@ fn draw_select(
         );
 
         let vrm_label = if narrow {
-            "CUSTOM .VRM"
+            "LOAD VRM"
         } else if cfg!(target_arch = "wasm32") {
-            "LOAD CUSTOM .VRM"
+            "LOAD CUSTOM VRM"
         } else {
-            "DROP .VRM ON WINDOW"
+            "LOAD CUSTOM VRM"
         };
         let row_y = panel_y + panel_h - 44.0 * s;
         let row_gap = 8.0 * s;
-        let rnd_w = if narrow { 48.0 * s } else { 62.0 * s };
+        let rnd_w = if narrow { 72.0 * s } else { 92.0 * s };
         let vrm_w = (panel_w - 24.0 * s - row_gap - rnd_w).max(60.0);
         button(
             list,
@@ -1652,7 +1653,7 @@ fn draw_select(
             model.cursor,
             model.time,
             UiRect::new(px + 12.0 * s + vrm_w + row_gap, row_y, rnd_w, 32.0 * s),
-            "RND",
+            "RANDOM",
             12.0 * s,
             false,
             GOLD,
@@ -1660,7 +1661,7 @@ fn draw_select(
         );
     }
 
-    // Center / Bottom READY TO FIGHT button
+    // Center / bottom match start CTA.
     let (fx, fy, fw) = if narrow {
         (m, h - fight_h - 16.0 * s, w - m * 2.0)
     } else {
@@ -1673,8 +1674,8 @@ fn draw_select(
         model.cursor,
         model.time,
         UiRect::new(fx, fy, fw, fight_h),
-        "ENGAGE",
-        if narrow { 22.0 * s } else { 26.0 * s },
+        "START MATCH",
+        if narrow { 20.0 * s } else { 24.0 * s },
         true,
         GOLD,
         UiAction::StartMatch,
@@ -1721,11 +1722,11 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
                 );
             }
             let tag = if slot == 0 {
-                "CHALLENGER 1"
+                "PLAYER 1"
             } else {
                 match model.mode {
-                    MatchMode::VsCpu => "CPU CHALLENGER",
-                    MatchMode::Local2P => "CHALLENGER 2",
+                    MatchMode::VsCpu => "CPU",
+                    MatchMode::Local2P => "PLAYER 2",
                     MatchMode::Training => "TRAINING DUMMY",
                 }
             };
@@ -1760,7 +1761,7 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
         } else if step_t < 1.65 {
             ("1", [1.0, 0.85, 0.35, 1.0], (step_t - 1.10) / 0.55)
         } else {
-            ("FIGHT!", GOLD, ((step_t - 1.65) / 0.45).min(1.0))
+            ("FIGHT", GOLD, ((step_t - 1.65) / 0.45).min(1.0))
         };
         let pop = 1.0 + (1.0 - frac).powi(2) * 0.42;
         let px = 108.0 * s * pop;
@@ -1774,7 +1775,7 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
             Align::Center,
             label,
         );
-        if label == "FIGHT!" {
+        if label == "FIGHT" {
             energy_slash(
                 list,
                 w * 0.5 - 90.0 * s,
@@ -1958,9 +1959,9 @@ fn draw_fight(
         model.time,
         UiRect::new(w - 134.0 * s, 14.0 * s, 118.0 * s, 34.0 * s),
         if model.show_touch_pad {
-            "TOUCH: ON"
+            "TOUCH ON"
         } else {
-            "TOUCH PAD"
+            "TOUCH"
         },
         13.0 * s,
         false,
@@ -2223,7 +2224,7 @@ fn draw_fight(
             let combo_txt = if f.combo_damage >= 0.5 {
                 format!("{} HITS · {:.0}%", f.combo_hits, f.combo_damage)
             } else {
-                format!("{} HIT COMBO!", f.combo_hits)
+                format!("{} HIT COMBO", f.combo_hits)
             };
             let bw = (measure(13.0 * s, &combo_txt) + 28.0 * s).max(128.0 * s);
             let bx = rx + (card_w - bw) * 0.5;
@@ -2387,14 +2388,14 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     let bx = mx + 28.0 * s;
     let mut by = my + 88.0 * s;
     let sound_label = if model.muted {
-        "SOUND:  OFF  (M)"
+        "SOUND OFF"
     } else {
-        "SOUND:  ON  (M)"
+        "SOUND ON"
     };
     for (label, primary, action) in [
         ("RESUME", true, UiAction::Resume),
         ("REMATCH", false, UiAction::RestartMatch),
-        ("FIGHTER SELECT", false, UiAction::OpenSelect),
+        ("SELECT FIGHTER", false, UiAction::OpenSelect),
         (sound_label, false, UiAction::ToggleMute),
         ("CONTROLS", false, UiAction::ToggleControls),
         ("MAIN MENU", false, UiAction::BackToTitle),
@@ -2441,11 +2442,11 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         [0.0, 0.0, 0.0, 0.95],
         Align::Center,
         if winner_idx == 0 {
-            "PLAYER 1  WINS!"
+            "PLAYER 1 WINS"
         } else if model.p2_is_cpu() {
-            "CPU  WINS!"
+            "CPU WINS"
         } else {
-            "PLAYER 2  WINS!"
+            "PLAYER 2 WINS"
         },
     );
     arcade_text(
@@ -2456,7 +2457,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         GOLD,
         [0.18, 0.05, 0.0, 1.0],
         Align::Center,
-        &format!("{}!", win_spec.name.to_uppercase()),
+        &win_spec.name.to_uppercase(),
     );
     energy_slash(
         list,
@@ -2524,15 +2525,26 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         let f = &model.fighters[idx];
         let col = if idx == 0 { P1_COL } else { P2_COL };
         let ry = sy + 60.0 * s + idx as f32 * 98.0 * s;
-        list.rounded_rect(
+        list.gradient_rect(
             sx + 16.0 * s,
             ry,
             sw - 32.0 * s,
             84.0 * s,
-            10.0,
-            [0.05, 0.07, 0.12, 0.85],
-            1.5,
-            col,
+            12.0,
+            [0.10, 0.14, 0.24, 0.55],
+            [0.03, 0.05, 0.10, 0.82],
+            1.35,
+            with_alpha(col, 0.75),
+        );
+        corner_brackets(
+            list,
+            sx + 20.0 * s,
+            ry + 4.0 * s,
+            sw - 40.0 * s,
+            76.0 * s,
+            with_alpha(col, 0.55),
+            10.0 * s,
+            1.3 * s,
         );
         list.text(
             sx + 30.0 * s,
@@ -2559,7 +2571,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
             WHITE,
             Align::Left,
             &format!(
-                "Stocks: {}   |   KOs: {}   |   Dmg: {:.0}%",
+                "STOCKS {}   ·   KOs {}   ·   DMG {:.0}%",
                 f.stocks, f.kos, f.damage_dealt
             ),
         );
@@ -2569,7 +2581,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
             13.0 * s,
             MUTED,
             Align::Left,
-            &format!("Peak Damage Taken: {:.0}%", f.peak_percent),
+            &format!("PEAK DAMAGE  {:.0}%", f.peak_percent),
         );
     }
 
@@ -2595,7 +2607,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         model.cursor,
         model.time,
         UiRect::new(start_x + bw + gap, by, bw, 52.0 * s),
-        "FIGHTERS",
+        "SELECT",
         btn_px,
         false,
         P1_COL,
@@ -2607,7 +2619,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         model.cursor,
         model.time,
         UiRect::new(start_x + (bw + gap) * 2.0, by, bw, 52.0 * s),
-        "MAIN  MENU",
+        "MAIN MENU",
         btn_px,
         false,
         MUTED,
@@ -2642,7 +2654,7 @@ fn draw_controls_modal(
         WHITE,
         [0.0, 0.0, 0.0, 0.92],
         Align::Center,
-        "CONTROLS & MOVES",
+        "CONTROLS",
     );
 
     let p1_lines = [
@@ -2800,7 +2812,7 @@ fn draw_controls_modal(
         model.cursor,
         model.time,
         UiRect::new(w * 0.5 - 90.0 * s, my + mh - 62.0 * s, 180.0 * s, 44.0 * s),
-        "GOT IT",
+        "CLOSE",
         16.0 * s,
         true,
         P1_COL,
