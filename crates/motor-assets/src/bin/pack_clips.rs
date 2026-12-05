@@ -85,20 +85,20 @@ fn main() -> Result<()> {
             range: None,
         },
         ClipSpec {
-            // Cross Punch: impact ~1.08s. Keep windup→punch→short retract so Q reads complete.
+            // Full Cross Punch flow: windup → peak (~1.1s) → retract (do not chop the punch).
             out_name: "jab",
             src: "mu:cross_punch.fbx",
             looping: false,
             hold_height: true,
-            range: Some((0.72, 1.32)),
+            range: Some((0.45, 1.55)),
         },
         ClipSpec {
-            // Hook Punch for jab 2/3 in the chain.
+            // Hook Punch for jab 2/3 — keep the full swing, not just the peak frame.
             out_name: "jab2",
             src: "mu:hook.fbx",
             looping: false,
             hold_height: true,
-            range: Some((0.55, 1.20)),
+            range: Some((0.45, 1.45)),
         },
         ClipSpec {
             // MMA Roundhouse: foot peak ~0.83s. Window centers the kick on the active frames.

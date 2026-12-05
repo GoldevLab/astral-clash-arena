@@ -271,11 +271,11 @@ impl MoveKind {
             };
         }
         match self {
-            // Jab matches trimmed Cross Punch (~0.60s); active covers the impact frame.
+            // Jab plays the full Cross Punch (~1.1s) at near 1:1 so the swing finishes.
             MoveKind::Jab => MoveData {
-                startup: 0.14,
-                active: 0.24,
-                duration: 0.58,
+                startup: 0.38,
+                active: 0.32,
+                duration: 1.05,
                 damage: 6.5,
                 base_kb: 4.5,
                 kb_scale: 0.048,
@@ -2382,19 +2382,18 @@ impl Fighter {
         } else if self.shielding {
             // Hold the Mixamo block pose while the shield is up.
             clips.shield.sample(self.anim_time, &mut target);
-        } else if self.crouching
-            && self.body.grounded
-            && matches!(
-                self.action,
-                Action::Idle | Action::Walk | Action::Run | Action::Land { .. }
-            )
-        {
-            if matches!(self.action, Action::Walk | Action::Run) {
+        } else if self.crouching && self.body.grounded {
+            // Always prefer the crouch clips while holding down on the ground —
+            // do not require Idle/Walk so a leftover action cannot skip the squat.
+            if matches!(self.action, Action::Walk | Action::Run)
+                && self.body.velocity.x.abs() > 0.35
+            {
                 clips.crouch_walk.sample(self.anim_time, &mut target);
             } else {
-                // Mixamo Low Crouching Idle while holding down on the ground.
                 clips.crouch.sample(self.anim_time, &mut target);
             }
+            // Guarantee a readable squat even if a clip's hip track is shallow.
+            target.hips.y = target.hips.y.min(0.52);
         } else {
             match self.action {
                 Action::Idle | Action::RespawnWait { .. } => {
@@ -2490,10 +2489,17 @@ impl Fighter {
             0.012
         } else if self.holding_timer > 0.0 {
             0.03
+        } else if self.crouching && self.body.grounded {
+            // Snap into the squat so holding S reads immediately.
+            0.018
         } else {
             match self.action {
-                // Near-instant commit so the punch extension is not blended away.
-                Action::Attack { .. } | Action::ChargeSmash { .. } => 0.010,
+                // Smooth attack blend so the punch extends and recovers fully.
+                Action::Attack {
+                    kind: MoveKind::Jab,
+                    ..
+                } => 0.022,
+                Action::Attack { .. } | Action::ChargeSmash { .. } => 0.012,
                 Action::Dodge { .. } | Action::Hitstun { .. } | Action::Tumble { .. } => 0.04,
                 _ => BLEND,
             }
@@ -4284,8 +4290,8 @@ mod tests {
     fn jab_move_lasts_long_enough_for_the_full_clip() {
         let data = MoveKind::Jab.data();
         assert!(
-            data.duration >= 0.55,
-            "jab duration {} truncates the cross-punch clip",
+            data.duration >= 1.0,
+            "jab duration {} chops the full cross-punch swing",
             data.duration
         );
         // Active window must cover the mid-clip impact (≈55–65% of the move).
@@ -4300,7 +4306,7 @@ mod tests {
             name: "jab".into(),
             fps: 30.0,
             rotations: vec![None; HumanBone::COUNT],
-            hips: vec![Vec3::Y; 18],
+            hips: vec![Vec3::Y; 33],
             looping: false,
         };
         let t0 = Fighter::attack_anim_t(0.0, data.duration, &clip);
@@ -4309,6 +4315,40 @@ mod tests {
         assert!(
             (t1 - clip.duration()).abs() < 0.001,
             "end of jab should sample end of clip, got {t1}"
+        );
+    }
+
+    #[test]
+    fn crouch_pose_pulls_hips_down() {
+        let avatar = dummy_avatar();
+        let mut clips = dummy_clips();
+        // Fake a standing-height idle and a deep crouch clip.
+        clips.idle.hips = vec![Vec3::Y];
+        clips.crouch.hips = vec![Vec3::new(0.0, 0.48, 0.0)];
+        clips.crouch.looping = true;
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.grounded = true;
+        f.action = Action::Idle;
+        f.posed = false;
+        for _ in 0..12 {
+            f.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input {
+                    down: true,
+                    ..Default::default()
+                },
+                STEP,
+                true,
+            );
+        }
+        assert!(f.crouching);
+        assert!(
+            f.pose.hips.y < 0.75,
+            "crouch should lower hips, got {}",
+            f.pose.hips.y
         );
     }
 
