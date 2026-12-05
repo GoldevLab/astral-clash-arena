@@ -321,7 +321,7 @@ fn render_all_arena_screens() {
             let frac = if i < 2 { 1.0 } else { 0.2 };
             let centre = Vec3::new(-6.0 + i as f32 * 4.0, 3.6, 0.0);
             let mut shield = Vec::new();
-            fx::shield(kit, centre, frac, t, &mut shield);
+            fx::shield(kit, centre, frac, t, 0.0, &mut shield);
             for b in &shield {
                 engine.spawn_burst(&queue, b);
             }

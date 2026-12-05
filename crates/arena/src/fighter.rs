@@ -60,8 +60,8 @@ const CROUCH_KB: f32 = 0.55;
 const CROUCH_STUN: f32 = 0.62;
 /// SpecialN startup window where a reverse stick input B-reverses the shot.
 const B_REVERSE_WINDOW: f32 = 0.12;
-/// Max jabs in a grounded jab combo before it must finish.
-const JAB_COMBO_MAX: u8 = 3;
+/// Max hits in a grounded mash-A string (punch → hook → kick → upper → finisher).
+const JAB_COMBO_MAX: u8 = 5;
 /// How many past connecting moves are remembered for stale-move negation.
 const STALE_WINDOW: usize = 9;
 /// Extra grounded accel when reversing at run speed (dash dance).
@@ -1891,10 +1891,7 @@ impl Fighter {
                 kind: MoveKind::Jab,
                 timer,
                 ..
-            } if {
-                let data = MoveKind::Jab.data();
-                timer >= data.startup + data.active && timer < data.duration
-            }
+            } if Self::jab_combo_link_open(timer)
         ) && want_attack
             && self.body.grounded
             && self.jab_chain < JAB_COMBO_MAX
@@ -1902,9 +1899,12 @@ impl Fighter {
             self.buf_attack = 0.0;
             self.jab_chain = self.jab_chain.saturating_add(1).min(JAB_COMBO_MAX);
             let dir = if self.body.face_right { 1.0 } else { -1.0 };
-            // Later jabs step in harder; the finisher lunges.
-            let step = 1.2 + self.jab_chain as f32 * 0.55;
+            // Later hits step in harder; the finisher lunges.
+            let step = 1.15 + self.jab_chain as f32 * 0.65;
             self.body.velocity.x = dir * step;
+            if self.jab_chain >= 4 {
+                self.body.velocity.y = self.body.velocity.y.max(2.4);
+            }
             let swing_id = self.alloc_swing_id();
             self.action = Action::Attack {
                 kind: MoveKind::Jab,
@@ -1912,8 +1912,11 @@ impl Fighter {
                 swing_id,
             };
             self.anim_time = 0.0;
-            self.sfx_swing = Some(self.jab_chain >= JAB_COMBO_MAX);
+            self.sfx_swing = Some(self.jab_chain >= 3);
             self.burst_dust = Some((self.body.position, -dir, 4 + self.jab_chain as u32));
+            if self.jab_chain >= JAB_COMBO_MAX {
+                self.burst_ring = Some(self.body.position + Vec3::Y * 0.55);
+            }
         } else if (can_act || (can_jab_cancel && (want_special || want_grab)))
             && (want_special || want_grab)
         {
@@ -2760,14 +2763,36 @@ impl Fighter {
         }
     }
 
-    /// Extra damage/kb for the third jab in a chain.
+    /// Link window so mashing A/Q keeps the string flowing (opens mid-active).
+    fn jab_combo_link_open(timer: f32) -> bool {
+        let data = MoveKind::Jab.data();
+        let open = (data.startup + data.active * 0.45).max(0.16);
+        timer >= open && timer < data.duration
+    }
+
+    /// Which body part the current mash-A step uses for hitboxes.
+    fn jab_step_uses_legs(chain: u8) -> bool {
+        matches!(chain, 3 | 5)
+    }
+
+    /// Extra damage/kb as the mash-A string climbs to the finisher.
     pub fn jab_finisher_mult(&self) -> f32 {
-        if self.jab_chain >= JAB_COMBO_MAX {
-            1.35
-        } else if self.jab_chain == 2 {
-            1.08
-        } else {
-            1.0
+        match self.jab_chain {
+            0 | 1 => 1.0,
+            2 => 1.06,
+            3 => 1.14,
+            4 => 1.22,
+            _ => 1.42,
+        }
+    }
+
+    /// Launch angle per mash-A step so kicks pop and the uppercut lifts.
+    pub fn jab_combo_launch_angle(&self, base: f32) -> f32 {
+        match self.jab_chain {
+            3 => 42.0,
+            4 => 74.0,
+            5 => 48.0,
+            _ => base,
         }
     }
 
@@ -3162,11 +3187,13 @@ impl Fighter {
                     let move_dur = kind.data_ex(self.is_dash_attack).duration;
                     match kind {
                         MoveKind::Jab => {
-                            // Jab 1 = Cross Punch; jab 2/3 = Hook so the chain reads.
-                            let clip = if self.jab_chain >= 2 {
-                                &clips.jab2
-                            } else {
-                                &clips.jab
+                            // Mash string: cross → hook → thrust kick → uppercut → roundhouse.
+                            let clip = match self.jab_chain {
+                                0 | 1 => &clips.jab,
+                                2 => &clips.jab2,
+                                3 => &clips.ftilt,
+                                4 => &clips.up_atk,
+                                _ => &clips.smash,
                             };
                             let t = Self::attack_anim_t(timer, move_dur, clip);
                             clip.sample(t, &mut target);
@@ -3515,8 +3542,34 @@ impl Fighter {
 
         match kind {
             MoveKind::Jab => {
-                self.push_skel(avatar, HumanBone::RightUpperArm, HumanBone::RightLowerArm, fist_r * 0.85, &mut caps, &mut n);
-                self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r, &mut caps, &mut n);
+                if Self::jab_step_uses_legs(self.jab_chain) {
+                    let lead = if self.jab_chain >= 5 {
+                        // Finisher roundhouse: both legs so the kick reads.
+                        [
+                            (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
+                            (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
+                        ]
+                        .as_slice()
+                    } else {
+                        [(HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot)]
+                            .as_slice()
+                    };
+                    for &(u, l, f) in lead {
+                        self.push_skel(avatar, u, l, shin_r, &mut caps, &mut n);
+                        self.push_skel(avatar, l, f, foot_r, &mut caps, &mut n);
+                    }
+                } else if self.jab_chain == 4 {
+                    // Uppercut: lead fist + forearm rising.
+                    self.push_skel(avatar, HumanBone::RightUpperArm, HumanBone::RightLowerArm, fist_r, &mut caps, &mut n);
+                    self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r * 1.05, &mut caps, &mut n);
+                } else {
+                    self.push_skel(avatar, HumanBone::RightUpperArm, HumanBone::RightLowerArm, fist_r * 0.85, &mut caps, &mut n);
+                    self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r, &mut caps, &mut n);
+                    if self.jab_chain == 2 {
+                        // Hook: both fists so the swing fills space.
+                        self.push_skel(avatar, HumanBone::LeftLowerArm, HumanBone::LeftHand, fist_r * 0.9, &mut caps, &mut n);
+                    }
+                }
             }
             MoveKind::Smash
             | MoveKind::FTilt
@@ -5602,52 +5655,49 @@ mod tests {
     }
 
     #[test]
-    fn jab_chains_into_a_three_hit_combo() {
+    fn jab_chains_into_a_five_hit_mash_combo() {
         let avatar = dummy_avatar();
         let clips = dummy_clips();
         let stage = StageGeometry::default();
         let mut f = test_fighter(&avatar, 0.0, true);
         f.jab_chain = 1;
         let data = MoveKind::Jab.data();
-        f.action = Action::Attack {
-            kind: MoveKind::Jab,
-            timer: data.startup + data.active + 0.01,
-            swing_id: 1,
-        };
-        f.step(
-            &avatar,
-            &clips,
-            &stage,
-            Input {
-                attack: true,
-                ..Default::default()
-            },
-            STEP,
-            true,
-        );
-        assert_eq!(f.jab_chain, 2);
-        assert!(
-            matches!(f.action, Action::Attack { kind: MoveKind::Jab, timer, .. } if timer < 0.02)
-        );
+        // Link opens mid-active so mashing Q keeps the string flowing.
+        let link_t = data.startup + data.active * 0.5;
+        assert!(Fighter::jab_combo_link_open(link_t));
 
-        f.action = Action::Attack {
-            kind: MoveKind::Jab,
-            timer: data.startup + data.active + 0.01,
-            swing_id: 2,
-        };
-        f.step(
-            &avatar,
-            &clips,
-            &stage,
-            Input {
-                attack: true,
-                ..Default::default()
-            },
-            STEP,
-            true,
-        );
-        assert_eq!(f.jab_chain, 3);
-        assert!(f.jab_finisher_mult() > 1.2);
+        for next in 2..=5 {
+            f.action = Action::Attack {
+                kind: MoveKind::Jab,
+                timer: link_t,
+                swing_id: next as u32,
+            };
+            f.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input {
+                    attack: true,
+                    ..Default::default()
+                },
+                STEP,
+                true,
+            );
+            assert_eq!(f.jab_chain, next);
+            assert!(matches!(
+                f.action,
+                Action::Attack {
+                    kind: MoveKind::Jab,
+                    timer,
+                    ..
+                } if timer < 0.02
+            ));
+        }
+        assert!(f.jab_finisher_mult() > 1.3);
+        assert!(f.jab_combo_launch_angle(34.0) > 40.0);
+        assert!(Fighter::jab_step_uses_legs(3));
+        assert!(Fighter::jab_step_uses_legs(5));
+        assert!(!Fighter::jab_step_uses_legs(1));
     }
 
     #[test]

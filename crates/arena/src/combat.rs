@@ -432,10 +432,15 @@ pub fn resolve_combat(
             -1.0
         };
         // Meteor spike (`Dair`) spikes opponents downward in mid-air, or bounces them up off the ground.
-        let eff_angle = if data.angle_deg < 0.0 && fighters[def].body.grounded {
-            68.0
+        let launch_angle = if kind == MoveKind::Jab {
+            fighters[att].jab_combo_launch_angle(data.angle_deg)
         } else {
             data.angle_deg
+        };
+        let eff_angle = if launch_angle < 0.0 && fighters[def].body.grounded {
+            68.0
+        } else {
+            launch_angle
         };
         let rad = eff_angle.to_radians();
         let kb_dir = Vec3::new(dir_x * rad.cos(), rad.sin(), 0.0).normalize();
