@@ -29,9 +29,10 @@ fn main() -> Result<()> {
     let specs = [
         ClipSpec {
             out_name: "idle",
+            // Natural hip height so the boxing stance plants the feet.
             src: "mu:boxing_idle.fbx",
             looping: true,
-            hold_height: true,
+            hold_height: false,
             range: None,
         },
         ClipSpec {

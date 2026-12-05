@@ -607,6 +607,10 @@ pub struct Fighter {
     springs: SpringSim,
     scale: f32,
     lift: f32,
+    /// Rest-pose distance from the lowest foot/toe bone to the mesh sole (world Y).
+    sole_clearance: f32,
+    /// Extra root sink applied while grounded so soles meet the stage.
+    foot_plant: f32,
     pose: HumanoidPose,
     locals: Vec<Transform>,
     pub world: Vec<Mat4>,
@@ -630,7 +634,9 @@ impl Fighter {
     pub fn new(avatar: &Avatar, spec: FighterSpec, spawn_x: f32, face_right: bool) -> Option<Self> {
         let rig = Rig::new(&avatar.skeleton, &avatar.humanoid, avatar.faces_negative_z)?;
         let scale = HEIGHT / avatar.height().max(1.0e-4);
+        let lift = -avatar.bounds_min.y * scale;
         let springs = SpringSim::new(&avatar.skeleton, &avatar.springs);
+        let sole_clearance = Self::measure_sole_clearance(avatar, &rig, scale, lift);
         Some(Self {
             spec,
             body: Body::new(spawn_x, face_right),
@@ -701,7 +707,9 @@ impl Fighter {
             rig,
             springs,
             scale,
-            lift: -avatar.bounds_min.y * scale,
+            lift,
+            sole_clearance,
+            foot_plant: 0.0,
             pose: HumanoidPose::rest(),
             locals: Vec::new(),
             world: Vec::new(),
@@ -717,6 +725,56 @@ impl Fighter {
             sfx_land: None,
             sfx_charge: false,
         })
+    }
+
+    /// Lowest foot/toe bone Y in the rest pose after scale+lift — the sole sits at 0.
+    fn measure_sole_clearance(avatar: &Avatar, rig: &Rig, scale: f32, lift: f32) -> f32 {
+        let mut locals = Vec::new();
+        let mut world = Vec::new();
+        rig.apply(&avatar.skeleton, &HumanoidPose::rest(), &mut locals);
+        let root = Mat4::from_translation(Vec3::Y * lift)
+            * Mat4::from_scale(Vec3::splat(scale))
+            * rig.facing_fix();
+        avatar
+            .skeleton
+            .world_matrices(&locals, root, &mut world);
+        Self::lowest_support_y_from(avatar, &world).unwrap_or(0.02)
+    }
+
+    fn lowest_support_y_from(avatar: &Avatar, world: &[Mat4]) -> Option<f32> {
+        let mut min_y = f32::INFINITY;
+        let mut found = false;
+        for bone in [
+            HumanBone::LeftFoot,
+            HumanBone::RightFoot,
+            HumanBone::LeftToes,
+            HumanBone::RightToes,
+        ] {
+            if let Some(node) = avatar.humanoid[bone.index()] {
+                if let Some(m) = world.get(node) {
+                    min_y = min_y.min(m.w_axis.truncate().y);
+                    found = true;
+                }
+            }
+        }
+        found.then_some(min_y)
+    }
+
+    fn wants_foot_plant(&self) -> bool {
+        if !self.body.grounded {
+            return false;
+        }
+        self.crouching
+            || self.shielding
+            || self.holding_timer > 0.0
+            || matches!(
+                self.action,
+                Action::Idle
+                    | Action::Walk
+                    | Action::Run
+                    | Action::Land { .. }
+                    | Action::RespawnWait { .. }
+            )
     }
 
     pub fn reset_springs(&mut self) {
@@ -2568,14 +2626,35 @@ impl Fighter {
         } else {
             Vec3::ZERO
         };
-        let root = Mat4::from_rotation_translation(
-            Quat::from_rotation_y(yaw),
-            self.body.position + jitter + Vec3::Y * self.lift,
-        ) * Mat4::from_scale(Vec3::splat(self.scale))
-            * self.rig.facing_fix();
+        let facing = self.rig.facing_fix();
+        let scale_m = Mat4::from_scale(Vec3::splat(self.scale));
+        let build_root = |plant: f32| {
+            Mat4::from_rotation_translation(
+                Quat::from_rotation_y(yaw),
+                self.body.position + jitter + Vec3::Y * (self.lift - plant),
+            ) * scale_m
+                * facing
+        };
+        // Probe once without plant, then sink the root so the lowest sole meets the stage.
+        let mut root = build_root(0.0);
         avatar
             .skeleton
             .world_matrices(&self.locals, root, &mut self.world);
+        if self.wants_foot_plant() {
+            if let Some(low) = Self::lowest_support_y_from(avatar, &self.world) {
+                self.foot_plant = (low - self.sole_clearance).clamp(-0.12, 0.35);
+            } else {
+                self.foot_plant = 0.0;
+            }
+        } else {
+            self.foot_plant = 0.0;
+        }
+        if self.foot_plant.abs() > 1.0e-4 {
+            root = build_root(self.foot_plant);
+            avatar
+                .skeleton
+                .world_matrices(&self.locals, root, &mut self.world);
+        }
         self.springs
             .step(avatar, &self.locals, root, &mut self.world, self.scale, dt);
         avatar.palette(&self.world, &mut self.palette);
@@ -4333,6 +4412,37 @@ mod tests {
             (t1 - clip.duration()).abs() < 0.001,
             "end of jab should sample end of clip, got {t1}"
         );
+    }
+
+    #[test]
+    fn grounded_idle_plants_toes_near_the_stage() {
+        let avatar = dummy_avatar();
+        let mut clips = dummy_clips();
+        clips.idle.hips = vec![Vec3::Y];
+        clips.idle.looping = true;
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.grounded = true;
+        f.action = Action::Idle;
+        f.posed = false;
+        for _ in 0..8 {
+            f.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input::default(),
+                STEP,
+                true,
+            );
+        }
+        assert!(f.body.grounded);
+        if let Some(low) = Fighter::lowest_support_y_from(&avatar, &f.world) {
+            assert!(
+                (low - f.sole_clearance).abs() < 0.05,
+                "support bone y={low} sole_clearance={}",
+                f.sole_clearance
+            );
+        }
     }
 
     #[test]
