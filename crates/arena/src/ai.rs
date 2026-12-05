@@ -269,12 +269,19 @@ impl CpuBrain {
             return self.throw(me, foe, stage, diff);
         }
 
-        // Climb off a ledge hang with Mixamo Freehang Climb (jump/up).
-        // Almost never drop — SDs from intentional ledge drops are not useful pressure.
+        // Ledge mixup: climb, drop, or getup attack by difficulty.
         if matches!(me.action, Action::LedgeHang { .. }) {
             let mut hang = Input::default();
-            if diff == Difficulty::Chill && self.rand01() < 0.03 {
+            let r = self.rand01();
+            let (drop_p, atk_p) = match diff {
+                Difficulty::Chill => (0.04, 0.08),
+                Difficulty::Normal => (0.08, 0.18),
+                Difficulty::Rival => (0.12, 0.28),
+            };
+            if r < drop_p {
                 hang.down = true;
+            } else if r < drop_p + atk_p {
+                hang.attack = true;
             } else {
                 hang.jump = true;
                 hang.up = true;

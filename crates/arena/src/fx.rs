@@ -683,41 +683,101 @@ fn aura_raw(kit: Kit, pos: Vec3, tick: u32) -> Option<Burst> {
     })
 }
 
-/// Shield bubble: a soft haze plus a rim of bright dots, in the kit color. It shrinks and
-/// turns red as the shield wears down. Call every frame while shielding.
-fn shield_raw(kit: Kit, center: Vec3, fraction: f32, tick: u32) -> Vec<Burst> {
+/// Smash-style shield bubble: layered translucent oval, bright rim lattice, shrinks and
+/// reddens as durability falls. `hit` (0..=1) expands and flashes white on impact.
+fn shield_raw(kit: Kit, center: Vec3, fraction: f32, tick: u32, hit: f32) -> Vec<Burst> {
     let (hot, cool, accent) = palette(kit);
     let f = fraction.clamp(0.0, 1.0);
-    let danger = Vec3::new(1.0, 0.12, 0.1);
-    let tint = |c: Vec3| danger.lerp(c, (f * 1.6).min(1.0));
-    let radius = 0.5 + 0.4 * f;
-    let dots = 22;
-    let mut out = Vec::with_capacity(1 + dots);
+    let hit = hit.clamp(0.0, 1.0);
+    let danger = Vec3::new(1.0, 0.18, 0.08);
+    let healthy = cool.lerp(accent, 0.35).lerp(Vec3::new(0.55, 0.9, 1.0), 0.25);
+    let fill = danger.lerp(healthy, (f * 1.35).min(1.0));
+    let rim = danger
+        .lerp(hot.lerp(WHITE, 0.45), (f * 1.5).min(1.0))
+        .lerp(WHITE, hit * 0.75);
+    // Smash bubble: taller oval; expands on hit, shrinks when worn.
+    let breath = 1.0 + (tick as f32 * 0.11).sin() * 0.025;
+    let rx = (0.38 + 0.42 * f) * (1.0 + hit * 0.32) * breath;
+    let ry = rx * 1.28;
+    let mut out = Vec::with_capacity(80);
+
+    // Soft inner fill (reads as a glass bubble, not a particle cloud).
     out.push(Burst {
-        radius: radius * 0.8,
-        life: 0.1,
-        size_start: radius * 1.1,
-        size_end: radius * 1.1,
-        emissive: 2.4,
-        opacity: 0.3,
-        color_start: tint(cool),
-        color_end: tint(cool),
-        count: 3,
+        radius: rx * 0.55,
+        life: 0.09,
+        size_start: rx * 0.95,
+        size_end: rx * 0.95,
+        emissive: 1.6 + hit * 4.0,
+        opacity: 0.22 + hit * 0.2,
+        color_start: fill.lerp(WHITE, 0.15 + hit * 0.45),
+        color_end: fill,
+        count: 5,
         ..base(center)
     });
-    let spin = tick as f32 * 0.09;
-    for i in 0..dots {
-        let a = spin + i as f32 / dots as f32 * std::f32::consts::TAU;
-        let p = center + Vec3::new(a.cos() * radius, a.sin() * radius * 1.12, 0.0);
+    // Mid shell — slightly larger, lower opacity.
+    out.push(Burst {
+        radius: rx * 0.75,
+        life: 0.09,
+        size_start: rx * 1.18,
+        size_end: rx * 1.18,
+        emissive: 2.2 + hit * 3.5,
+        opacity: 0.16 + hit * 0.12,
+        color_start: fill.lerp(accent, 0.3),
+        color_end: fill,
+        count: 4,
+        ..base(center)
+    });
+    // Outer glass skin flash on hit.
+    if hit > 0.02 {
+        out.push(Burst {
+            radius: rx * 0.2,
+            life: 0.08,
+            size_start: rx * 1.05,
+            size_end: rx * (1.35 + hit * 0.4),
+            emissive: 6.0,
+            opacity: 0.45 * hit,
+            color_start: WHITE,
+            color_end: rim,
+            count: 3,
+            ..base(center)
+        });
+    }
+
+    // Bright elliptical rim (Smash hex-ish lattice via staggered dots).
+    let spin = tick as f32 * 0.07;
+    let rim_n = 28;
+    for i in 0..rim_n {
+        let a = spin + i as f32 / rim_n as f32 * std::f32::consts::TAU;
+        let wobble = 1.0 + ((i as f32 * 1.7 + spin).sin() * 0.03);
+        let p = center
+            + Vec3::new(a.cos() * rx * wobble, a.sin() * ry * wobble, (a * 2.0).sin() * 0.04);
         out.push(Burst {
             radius: 0.01,
-            life: 0.12,
-            size_start: 0.08,
-            size_end: 0.06,
-            emissive: 14.0,
-            opacity: 0.95,
-            color_start: tint(hot.lerp(accent, 0.4)),
-            color_end: tint(accent),
+            life: 0.1,
+            size_start: 0.055 + hit * 0.04,
+            size_end: 0.04,
+            emissive: 10.0 + hit * 8.0,
+            opacity: 0.92,
+            color_start: rim,
+            color_end: accent.lerp(WHITE, 0.2),
+            count: 1,
+            ..base(p)
+        });
+    }
+    // Inner lattice ring (reads as hex panels).
+    let inner_n = 16;
+    for i in 0..inner_n {
+        let a = -spin * 0.6 + i as f32 / inner_n as f32 * std::f32::consts::TAU;
+        let p = center + Vec3::new(a.cos() * rx * 0.72, a.sin() * ry * 0.72, 0.0);
+        out.push(Burst {
+            radius: 0.01,
+            life: 0.1,
+            size_start: 0.04,
+            size_end: 0.03,
+            emissive: 6.5,
+            opacity: 0.55 + f * 0.25,
+            color_start: fill.lerp(WHITE, 0.35),
+            color_end: fill,
             count: 1,
             ..base(p)
         });
@@ -769,9 +829,96 @@ pub fn ko(kit: Kit, pos: Vec3, inward: Vec3, out: &mut Vec<Burst>) {
     append_toned(out, ko_raw(kit, pos, inward));
 }
 
+/// Impact ripple when a strike lands on the bubble (`dir` ≈ attacker → defender).
+pub fn shield_impact(
+    kit: Kit,
+    contact: Vec3,
+    dir: Vec3,
+    power: f32,
+    broke: bool,
+    out: &mut Vec<Burst>,
+) {
+    append_toned(out, shield_impact_raw(kit, contact, dir, power, broke));
+}
+
+fn shield_impact_raw(
+    kit: Kit,
+    contact: Vec3,
+    dir: Vec3,
+    power: f32,
+    broke: bool,
+) -> Vec<Burst> {
+    let (hot, _cool, accent) = palette(kit);
+    let dir = Vec3::new(dir.x, dir.y * 0.35, 0.0).normalize_or_zero();
+    let scale = if broke { 1.55 } else { 0.85 + power * 0.04 };
+    let mut out = Vec::with_capacity(4);
+    // Expanding glass ring at the contact point.
+    out.push(Burst {
+        radius: 0.06,
+        life: if broke { 0.28 } else { 0.16 },
+        size_start: 0.18 * scale,
+        size_end: 0.95 * scale,
+        emissive: if broke { 7.0 } else { 5.2 },
+        opacity: if broke { 0.7 } else { 0.55 },
+        color_start: WHITE,
+        color_end: accent.lerp(hot, 0.4),
+        count: if broke { 5 } else { 3 },
+        ..base(contact)
+    });
+    // Sparks glancing off the bubble surface.
+    out.push(Burst {
+        radius: 0.1,
+        velocity: dir * (4.5 + power * 0.15) + Vec3::Y * 1.2,
+        speed_jitter: 3.5,
+        force: Vec3::new(0.0, -6.0, 0.0),
+        drag: 2.2,
+        life: 0.22 + power * 0.01,
+        size_start: 0.07,
+        size_end: 0.015,
+        stretch: 0.05,
+        turbulence: 1.2,
+        emissive: 18.0,
+        opacity: 1.0,
+        color_start: WHITE.lerp(hot, 0.25),
+        color_end: accent,
+        count: if broke { 28 } else { 14 },
+        ..base(contact)
+    });
+    if broke {
+        out.push(Burst {
+            radius: 0.2,
+            velocity: Vec3::Y * 2.0,
+            speed_jitter: 6.0,
+            force: Vec3::new(0.0, -10.0, 0.0),
+            drag: 1.4,
+            life: 0.4,
+            size_start: 0.1,
+            size_end: 0.02,
+            stretch: 0.04,
+            turbulence: 2.0,
+            emissive: 22.0,
+            opacity: 1.0,
+            color_start: WHITE,
+            color_end: Vec3::new(1.0, 0.25, 0.08),
+            count: 36,
+            ..base(contact)
+        });
+    }
+    out
+}
+
 /// Shield bubble drawn around a shielding fighter (call every frame while it is up).
-pub fn shield(kit: Kit, center: Vec3, fraction: f32, tick: u32, out: &mut Vec<Burst>) {
-    append_toned(out, shield_raw(kit, center, fraction, tick));
+/// `hit_flash` is seconds left on the impact reaction (0 = idle bubble).
+pub fn shield(
+    kit: Kit,
+    center: Vec3,
+    fraction: f32,
+    tick: u32,
+    hit_flash: f32,
+    out: &mut Vec<Burst>,
+) {
+    let hit = (hit_flash / 0.22).clamp(0.0, 1.0);
+    append_toned(out, shield_raw(kit, center, fraction, tick, hit));
 }
 
 /// A faint, constant aura so each fighter has a signature glow. Call every frame.
@@ -818,8 +965,10 @@ mod tests {
                 cast(kit, kind, Vec3::ZERO, 1.0, &mut all);
             }
             all.extend(aura(kit, Vec3::ZERO, 0));
-            shield(kit, Vec3::ZERO, 1.0, 3, &mut all);
-            shield(kit, Vec3::ZERO, 0.0, 4, &mut all);
+            shield(kit, Vec3::ZERO, 1.0, 3, 0.0, &mut all);
+            shield(kit, Vec3::ZERO, 0.35, 4, 0.2, &mut all);
+            shield_impact(kit, Vec3::ZERO, Vec3::X, 8.0, false, &mut all);
+            shield_impact(kit, Vec3::ZERO, Vec3::X, 18.0, true, &mut all);
             assert!(all.len() > 10);
             assert!(all.iter().all(finite), "{kit:?}");
         }

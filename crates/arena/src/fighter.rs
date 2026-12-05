@@ -88,8 +88,10 @@ const LEDGE_GRAB_ABOVE: f32 = 0.55;
 const LEDGE_GRAB_VY_MAX: f32 = 7.5;
 /// Brief Mixamo "Jumping To Hanging" catch before idle hang.
 const LEDGE_GRAB_CATCH: f32 = 0.28;
-/// Pull-up duration matching the Mixamo Freehang Climb clip (~1.85s packed).
-const LEDGE_CLIMB_DUR: f32 = 1.85;
+/// Gameplay pull-up window (Smash-like). Mixamo Freehang Climb is sampled sped-up into this.
+const LEDGE_CLIMB_DUR: f32 = 0.52;
+/// Passive drain while the shield is held (percent of max per second).
+const SHIELD_HOLD_DRAIN: f32 = 9.0;
 /// Downward launch speed when starting an aerial dive (S+Ctrl).
 const DIVE_SPEED: f32 = 14.5;
 /// Grace window after walking off a ledge where a grounded jump still counts.
@@ -681,6 +683,8 @@ pub struct Fighter {
     run_dust_cd: f32,
     /// Frame counter for ambient effects.
     pub fx_tick: u32,
+    /// Last opponent who landed a damaging hit (for KO credit). Cleared on respawn.
+    pub last_hit_by: Option<usize>,
 
     anim_time: f32,
     next_swing_id: u32,
@@ -784,6 +788,7 @@ impl Fighter {
             sfx_shield: None,
             run_dust_cd: 0.0,
             fx_tick: 0,
+            last_hit_by: None,
             anim_time: 0.0,
             next_swing_id: 1,
             last_hit_swing: 0,
@@ -885,6 +890,7 @@ impl Fighter {
         self.combo_hits = 0;
         self.combo_damage = 0.0;
         self.combo_timer = 0.0;
+        self.last_hit_by = None;
         self.ledge_cooldown = 0.0;
         self.wall_contact = None;
         self.wall_cling = 0.0;
@@ -1067,6 +1073,7 @@ impl Fighter {
                 self.fast_fall_sparked = false;
                 self.short_hop_timer = 0.0;
                 self.parry_window = 0.0;
+                self.last_hit_by = None;
                 self.invuln = 1.65;
                 self.action = Action::Fall;
                 self.anim_time = 0.0;
@@ -1624,11 +1631,24 @@ impl Fighter {
                 self.parry_window = PARRY_WINDOW;
             }
         }
+        // `shield_pulse` is a hit-flash timer (set by absorb_shield_hit), not a idle ring spam.
+        if self.shield_pulse > 0.0 {
+            self.shield_pulse = (self.shield_pulse - dt).max(0.0);
+        }
         if shield_ok {
-            self.shield_pulse -= dt;
-            if self.shield_pulse <= 0.0 {
-                self.shield_pulse = 0.4;
+            // Passive hold drain so camping isn't free (Smash-style).
+            self.shield_hp = (self.shield_hp - SHIELD_HOLD_DRAIN * dt).max(0.0);
+            if self.shield_hp <= 0.0 {
+                let away = if self.body.face_right { -1.0 } else { 1.0 };
+                self.shield_broken = true;
+                self.shielding = false;
+                self.body.velocity = Vec3::new(away * 4.5, 5.5, 0.0);
+                self.body.grounded = false;
+                self.body.on_platform = false;
+                self.action = Action::Hitstun { timer: 0.85 };
+                self.anim_time = 0.0;
                 self.burst_ring = Some(self.body.position + Vec3::Y * 0.9);
+                self.sfx_shield = Some(ShieldOutcome::Broke);
             }
         } else {
             self.shield_hp = (self.shield_hp + SHIELD_REGEN * dt).min(SHIELD_MAX);
@@ -2640,6 +2660,34 @@ impl Fighter {
         (self.shield_hp / SHIELD_MAX).clamp(0.0, 1.0)
     }
 
+    /// Seconds of remaining hit-flash / ripple after a blocked strike.
+    pub fn shield_hit_flash(&self) -> f32 {
+        self.shield_pulse
+    }
+
+    /// Animation clock for online snapshots.
+    pub fn anim_time_for_net(&self) -> f32 {
+        self.anim_time
+    }
+
+    pub fn set_anim_time_from_net(&mut self, t: f32) {
+        self.anim_time = t.max(0.0);
+        if let Action::LedgeClimb {
+            edge_x,
+            inward,
+            top,
+            ..
+        } = self.action
+        {
+            self.action = Action::LedgeClimb {
+                timer: t.max(0.0),
+                edge_x,
+                inward,
+                top,
+            };
+        }
+    }
+
     /// Directional influence: the direction held as hitlag ends bends the launch by up to
     /// `DI_MAX_DEG`. Only the part of the stick across the launch counts, so holding along
     /// the launch does nothing, and the launch speed never changes.
@@ -2714,6 +2762,8 @@ impl Fighter {
         // Shield stun: freeze both the block frames and any drop/grab attempt for a beat.
         self.hitlag = (0.05 + damage * 0.005).clamp(0.05, 0.2);
         self.flash_timer = self.hitlag.max(0.05);
+        // Bubble reacts: flash + expand for a few frames (Smash-style).
+        self.shield_pulse = (0.14 + damage * 0.008).clamp(0.14, 0.28);
         if self.shield_hp > 0.0 {
             return Some(ShieldOutcome::Blocked);
         }
@@ -2902,9 +2952,8 @@ impl Fighter {
                     }
                 }
                 Action::LedgeClimb { timer, .. } => {
-                    // Play Freehang Climb at real speed; fall back to move window if clip empty.
-                    let dur = clips.ledge_climb.duration().max(LEDGE_CLIMB_DUR);
-                    let t = timer.clamp(0.0, dur);
+                    // Compress Mixamo Freehang Climb into the short Smash-like getup window.
+                    let t = Self::attack_anim_t(timer, LEDGE_CLIMB_DUR, &clips.ledge_climb);
                     clips.ledge_climb.sample(t, &mut target);
                 }
                 Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
@@ -3873,8 +3922,7 @@ mod tests {
         };
         f.step(&avatar, &clips, &stage, climb, STEP, true);
         assert!(matches!(f.action, Action::LedgeClimb { .. }));
-        // Freehang Climb is ~1.85s; give the pull-up enough frames to plant.
-        for _ in 0..140 {
+        for _ in 0..50 {
             f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
         assert!(f.body.grounded, "climb should plant on the deck");
@@ -6084,6 +6132,8 @@ mod tests {
         }
         assert!(def.is_shielding());
         def.step(avatar, &clips, &stage, Input::default(), STEP, true);
+        // Passive hold drain is real; refill so the parry test measures wear from the hit only.
+        def.shield_hp = SHIELD_MAX;
         assert!(!def.is_shielding());
         def
     }

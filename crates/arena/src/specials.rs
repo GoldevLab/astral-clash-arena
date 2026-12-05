@@ -247,9 +247,9 @@ pub fn step_projectiles(
                 let Some(contact) = contact else {
                     continue;
                 };
-                let (damage, swing_id, vel, base_kb, color) = {
+                let (damage, swing_id, vel, base_kb) = {
                     let p = &projectiles[i];
-                    (p.damage, p.swing_id, p.vel, p.base_kb, p.color)
+                    (p.damage, p.swing_id, p.vel, p.base_kb)
                 };
                 let dir_x = vel.x.signum();
                 if fighters[def].is_countering() {
@@ -284,17 +284,14 @@ pub fn step_projectiles(
                         .unwrap_or(ShieldOutcome::Blocked);
                     let broke = outcome == ShieldOutcome::Broke;
                     fighters[def].sfx_shield = Some(outcome);
-                    bursts.push(Burst::hit_sparks(
+                    crate::fx::shield_impact(
+                        fighters[def].spec.kit,
                         contact,
                         Vec3::new(dir_x, 0.2, 0.0),
-                        if broke { 1.1 } else { 0.7 },
-                        color,
-                    ));
-                    bursts.push(Burst::shockwave_flash(
-                        contact,
-                        color,
-                        if broke { 1.6 } else { 0.8 },
-                    ));
+                        damage,
+                        broke,
+                        bursts,
+                    );
                     remove = true;
                 } else {
                     let new_pct = fighters[def].percent + damage;
@@ -312,6 +309,7 @@ pub fn step_projectiles(
                         hitstun,
                         tumble,
                     ) {
+                        fighters[def].last_hit_by = Some(owner);
                         fighters[owner].note_connecting_move(MoveKind::SpecialN);
                         fighters[owner].damage_dealt += damage;
                         fx::hit(

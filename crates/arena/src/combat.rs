@@ -330,6 +330,7 @@ pub fn resolve_combat(
             let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
             if fighters[att].apply_hit(swing, counter_dmg, kb_vel, 0.14, hitstun, kb_speed >= 11.5)
             {
+                fighters[att].last_hit_by = Some(def);
                 fighters[def].hitlag = 0.12;
                 fighters[def].damage_dealt += counter_dmg;
                 let gold = Vec3::new(1.0, 0.86, 0.35);
@@ -352,7 +353,12 @@ pub fn resolve_combat(
             continue;
         }
         if fighters[def].is_shielding() {
-            let push = if fighters[att].body.face_right {
+            // Push away from the attacker (handles cross-ups), not by facing alone.
+            let push = if (fighters[def].body.position.x - fighters[att].body.position.x).abs()
+                > 0.02
+            {
+                (fighters[def].body.position.x - fighters[att].body.position.x).signum()
+            } else if fighters[att].body.face_right {
                 1.0
             } else {
                 -1.0
@@ -370,21 +376,15 @@ pub fn resolve_combat(
                 .hitlag
                 .max((0.04 + shield_damage * 0.004).clamp(0.04, 0.16));
             let broke = outcome == ShieldOutcome::Broke;
-            let accent = Vec3::from_array(fighters[def].spec.accent);
-            bursts.push(Burst::hit_sparks(
+            let impact_dir = Vec3::new(push, 0.25, 0.0);
+            fx::shield_impact(
+                fighters[def].spec.kit,
                 contact,
-                Vec3::new(push, 0.25, 0.0).normalize(),
-                if broke { 1.2 } else { 0.75 },
-                accent,
-            ));
-            bursts.push(Burst::shockwave_flash(
-                contact,
-                accent,
-                if broke { 1.8 } else { 0.85 },
-            ));
-            if broke {
-                bursts.push(Burst::spawn_ring(contact, accent));
-            }
+                impact_dir,
+                shield_damage,
+                broke,
+                bursts,
+            );
             events.push(CombatEvent::Shield { contact, broke });
             continue;
         }
@@ -446,6 +446,7 @@ pub fn resolve_combat(
         };
 
         if fighters[def].apply_hit(swing_id, damage, kb_vel, hitlag, hitstun, tumble) {
+            fighters[def].last_hit_by = Some(att);
             fighters[att].note_connecting_move(kind);
             fighters[att].hitlag = if lethal { hitlag } else { hitlag * 0.85 };
             fighters[att].damage_dealt += damage;
@@ -539,9 +540,10 @@ pub fn resolve_combat(
             if fighters[idx].is_shielding() {
                 fx::shield(
                     kit,
-                    fighters[idx].body.position + Vec3::Y * 0.9,
+                    fighters[idx].body.position + Vec3::Y * 0.95,
                     fighters[idx].shield_fraction(),
                     tick,
+                    fighters[idx].shield_hit_flash(),
                     bursts,
                 );
             }
@@ -570,16 +572,15 @@ pub fn resolve_combat(
             fighters[idx].combo_hits = 0;
             fighters[idx].combo_damage = 0.0;
             fighters[idx].combo_timer = 0.0;
-            let killer = if n == 2 {
-                1 - idx
-            } else {
-                (0..n)
-                    .find(|&k| k != idx && !same_team(teams, k, idx))
-                    .unwrap_or(idx)
-            };
+            // Credit the last real hitter; otherwise it's a self-destruct.
+            let killer = fighters[idx]
+                .last_hit_by
+                .filter(|&k| k < n && k != idx && !same_team(teams, k, idx))
+                .unwrap_or(idx);
             if killer < n && killer != idx {
                 fighters[killer].kos += 1;
             }
+            fighters[idx].last_hit_by = None;
             let ko_pos = Vec3::new(
                 p.x.clamp(b.left + 0.4, b.right - 0.4),
                 p.y.clamp(b.bottom + 0.4, b.top - 0.4),

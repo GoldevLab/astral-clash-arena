@@ -559,9 +559,10 @@ impl ArenaWorld {
 
         let stick_x = self.stick_vec[0];
         let stick_y = self.stick_vec[1];
-        // Free Fire / COD: move stick is locomotion (and smash aim). JUMP/DROP buttons
-        // own vertical actions — don't let stick Y fake jump_held / crouch.
-        let stick_vert = !self.show_touch_pad;
+        // On touch, stick Y aims smash/special/DI while ATK or SPEC is held.
+        let aim_vert = self.is_touch_held(TouchControl::Attack)
+            || self.is_touch_held(TouchControl::Special);
+        let stick_vert = !self.show_touch_pad || aim_vert;
         let left1 = self.held_keys.contains(&KeyCode::KeyA)
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowLeft));
         let right1 = self.held_keys.contains(&KeyCode::KeyD)
@@ -1754,7 +1755,14 @@ impl ArenaWorld {
                 match b.control {
                     TouchControl::Jump => self.touch_jump_pulse = true,
                     TouchControl::Attack => self.touch_attack_pulse = true,
-                    TouchControl::Dodge => self.touch_dodge_pulse = true,
+                    TouchControl::Dodge => {
+                        // GUARD = shield while held. Only pulse a roll with clear stick/DROP intent.
+                        let roll_intent = self.stick_vec[0].abs() > 0.45
+                            || self.is_touch_held(TouchControl::Down);
+                        if roll_intent {
+                            self.touch_dodge_pulse = true;
+                        }
+                    }
                     TouchControl::Special => self.touch_special_pulse = true,
                     TouchControl::Grab => self.touch_grab_pulse = true,
                     TouchControl::Slide => self.touch_slide_pulse = true,
@@ -1995,6 +2003,14 @@ impl ArenaWorld {
 }
 
 fn fighter_to_snap(slot: u8, f: &Fighter) -> FighterSnap {
+    let anim = match f.action {
+        Action::LedgeClimb { timer, .. } => timer,
+        Action::Attack { timer, .. } | Action::Land { timer } | Action::Dodge { timer, .. } => {
+            timer
+        }
+        Action::Hitstun { timer } | Action::Tumble { timer } => timer,
+        _ => f.anim_time_for_net(),
+    };
     FighterSnap {
         slot,
         x: f.body.position.x,
@@ -2006,7 +2022,7 @@ fn fighter_to_snap(slot: u8, f: &Fighter) -> FighterSnap {
         face: if f.body.face_right { 1 } else { -1 },
         alive: f.is_alive(),
         action: action_to_u8(f.action),
-        anim: 0.0,
+        anim,
     }
 }
 
@@ -2018,13 +2034,15 @@ fn apply_fighter_snap(f: &mut Fighter, s: &FighterSnap) {
     f.percent = s.percent;
     f.stocks = s.stocks;
     f.body.face_right = s.face >= 0;
-    let _ = s.anim;
-    // Guests follow coarse action so the clip doesn't freeze on Idle.
-    if !matches!(
-        f.action,
-        Action::Attack { .. } | Action::Hitstun { .. } | Action::Tumble { .. }
-    ) {
-        f.action = action_from_u8(s.action);
+    // Always apply ledge/hang so guests don't look like they fell off.
+    let force = matches!(s.action, 13 | 14)
+        || !matches!(
+            f.action,
+            Action::Attack { .. } | Action::Hitstun { .. } | Action::Tumble { .. }
+        );
+    if force {
+        f.action = action_from_snap(s);
+        f.set_anim_time_from_net(s.anim);
     }
 }
 
@@ -2043,32 +2061,51 @@ fn action_to_u8(a: Action) -> u8 {
         Action::RespawnWait { .. } => 10,
         Action::Win => 11,
         Action::Defeat => 12,
-        Action::LedgeHang { .. } | Action::LedgeClimb { .. } => 13,
+        Action::LedgeHang { .. } => 13,
+        Action::LedgeClimb { .. } => 14,
     }
 }
 
-fn action_from_u8(v: u8) -> Action {
-    match v {
+fn action_from_snap(s: &FighterSnap) -> Action {
+    let inward = if s.face >= 0 { 1.0 } else { -1.0 };
+    // Reconstruct ledge lip from snapped body so guests keep the hang/climb pose.
+    let edge_x = s.x + inward * 0.16;
+    let top = s.y + 0.92;
+    match s.action {
         1 => Action::Walk,
         2 => Action::Run,
         3 => Action::Jump,
         4 => Action::Fall,
-        5 => Action::Land { timer: 0.08 },
+        5 => Action::Land { timer: s.anim.max(0.08) },
         6 => Action::Attack {
             kind: crate::fighter::MoveKind::Jab,
-            timer: 0.12,
+            timer: s.anim.max(0.05),
             swing_id: 0,
         },
         7 => Action::Dodge {
-            timer: 0.12,
+            timer: s.anim.max(0.05),
             air: false,
         },
-        8 => Action::Hitstun { timer: 0.1 },
-        9 => Action::Tumble { timer: 0.2 },
+        8 => Action::Hitstun {
+            timer: s.anim.max(0.08),
+        },
+        9 => Action::Tumble {
+            timer: s.anim.max(0.1),
+        },
         10 => Action::RespawnWait { timer: 0.5 },
         11 => Action::Win,
         12 => Action::Defeat,
-        13 => Action::Fall,
+        13 => Action::LedgeHang {
+            edge_x,
+            inward,
+            top,
+        },
+        14 => Action::LedgeClimb {
+            timer: s.anim.max(0.0),
+            edge_x,
+            inward,
+            top,
+        },
         _ => Action::Idle,
     }
 }
