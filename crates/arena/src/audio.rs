@@ -229,7 +229,9 @@ mod imp {
                 if next == 0 {
                     self.music_loops = self.music_loops.saturating_add(1);
                     if self.music_loops >= LOOPS_PER_TRACK {
-                        self.advance_track();
+                        // Inline rotate — avoid &mut self while ctx/bus are borrowed (wasm).
+                        self.music_track = (self.music_track + 1) % TRACKS.len();
+                        self.music_loops = 0;
                     }
                 }
                 self.music_step = next;
