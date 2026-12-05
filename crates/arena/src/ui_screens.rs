@@ -3368,8 +3368,8 @@ fn draw_controls_modal(
     let p1_lines: &[&str] = if chrome.short {
         &[
             "WASD Walk · Shift Sprint · Ctrl Slide",
-            "S+Ctrl Dive · E Shield/Roll · F Grab · R Spec",
-            "Touch: Stick move · RUN auto · Hold ATK jab",
+            "E Shield · release E before a hit = Parry",
+            "S+Ctrl Dive · F Grab · R Spec · Hold ATK jab",
         ]
     } else {
         &[
@@ -3377,6 +3377,7 @@ fn draw_controls_modal(
             "Ctrl        Slide (sprint) · jump-cancel · S+Ctrl Dive",
             "W / S / Q   Climb / Drop / Ledge attack while hanging",
             "E           Shield (hold) / Roll (E + dir)",
+            "E release   Perfect Shield / Parry (~5f before hit)",
             "F / R       Grab  ·  Special (dir picks move)",
             "Pad         L3 Sprint · R3 Slide · R3+Down Dive",
             "Touch       RUN + SLIDE  ·  DROP+SLIDE = Dive",
@@ -3394,19 +3395,21 @@ fn draw_controls_modal(
             "Up / Down      Jump / Drop / Fast-Fall / Ledge climb",
             "K / Enter      Attack (Jab / Tilt / Air)",
             "RShift / /     Shield (hold) / Roll & Air Dodge",
+            "Shield release Perfect Shield / Parry (~5f before hit)",
             "L / J          Grab  ·  Special (dir picks move)",
         ]
     };
     let tips: &[&str] = if chrome.short {
         &[
             "Hold ATK+stick: charge smash · Tap Jump: short hop",
-            "Jab×3 · Waveland · Mash out of grabs · DROP+SLIDE dive",
+            "Release shield just before a hit = Parry · Jab mash combo",
         ]
     } else {
         &[
             "WASD Walk · Shift Sprint · Ctrl Slide · S+Ctrl Dive · Hold Atk: Smash",
-            "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
-            "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
+            "Release shield ~5 frames before impact: Perfect Shield (Parry)",
+            "Parry freezes them and skips shield-drop lag — punish immediately",
+            "Tap Jump: Short Hop · Jab mash combo · Mash out of grabs",
             "Pad: Stick Move · L3 Sprint · A Jump · B Atk · X Special · Y Grab",
         ]
     };

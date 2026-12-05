@@ -1519,17 +1519,17 @@ impl ArenaWorld {
         }
     }
 
-    /// Feedback for a perfect shield: bell, a short zoom and a popup at the contact point.
+    /// Feedback for a Perfect Shield: bell, zoom and a clear "PARRY!" callout.
     fn on_parry(&mut self, contact: Vec3) {
         self.sound.play_parry();
-        self.camera.add_trauma(0.22);
-        self.camera.add_impact_zoom(0.3);
+        self.camera.add_trauma(0.28);
+        self.camera.add_impact_zoom(0.38);
         self.popups.push(FloatingPopup {
-            pos: contact + Vec3::Y * 0.35,
+            pos: contact + Vec3::Y * 0.4,
             text: "PARRY!".into(),
-            color: [1.0, 0.92, 0.55, 1.0],
+            color: [1.0, 0.95, 0.55, 1.0],
             age: 0.0,
-            ttl: 0.8,
+            ttl: 0.95,
             big: true,
         });
     }

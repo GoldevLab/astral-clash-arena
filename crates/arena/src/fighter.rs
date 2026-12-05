@@ -34,12 +34,14 @@ const SHIELD_REGEN: f32 = 10.0;
 const SHIELD_DRAIN: f32 = 2.2;
 /// A broken shield comes back once it has regenerated this far.
 const SHIELD_RECOVER: f32 = 35.0;
-/// After the shield drops it cannot be raised again for this long.
+/// After the shield drops it cannot be raised again for this long (~8f @ 60 Hz).
 const SHIELD_DROP_LAG: f32 = 0.14;
-/// The shield must have been up this long for its release to open a parry window.
-const PARRY_MIN_HOLD: f32 = 0.045;
-/// A hit landing this soon after the shield is released is parried (perfect shield).
-const PARRY_WINDOW: f32 = 0.085;
+/// Minimum hold before a release opens the Perfect Shield window (~1f @ 60 Hz).
+const PARRY_MIN_HOLD: f32 = 1.0 / 60.0;
+/// Ultimate Perfect Shield: release within ~5 frames before the hit connects.
+const PARRY_WINDOW: f32 = 5.0 / 60.0;
+/// Defender freeze on a successful Perfect Shield (near-zero so they can punish).
+const PARRY_DEFENDER_HITLAG: f32 = 1.0 / 60.0;
 /// A grounded jump whose button is no longer held when this time is up becomes a short hop.
 const SHORT_HOP_WINDOW: f32 = 0.07;
 /// Share of the rising speed a short hop keeps.
@@ -1747,6 +1749,8 @@ impl Fighter {
                 && !in_land
                 && !in_charge);
         if shield_ok {
+            // Raising the bubble again cancels a Perfect Shield attempt.
+            self.parry_window = 0.0;
             self.shield_age = if was_shielding {
                 self.shield_age + dt
             } else {
@@ -1754,7 +1758,7 @@ impl Fighter {
             };
         } else if was_shielding {
             self.shield_lock = SHIELD_DROP_LAG;
-            // Letting go of the button (not rolling or acting out of it) opens the parry window.
+            // Ultimate: release L/R in the last ~5 frames before impact → Perfect Shield.
             if !input.shield && self.shield_age >= PARRY_MIN_HOLD {
                 self.parry_window = PARRY_WINDOW;
             }
@@ -2932,29 +2936,32 @@ impl Fighter {
         self.body.velocity = di_bend(self.body.velocity, stick);
     }
 
-    /// True right after the shield is released: a hit landing now is parried.
+    /// True during the Perfect Shield window after releasing the shield button.
     pub fn can_parry(&self) -> bool {
         self.parry_window > 0.0
             && self.body.grounded
+            && !self.shielding
             && matches!(
                 self.action,
                 Action::Idle | Action::Walk | Action::WalkToRun { .. } | Action::Run
             )
     }
 
-    /// Parries a hit (perfect shield): no damage, no shield wear and no pushback. Returns
-    /// false when this swing has already been dealt with.
+    /// Perfect Shield / Parry: no damage, no shield wear, no pushback, and no shield-drop
+    /// lag so the defender can punish immediately (Ultimate advantage). Returns false when
+    /// this swing has already been dealt with.
     pub fn parry(&mut self, swing_id: u32) -> bool {
         if swing_id == self.last_hit_swing {
             return false;
         }
         self.last_hit_swing = swing_id;
         self.parry_window = 0.0;
+        // Skip shield-drop lag — the ~3f+ edge vs a normal block.
         self.shield_lock = 0.0;
-        self.flash_timer = 0.12;
-        self.hitlag = 0.05;
-        self.invuln = self.invuln.max(0.12);
-        self.burst_ring = Some(self.body.position + Vec3::Y * 0.9);
+        self.flash_timer = 0.18;
+        self.hitlag = PARRY_DEFENDER_HITLAG;
+        self.invuln = self.invuln.max(0.14);
+        self.burst_ring = Some(self.body.position + Vec3::Y * 0.85);
         true
     }
 
@@ -6741,6 +6748,8 @@ mod tests {
         let avatar = dummy_avatar();
         let def = fighter_that_just_released_shield(&avatar, 0.65);
         assert!(def.can_parry());
+        // Ultimate-sized window: ~5 frames at 60 Hz.
+        assert!((PARRY_WINDOW - 5.0 / 60.0).abs() < 1.0e-4);
         let (fighters, events) = jab_into(def, &avatar);
         assert!(
             matches!(events.as_slice(), [CombatEvent::Parry { defender: 1, .. }]),
@@ -6754,9 +6763,10 @@ mod tests {
         );
         assert_eq!(fighters[1].body.velocity.x, 0.0, "and no pushback");
         assert!(matches!(fighters[1].action, Action::Idle));
-        // The attacker is frozen much longer than the defender: that is the punish window.
+        // Attacker frozen; defender nearly free and skips shield-drop lag to punish.
         assert_eq!(fighters[0].hitlag, PARRY_FREEZE);
-        assert!(fighters[1].hitlag < PARRY_FREEZE * 0.3);
+        assert!(fighters[1].hitlag <= PARRY_DEFENDER_HITLAG + 1.0e-4);
+        assert_eq!(fighters[1].shield_lock, 0.0, "parry skips shield-drop lag");
     }
 
     #[test]

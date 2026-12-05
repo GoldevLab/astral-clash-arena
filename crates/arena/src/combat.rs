@@ -52,7 +52,8 @@ pub enum CombatEvent {
 }
 
 /// Seconds a parried attacker stays frozen, which is the opening the defender gets.
-pub(crate) const PARRY_FREEZE: f32 = 0.26;
+/// Attacker freeze on a Perfect Shield so the defender gets a clear punish window.
+pub(crate) const PARRY_FREEZE: f32 = 0.30;
 
 /// How fast knockback grows with damage. With the blast zones about 12 m up and 15 m out
 /// and gravity 28, a mid-weight survives centre-stage smashes into the ~140%s and up-airs
@@ -351,10 +352,12 @@ pub fn resolve_combat(
         }
         if fighters[def].can_parry() {
             if fighters[def].parry(swing_id) {
-                fighters[att].hitlag = PARRY_FREEZE;
-                let gold = Vec3::new(1.0, 0.92, 0.55);
-                bursts.push(Burst::hit_sparks(contact, Vec3::Y, 1.1, gold));
-                bursts.push(Burst::shockwave_flash(contact, gold, 1.5));
+                // Freeze the attacker in their swing; defender is nearly free to punish.
+                fighters[att].hitlag = fighters[att].hitlag.max(PARRY_FREEZE);
+                let gold = Vec3::new(1.0, 0.95, 0.55);
+                bursts.push(Burst::hit_sparks(contact, Vec3::Y, 1.35, gold));
+                bursts.push(Burst::shockwave_flash(contact, gold, 1.85));
+                bursts.push(Burst::shockwave_flash(contact, Vec3::ONE, 1.15));
                 events.push(CombatEvent::Parry {
                     defender: def,
                     contact,
