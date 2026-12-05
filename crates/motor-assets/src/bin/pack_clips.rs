@@ -78,8 +78,8 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "crouch",
-            // Low Crouching Idle: hips drop ~0.48× standing height so the squat reads.
-            src: "mu:crouch_low.fbx",
+            // Mixamo Crouch Idle — natural squat without an extreme torso fold.
+            src: "mu:crouch_idle.fbx",
             looping: true,
             hold_height: false,
             range: None,
@@ -199,7 +199,8 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "crouch_walk",
-            src: "fw:CrouchWalk.fbx",
+            // Mixamo Crouch Walk Forward — matches crouch idle height.
+            src: "mu:crouch_walk.fbx",
             looping: true,
             hold_height: false,
             range: None,

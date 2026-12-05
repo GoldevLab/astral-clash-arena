@@ -70,6 +70,8 @@ const DASH_DANCE_RESPONSE: f32 = 48.0;
 const GRAB_MASH_PER_SEC: f32 = 10.0;
 /// Grounded crouch before the jump leaves the ground (~3 frames at 60 Hz).
 const JUMP_SQUAT: f32 = 0.05;
+/// Horizontal speed while holding crouch (fraction of walk).
+const CROUCH_MOVE_SCALE: f32 = 0.38;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FighterSpec {
@@ -1596,7 +1598,9 @@ impl Fighter {
             if wish != 0.0 {
                 self.body.face_right = wish > 0.0;
             }
-            let target_speed = if wish.abs() > 0.7 {
+            let target_speed = if self.crouching {
+                wish * self.spec.walk_speed * CROUCH_MOVE_SCALE
+            } else if wish.abs() > 0.7 {
                 wish * self.spec.run_speed
             } else {
                 wish * self.spec.walk_speed
@@ -1975,7 +1979,14 @@ impl Fighter {
         ) {
             let next = if self.body.grounded {
                 let speed = self.body.velocity.x.abs();
-                if speed > self.spec.walk_speed * 0.85 {
+                if self.crouching {
+                    // Never promote to Run while crouched — keep Walk for crouch_walk.
+                    if speed > 0.2 {
+                        Action::Walk
+                    } else {
+                        Action::Idle
+                    }
+                } else if speed > self.spec.walk_speed * 0.85 {
                     Action::Run
                 } else if speed > 0.35 {
                     Action::Walk
@@ -2355,11 +2366,24 @@ impl Fighter {
     }
 
     fn animate(&mut self, avatar: &Avatar, clips: &Clips, dt: f32) {
-        let rate = match self.action {
-            Action::Walk => (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5),
-            Action::Run => (self.body.velocity.x.abs() / self.spec.run_speed).clamp(0.7, 1.4),
-            Action::Tumble { .. } => 1.35,
-            _ => 1.0,
+        let crouch_cap = self.spec.walk_speed * CROUCH_MOVE_SCALE;
+        let rate = if self.crouching && self.body.grounded {
+            if matches!(self.action, Action::Walk | Action::Run) {
+                (self.body.velocity.x.abs() / crouch_cap.max(0.1)).clamp(0.55, 1.1)
+            } else {
+                1.0
+            }
+        } else {
+            match self.action {
+                Action::Walk => {
+                    (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5)
+                }
+                Action::Run => {
+                    (self.body.velocity.x.abs() / self.spec.run_speed).clamp(0.7, 1.4)
+                }
+                Action::Tumble { .. } => 1.35,
+                _ => 1.0,
+            }
         };
         self.anim_time += dt * rate;
         self.pummel_anim = (self.pummel_anim - dt).max(0.0);
@@ -2386,14 +2410,12 @@ impl Fighter {
             // Always prefer the crouch clips while holding down on the ground —
             // do not require Idle/Walk so a leftover action cannot skip the squat.
             if matches!(self.action, Action::Walk | Action::Run)
-                && self.body.velocity.x.abs() > 0.35
+                && self.body.velocity.x.abs() > 0.18
             {
                 clips.crouch_walk.sample(self.anim_time, &mut target);
             } else {
                 clips.crouch.sample(self.anim_time, &mut target);
             }
-            // Guarantee a readable squat even if a clip's hip track is shallow.
-            target.hips.y = target.hips.y.min(0.52);
         } else {
             match self.action {
                 Action::Idle | Action::RespawnWait { .. } => {
@@ -4700,6 +4722,43 @@ mod tests {
         assert!(f.body.grounded, "should stay grounded while crouching");
         assert!(f.crouching, "holding S/down must set crouching");
         assert!(matches!(f.action, Action::Idle | Action::Walk | Action::Run));
+    }
+
+    #[test]
+    fn crouch_walk_stays_slow_and_does_not_run() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.grounded = true;
+        f.action = Action::Idle;
+        for _ in 0..30 {
+            f.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input {
+                    down: true,
+                    move_x: 1.0,
+                    ..Default::default()
+                },
+                STEP,
+                true,
+            );
+        }
+        assert!(f.crouching);
+        assert!(
+            matches!(f.action, Action::Walk),
+            "crouch move must stay Walk, got {:?}",
+            f.action
+        );
+        let cap = f.spec.walk_speed * CROUCH_MOVE_SCALE + 0.35;
+        assert!(
+            f.body.velocity.x.abs() <= cap,
+            "crouch walk too fast: vx={} cap={}",
+            f.body.velocity.x,
+            cap
+        );
     }
 
     #[test]
