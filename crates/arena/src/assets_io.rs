@@ -1,7 +1,6 @@
-//! Cross-platform asset loading (filesystem on native, async `fetch` on wasm32)
-//! plus hot-loading custom VRM avatars from raw bytes.
+//! Cross-platform asset loading (filesystem on native, async `fetch` on wasm32).
+//! The public roster is fixed — custom VRM uploads are not supported.
 
-use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
@@ -17,27 +16,10 @@ pub struct LoadedAssets {
     pub clips: Clips,
 }
 
-pub fn load_custom_vrm_from_bytes(bytes: &[u8], file_name: &str) -> Result<(FighterSpec, Avatar)> {
-    let avatar =
-        parse_vrm(bytes, file_name).with_context(|| format!("parsing VRM '{file_name}'"))?;
-    let clean_name = Path::new(file_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Custom")
-        .trim();
-    let display = if clean_name.is_empty() {
-        "CUSTOM".to_string()
-    } else {
-        clean_name.to_uppercase()
-    };
-    let spec = FighterSpec::custom(display, file_name.to_string());
-    Ok((spec, avatar))
-}
-
-fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 28]) -> Result<Clips> {
+fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 32]) -> Result<Clips> {
     let mut iter = clip_bytes.into_iter();
     let mut next = || -> Result<motor_core::HumanoidClip> {
-        let (name, bytes) = iter.next().expect("28 clips");
+        let (name, bytes) = iter.next().expect("32 clips");
         parse_mclip(&bytes).with_context(|| format!("loading clip '{name}'"))
     };
     Ok(Clips {
@@ -65,6 +47,10 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 28]) -> Result<Clips> {
         special_n: next()?,
         special_u: next()?,
         dash_atk: next()?,
+        slide: next()?,
+        ledge_hang: next()?,
+        ledge_climb: next()?,
+        dive: next()?,
         hitstun: next()?,
         tumble: next()?,
         win: next()?,
@@ -72,7 +58,7 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 28]) -> Result<Clips> {
     })
 }
 
-const CLIP_FILES: [&str; 28] = [
+const CLIP_FILES: [&str; 32] = [
     "clips/idle.mclip",
     "clips/walk.mclip",
     "clips/walk_to_run.mclip",
@@ -97,6 +83,10 @@ const CLIP_FILES: [&str; 28] = [
     "clips/special_n.mclip",
     "clips/special_u.mclip",
     "clips/dash_atk.mclip",
+    "clips/slide.mclip",
+    "clips/ledge_hang.mclip",
+    "clips/ledge_climb.mclip",
+    "clips/dive.mclip",
     "clips/hitstun.mclip",
     "clips/tumble.mclip",
     "clips/win.mclip",
@@ -121,16 +111,12 @@ pub fn resolve_assets_dir() -> Result<PathBuf> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub async fn load_all_assets(
-    custom_p1_vrm: Option<&Path>,
-    custom_p2_vrm: Option<&Path>,
-    on_progress: &mut dyn FnMut(f32, &str),
-) -> Result<LoadedAssets> {
+pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedAssets> {
     let base = resolve_assets_dir()?;
     on_progress(0.05, "Loading roster config...");
     let json = std::fs::read_to_string(base.join("fighters.json"))
         .context("reading assets/fighters.json")?;
-    let mut specs: Vec<FighterSpec> =
+    let specs: Vec<FighterSpec> =
         serde_json::from_str(&json).context("parsing assets/fighters.json")?;
 
     let clip_vec: Vec<(&str, Vec<u8>)> = CLIP_FILES
@@ -146,13 +132,13 @@ pub async fn load_all_assets(
             Ok((*rel, bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    let clip_arr: [(&str, Vec<u8>); 28] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 32] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 28 clip entries"))?;
+        .map_err(|_| anyhow!("expected 32 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);
-    let mut avatars = Vec::with_capacity(specs.len() + 2);
+    let mut avatars = Vec::with_capacity(specs.len());
     for (i, spec) in specs.iter().enumerate() {
         on_progress(
             0.35 + 0.60 * (i as f32 / total as f32),
@@ -163,18 +149,6 @@ pub async fn load_all_assets(
             std::fs::read(&path).with_context(|| format!("reading avatar {}", path.display()))?;
         let avatar = parse_vrm(&bytes, &spec.name)
             .with_context(|| format!("parsing avatar {}", path.display()))?;
-        avatars.push(avatar);
-    }
-
-    for extra in [custom_p1_vrm, custom_p2_vrm].into_iter().flatten() {
-        let bytes = std::fs::read(extra)
-            .with_context(|| format!("reading custom VRM {}", extra.display()))?;
-        let fname = extra
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("custom.vrm");
-        let (spec, avatar) = load_custom_vrm_from_bytes(&bytes, fname)?;
-        specs.push(spec);
         avatars.push(avatar);
     }
 
@@ -211,11 +185,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub async fn load_all_assets(
-    _custom_p1_vrm: Option<&Path>,
-    _custom_p2_vrm: Option<&Path>,
-    on_progress: &mut dyn FnMut(f32, &str),
-) -> Result<LoadedAssets> {
+pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedAssets> {
     on_progress(0.05, "Fetching roster...");
     let json_bytes = fetch_bytes("assets/fighters.json").await?;
     let json = String::from_utf8(json_bytes).context("fighters.json UTF-8")?;
@@ -231,9 +201,9 @@ pub async fn load_all_assets(
         let bytes = fetch_bytes(&format!("assets/{rel}")).await?;
         clip_vec.push((*rel, bytes));
     }
-    let clip_arr: [(&str, Vec<u8>); 28] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 32] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 28 clip entries"))?;
+        .map_err(|_| anyhow!("expected 32 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);

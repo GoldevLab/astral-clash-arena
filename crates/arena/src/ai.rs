@@ -269,6 +269,21 @@ impl CpuBrain {
             return self.throw(me, foe, stage, diff);
         }
 
+        // Climb off a ledge hang (otherwise the CPU soft-locks under the deck).
+        if matches!(me.action, Action::LedgeHang { .. }) {
+            let mut hang = Input::default();
+            if self.rand01() < 0.06 {
+                hang.down = true;
+            } else {
+                hang.jump = true;
+                hang.up = true;
+            }
+            return hang;
+        }
+        if matches!(me.action, Action::LedgeClimb { .. }) {
+            return Input::default();
+        }
+
         // 1. Off-stage recovery priority!
         if pos.x < floor.min_x + 0.4 || pos.x > floor.max_x - 0.4 {
             self.shield_hold = 0.0;
@@ -586,6 +601,32 @@ impl CpuBrain {
             Difficulty::Normal => 0.22,
             Difficulty::Rival => 0.12,
         };
+
+        // Fortnite slide when sprinting into mid-range, and aerial dive to edgeguard hangs.
+        if self.cooldown <= 0.0
+            && me.body.grounded
+            && input.move_x.abs() > 0.55
+            && dist_x > 1.4
+            && dist_x < 4.2
+            && dy.abs() < 0.9
+            && self.rand01() < 0.14
+        {
+            input.sprint = true;
+            input.slide = true;
+            self.cooldown = 0.55;
+            return input;
+        }
+        if matches!(foe.action, Action::LedgeHang { .. })
+            && !me.body.grounded
+            && self.cooldown <= 0.0
+            && self.rand01() < 0.35
+        {
+            input.down = true;
+            input.slide = true;
+            self.cooldown = 0.7;
+            return input;
+        }
+
         if self.cooldown <= 0.0 && dist_x < 1.7 && dy.abs() < 1.55 {
             if !me.body.grounded {
                 if dy < -0.45 && self.rand01() < 0.65 {

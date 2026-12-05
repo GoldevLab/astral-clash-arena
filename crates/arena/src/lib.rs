@@ -17,7 +17,6 @@ pub mod stage;
 pub mod ui_screens;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -31,7 +30,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::ai::{CpuBrain, Difficulty};
-use crate::assets_io::{load_all_assets, load_custom_vrm_from_bytes, LoadedAssets};
+use crate::assets_io::{load_all_assets, LoadedAssets};
 use crate::audio::{MusicLevel, SoundEngine};
 use crate::camera::CameraRig;
 use crate::combat::{resolve_combat, CombatEvent};
@@ -44,22 +43,6 @@ use crate::ui_screens::{
     build_ui, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton, TouchControl, UiAction,
     UiModel,
 };
-
-#[cfg(target_arch = "wasm32")]
-use std::cell::RefCell;
-
-#[cfg(target_arch = "wasm32")]
-thread_local! {
-    static PENDING_VRM: RefCell<Option<(usize, String, Vec<u8>)>> = const { RefCell::new(None) };
-}
-
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub fn arena_load_custom_vrm(slot: usize, name: String, bytes: &[u8]) {
-    PENDING_VRM.with(|cell| {
-        *cell.borrow_mut() = Some((slot, name, bytes.to_vec()));
-    });
-}
 
 #[cfg(target_arch = "wasm32")]
 fn report_web_progress(progress: f32, message: &str) {
@@ -89,22 +72,8 @@ fn report_web_error(message: &str) {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn request_web_vrm_upload(slot: usize) {
-    if let Some(win) = web_sys::window() {
-        let key = wasm_bindgen::JsValue::from_str("__arenaPickVrm");
-        if let Ok(val) = js_sys::Reflect::get(&win, &key) {
-            if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val) {
-                let _ = func.call1(&win, &wasm_bindgen::JsValue::from_f64(slot as f64));
-            }
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct LaunchArgs {
-    pub custom_p1: Option<PathBuf>,
-    pub custom_p2: Option<PathBuf>,
     pub autostart_match: bool,
 }
 
@@ -155,6 +124,7 @@ pub struct ArenaWorld {
     pub touch_dodge_pulse: bool,
     pub touch_special_pulse: bool,
     pub touch_grab_pulse: bool,
+    pub touch_slide_pulse: bool,
     pub hit_regions: Vec<HitRegion>,
     pub ui_list: UiList,
     pub sound: SoundEngine,
@@ -278,6 +248,7 @@ impl ArenaWorld {
             touch_dodge_pulse: false,
             touch_special_pulse: false,
             touch_grab_pulse: false,
+            touch_slide_pulse: false,
             hit_regions: Vec::new(),
             ui_list: UiList::new(),
             sound: SoundEngine::new(),
@@ -302,79 +273,6 @@ impl ArenaWorld {
 
     pub fn set_toast(&mut self, msg: impl Into<String>, color: [f32; 4], secs: f32) {
         self.status_toast = Some((msg.into(), color, secs.max(0.2)));
-    }
-
-    pub fn add_custom_fighter(
-        &mut self,
-        engine: &mut Engine,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        slot: usize,
-        bytes: &[u8],
-        file_name: &str,
-    ) -> Result<()> {
-        let slot = if slot >= 2 {
-            self.active_slot.min(1)
-        } else {
-            slot
-        };
-        let (mut spec, avatar) = load_custom_vrm_from_bytes(bytes, file_name)?;
-        let display_name = spec.name.clone();
-        spec.accent = if slot == 0 {
-            [0.24, 0.86, 1.0]
-        } else {
-            [1.0, 0.34, 0.48]
-        };
-        let cid = engine.add_character(device, queue, &avatar)?;
-        let mut preview = Fighter::new(&avatar, spec.clone(), 0.0, true)
-            .ok_or_else(|| anyhow::anyhow!("custom VRM lacks humanoid rig"))?;
-        preview.pose_portrait(&avatar);
-        engine.set_character_palette(queue, cid, &preview.palette);
-        let ac = spec.accent;
-        engine.set_character_style(
-            queue,
-            cid,
-            [1.0, 1.0, 1.0, 0.0],
-            [ac[0], ac[1], ac[2], 0.55],
-        );
-        let head = preview.bone_world(&avatar, HumanBone::Head, Vec3::Y * 1.44);
-        engine.set_shadow_focus(head, 2.2);
-        let eye = head + Vec3::new(0.16, 0.03, 0.78);
-        let look = head + Vec3::new(0.0, -0.02, 0.0);
-        let p_frame = FrameView {
-            view: Mat4::look_at_rh(eye, look, Vec3::Y),
-            proj: perspective_webgpu(30f32.to_radians(), 1.0, 0.05, 60.0),
-            eye,
-            time: 0.0,
-            dt: 0.016,
-        };
-        let tex_id = engine.render_character_portrait(device, queue, cid, &p_frame);
-        engine.set_shadow_focus(Vec3::new(0.0, 2.0, 0.0), 12.0);
-
-        let idx = self.specs.len();
-        self.specs.push(spec);
-        self.avatars.push(avatar);
-        self.char_ids.push(cid);
-        self.mirror_char_ids.push(None);
-        self.portraits.push(tex_id);
-
-        if slot == 0 {
-            self.p1_pick = idx;
-        } else {
-            self.p2_pick = idx;
-        }
-        self.sync_active_fighters(engine, device, queue)?;
-        if matches!(self.screen, Screen::Title | Screen::Select) {
-            self.pose_for_menu(queue, engine);
-        }
-        let slot_tag = if slot == 0 { "P1" } else { "P2" };
-        self.set_toast(
-            format!("LOADED {display_name} -> {slot_tag}"),
-            [0.32, 0.94, 0.76, 1.0],
-            2.8,
-        );
-        self.sound.play_ui(true);
-        Ok(())
     }
 
     fn slot_char_id(
@@ -519,6 +417,7 @@ impl ArenaWorld {
                 grab: kbd.grab || pad.input.grab,
                 special: kbd.special || pad.input.special,
                 sprint: kbd.sprint || pad.input.sprint,
+                slide: kbd.slide || pad.input.slide,
             }
         };
 
@@ -554,8 +453,12 @@ impl ArenaWorld {
         let dodge1 = self.just_pressed_keys.contains(&KeyCode::KeyE)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
             || self.touch_dodge_pulse;
+        // Shift / RUN = sprint. Control / SLIDE = slide (ground) or dive with S/DROP (air).
         let sprint1 = self.held_keys.contains(&KeyCode::ShiftLeft)
-            || self.held_keys.contains(&KeyCode::ControlLeft);
+            || self.is_touch_held(TouchControl::Sprint);
+        let slide1 = self.just_pressed_keys.contains(&KeyCode::ControlLeft)
+            || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ControlRight))
+            || self.touch_slide_pulse;
         let k1 = Input {
             move_x: (right1 as i8 - left1 as i8) as f32,
             up: up1,
@@ -573,6 +476,7 @@ impl ArenaWorld {
                 || (p1_alt && self.just_pressed_keys.contains(&KeyCode::KeyJ))
                 || self.touch_special_pulse,
             sprint: sprint1,
+            slide: slide1,
         };
         let i1 = merge(k1, pad0);
 
@@ -588,12 +492,11 @@ impl ArenaWorld {
             let atk2_held =
                 self.held_keys.contains(&KeyCode::KeyK) || self.held_keys.contains(&KeyCode::Enter);
             let jump2 = self.just_pressed_keys.contains(&KeyCode::ArrowUp) && !atk2;
+            // Shield/dodge stay on RShift and / — ControlRight is sprint only.
             let shield2 = self.held_keys.contains(&KeyCode::ShiftRight)
-                || self.held_keys.contains(&KeyCode::Slash)
-                || self.held_keys.contains(&KeyCode::ControlRight);
+                || self.held_keys.contains(&KeyCode::Slash);
             let dodge2 = self.just_pressed_keys.contains(&KeyCode::ShiftRight)
-                || self.just_pressed_keys.contains(&KeyCode::Slash)
-                || self.just_pressed_keys.contains(&KeyCode::ControlRight);
+                || self.just_pressed_keys.contains(&KeyCode::Slash);
             let k2 = Input {
                 move_x: (right2 as i8 - left2 as i8) as f32,
                 up: up2,
@@ -606,7 +509,9 @@ impl ArenaWorld {
                 shield: shield2,
                 grab: self.just_pressed_keys.contains(&KeyCode::KeyL),
                 special: self.just_pressed_keys.contains(&KeyCode::KeyJ),
+                // P2: ControlRight sprints; Period starts slide / dive.
                 sprint: self.held_keys.contains(&KeyCode::ControlRight),
+                slide: self.just_pressed_keys.contains(&KeyCode::Period),
             };
             merge(k2, pad1)
         };
@@ -1164,6 +1069,7 @@ impl ArenaWorld {
         self.touch_dodge_pulse = false;
         self.touch_special_pulse = false;
         self.touch_grab_pulse = false;
+        self.touch_slide_pulse = false;
 
         self.upload_character_visuals(engine, queue);
 
@@ -1468,7 +1374,11 @@ impl ArenaWorld {
                     TouchControl::Dodge => self.touch_dodge_pulse = true,
                     TouchControl::Special => self.touch_special_pulse = true,
                     TouchControl::Grab => self.touch_grab_pulse = true,
-                    TouchControl::Left | TouchControl::Right | TouchControl::Down => {}
+                    TouchControl::Slide => self.touch_slide_pulse = true,
+                    TouchControl::Left
+                    | TouchControl::Right
+                    | TouchControl::Down
+                    | TouchControl::Sprint => {}
                 }
                 return;
             }
@@ -1621,11 +1531,6 @@ impl ArenaWorld {
                     let _ = self.sync_active_fighters(engine, device, queue);
                     self.pose_for_menu(queue, engine);
                 }
-            }
-            UiAction::RequestCustomVrm(slot) => {
-                self.active_slot = slot.min(1);
-                #[cfg(target_arch = "wasm32")]
-                request_web_vrm_upload(slot.min(1));
             }
             UiAction::StartMatch | UiAction::Rematch | UiAction::RestartMatch => {
                 self.begin_match(engine, device, queue, false);
@@ -1790,12 +1695,7 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                 let stage = StageGeometry::for_kind(StageKind::Island);
                 let scene = build_epic_stage(&stage);
                 let mut session = Session::open(display, window.clone(), &scene).await?;
-                let assets = load_all_assets(
-                    args.custom_p1.as_deref(),
-                    args.custom_p2.as_deref(),
-                    &mut progress,
-                )
-                .await?;
+                let assets = load_all_assets(&mut progress).await?;
                 let mut world = ArenaWorld::build(
                     &mut session.engine,
                     &session.device,
@@ -1803,16 +1703,6 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                     stage,
                     assets,
                 )?;
-                if args.custom_p1.is_some() {
-                    let custom_idx = world
-                        .specs
-                        .len()
-                        .saturating_sub(if args.custom_p2.is_some() { 2 } else { 1 });
-                    world.p1_pick = custom_idx;
-                }
-                if args.custom_p2.is_some() {
-                    world.p2_pick = world.specs.len().saturating_sub(1);
-                }
                 if args.autostart_match {
                     world.begin_match(&mut session.engine, &session.device, &session.queue, true);
                 }
@@ -1845,7 +1735,7 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                     let stage = StageGeometry::for_kind(StageKind::Island);
                     let scene = build_epic_stage(&stage);
                     let mut session = Session::open(display, window.clone(), &scene).await?;
-                    let assets = load_all_assets(None, None, &mut progress).await?;
+                    let assets = load_all_assets(&mut progress).await?;
                     report_web_progress(0.96, "Generating 3D fighter portraits...");
                     let mut world = ArenaWorld::build(
                         &mut session.engine,
@@ -1962,34 +1852,8 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                     }
                 }
             }
-            WindowEvent::DroppedFile(path) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
-                    if let Ok(bytes) = std::fs::read(&path) {
-                        let fname = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("custom.vrm");
-                        let slot = w.active_slot;
-                        if let Err(e) = w.add_custom_fighter(
-                            &mut s.engine,
-                            &s.device,
-                            &s.queue,
-                            slot,
-                            &bytes,
-                            fname,
-                        ) {
-                            log::warn!("Failed loading dropped VRM '{}': {e:#}", path.display());
-                            w.set_toast(
-                                format!("INVALID .VRM: {fname}"),
-                                [1.0, 0.34, 0.48, 1.0],
-                                3.0,
-                            );
-                        }
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                let _ = path;
+            WindowEvent::DroppedFile(_path) => {
+                // Custom VRM uploads are disabled — roster is fixed.
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
@@ -2035,28 +1899,6 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                                         win.request_inner_size(winit::dpi::LogicalSize::new(w, h));
                                 }
                             }
-                        }
-                    }
-                }
-
-                #[cfg(target_arch = "wasm32")]
-                if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
-                    if let Some((slot, fname, bytes)) = PENDING_VRM.with(|c| c.borrow_mut().take())
-                    {
-                        if let Err(e) = w.add_custom_fighter(
-                            &mut s.engine,
-                            &s.device,
-                            &s.queue,
-                            slot,
-                            &bytes,
-                            &fname,
-                        ) {
-                            log::warn!("Custom VRM failed: {e:#}");
-                            w.set_toast(
-                                format!("INVALID .VRM: {fname}"),
-                                [1.0, 0.34, 0.48, 1.0],
-                                3.0,
-                            );
                         }
                     }
                 }

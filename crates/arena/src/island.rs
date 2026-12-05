@@ -231,17 +231,17 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
             },
         ],
         sun: Sun {
-            // Slightly lower sun for a clearer aureole and warmer horizon.
-            direction: Vec3::new(-0.35, 0.62, 0.70).normalize(),
-            color: Vec3::new(1.0, 0.96, 0.88),
-            intensity: 3.35,
+            // Mid-morning sun: clear aureole, warm rim light on the island.
+            direction: Vec3::new(-0.32, 0.58, 0.74).normalize(),
+            color: Vec3::new(1.0, 0.97, 0.90),
+            intensity: 3.45,
         },
         sky: SkyStyle {
-            // Clear-day Earth palette for the atmospheric sky shader.
-            horizon: Vec3::new(0.72, 0.84, 0.95),
-            zenith: Vec3::new(0.12, 0.38, 0.82),
-            abyss: Vec3::new(0.42, 0.58, 0.78),
-            sun_glow: 1.15,
+            // Clear-day Earth palette tuned for Rayleigh+Mie + volumetric clouds.
+            horizon: Vec3::new(0.78, 0.88, 0.98),
+            zenith: Vec3::new(0.09, 0.34, 0.78),
+            abyss: Vec3::new(0.36, 0.52, 0.72),
+            sun_glow: 1.18,
             floor_fog: false,
         },
         emitters,

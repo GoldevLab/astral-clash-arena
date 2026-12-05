@@ -156,17 +156,24 @@ fn sky_fbm(p: vec2f, octaves: i32) -> f32 {
     return v;
 }
 
-// Soft cumulus density with domain warp (billowy edges, not ovals).
+// Soft cumulus density with domain warp (billowy edges, not ovals / salt noise).
 fn sky_cloud_field(uv: vec2f) -> f32 {
-    let warp = sky_fbm(uv * 0.35 + vec2f(1.7, -0.9), 4);
-    let q = uv + vec2f(warp * 1.65, warp * 1.15);
-    let shape = sky_fbm(q * 0.95, 5);
-    let detail = sky_fbm(q * 3.1 + 17.0, 4);
-    let dens = shape * 0.72 + detail * 0.34;
-    return smoothstep(0.48, 0.78, dens);
+    let warp = sky_fbm(uv * 0.28 + vec2f(1.7, -0.9), 4);
+    let q = uv + vec2f(warp * 1.9, warp * 1.25);
+    let shape = sky_fbm(q * 0.82, 5);
+    let detail = sky_fbm(q * 2.45 + 17.0, 3);
+    let dens = shape * 0.80 + detail * 0.20;
+    return smoothstep(0.54, 0.84, dens);
 }
 
-// Approximate optical depth through a flat cloud slab + cheap self-shadow.
+// High, wispy cirrus streaks (anisotropic stretch).
+fn sky_cirrus_field(uv: vec2f) -> f32 {
+    let streak = uv * vec2f(0.55, 2.8);
+    let n = sky_fbm(streak + vec2f(3.1, -1.4), 4);
+    return smoothstep(0.62, 0.88, n) * 0.55;
+}
+
+// Flat cloud slab with self-shadow; returns lit RGB + opacity for over-blend.
 fn sky_cloud_layer(
     dir: vec3f,
     sun_dir: vec3f,
@@ -182,82 +189,103 @@ fn sky_cloud_layer(
     let hit = dir * t_hit;
     let uv = hit.xz * scale + wind;
     var dens = sky_cloud_field(uv);
-    dens = dens * smoothstep(threshold - 0.08, threshold + 0.12, dens);
+    dens = dens * smoothstep(threshold - 0.06, threshold + 0.14, dens);
 
-    // Perspective fade: denser near horizon, thinner overhead.
-    let horizon_boost = 1.0 - smoothstep(0.12, 0.78, dir.y);
-    dens = dens * mix(0.35, 1.15, horizon_boost);
+    // Perspective: thicker banks near the horizon, airier overhead.
+    let horizon_boost = 1.0 - smoothstep(0.10, 0.72, dir.y);
+    dens = dens * mix(0.28, 1.12, horizon_boost);
 
-    if (dens < 0.01) {
+    if (dens < 0.012) {
         return vec4f(0.0);
     }
 
-    let sun_uv = (hit.xz + sun_dir.xz * 18.0) * scale + wind;
+    let sun_uv = (hit.xz + sun_dir.xz * 22.0) * scale + wind;
     let sun_d = sky_cloud_field(sun_uv);
-    let shadow = exp(-sun_d * 2.8);
+    let shadow = exp(-sun_d * 3.2);
     let toward = clamp(dot(dir, sun_dir), 0.0, 1.0);
-    let lit = mix(0.42, 1.05, shadow);
-    let silver = pow(toward, 6.0) * dens * shadow;
+    // Darker cloud bases, brighter sunlit tops — reads as volume, not fog.
+    let lit = mix(0.32, 1.08, shadow);
+    let silver = pow(toward, 5.5) * dens * (0.35 + shadow * 0.65);
 
-    let body = mix(vec3f(0.62, 0.70, 0.82), vec3f(0.98, 0.97, 0.96), lit);
-    let lining = vec3f(1.0, 0.93, 0.82) * silver * 0.55;
-    let alpha = dens * dens * 0.92;
-    return vec4f(body * dens + lining, alpha);
+    let body = mix(vec3f(0.42, 0.50, 0.64), vec3f(0.97, 0.98, 0.99), lit);
+    let lining = vec3f(1.0, 0.94, 0.84) * silver * 0.48;
+    let alpha = smoothstep(0.0, 1.0, dens * dens * 1.05);
+    return vec4f(body + lining, alpha);
 }
 
-fn sky_apply_clouds(dir: vec3f, sun_dir: vec3f, day: f32, sun_col: vec3f) -> vec3f {
+// Over-compositing stack: clouds occlude atmosphere instead of washing it out.
+fn sky_apply_clouds(dir: vec3f, sun_dir: vec3f, day: f32, sun_col: vec3f) -> vec4f {
     if (day < 0.02 || dir.y < 0.015) {
-        return vec3f(0.0);
+        return vec4f(0.0);
     }
     let t = frame.clock.x;
-    let wind_a = vec2f(t * 0.0085, t * 0.0018);
-    let wind_b = vec2f(t * 0.014, -t * 0.0026);
-    let wind_c = vec2f(-t * 0.006, t * 0.0031);
+    let wind_a = vec2f(t * 0.0078, t * 0.0016);
+    let wind_b = vec2f(t * 0.013, -t * 0.0024);
+    let wind_c = vec2f(-t * 0.0055, t * 0.0029);
 
-    let lo = sky_cloud_layer(dir, sun_dir, 140.0, 0.011, wind_a, 0.52);
-    let mid = sky_cloud_layer(dir, sun_dir, 220.0, 0.0075, wind_b + 11.0, 0.58);
-    let hi = sky_cloud_layer(dir, sun_dir, 360.0, 0.0048, wind_c + 29.0, 0.66);
+    let lo = sky_cloud_layer(dir, sun_dir, 150.0, 0.0105, wind_a, 0.50);
+    let mid = sky_cloud_layer(dir, sun_dir, 240.0, 0.0072, wind_b + 11.0, 0.56);
+    let hi = sky_cloud_layer(dir, sun_dir, 380.0, 0.0045, wind_c + 29.0, 0.64);
 
-    var rgb = lo.rgb * lo.a;
-    rgb = rgb + mid.rgb * mid.a * (1.0 - lo.a * 0.65);
-    rgb = rgb + hi.rgb * hi.a * 0.55 * (1.0 - lo.a * 0.4);
-    let cover = clamp(lo.a * 0.9 + mid.a * 0.55 + hi.a * 0.28, 0.0, 1.0) * day;
-    if (cover < 0.004) {
-        return vec3f(0.0);
+    // Front-to-back over: low cumulus dominates, high sheets peek through.
+    var rgb = lo.rgb;
+    var a = lo.a;
+    rgb = mix(mid.rgb, rgb, a);
+    a = a + mid.a * (1.0 - a) * 0.85;
+    rgb = mix(hi.rgb, rgb, a);
+    a = a + hi.a * (1.0 - a) * 0.55;
+
+    // Thin cirrus veil near zenith.
+    if (dir.y > 0.22) {
+        let t_hit = 520.0 / max(dir.y, 0.05);
+        let uv = (dir * t_hit).xz * 0.0038 + wind_c * 0.6;
+        let cir = sky_cirrus_field(uv) * smoothstep(0.22, 0.55, dir.y) * day;
+        let cir_col = mix(vec3f(0.86, 0.90, 0.96), sun_col, 0.18);
+        rgb = mix(rgb, cir_col, cir * (1.0 - a * 0.7));
+        a = clamp(a + cir * 0.35 * (1.0 - a), 0.0, 1.0);
+    }
+
+    a = clamp(a * day, 0.0, 1.0);
+    if (a < 0.004) {
+        return vec4f(0.0);
     }
     let toward = clamp(dot(dir, sun_dir), 0.0, 1.0);
-    rgb = rgb + sun_col * pow(toward, 10.0) * cover * 0.12;
-    return rgb * day;
+    rgb = rgb + sun_col * pow(toward, 12.0) * a * 0.10;
+    return vec4f(rgb, a);
 }
 
-// Physically-inspired Rayleigh + Mie sky (clear daytime look).
+// Physically-inspired Rayleigh + Mie sky (clear daytime Earth look).
 fn sky_atmosphere(dir: vec3f, sun_dir: vec3f, horizon: vec3f, zenith: vec3f, sun_col: vec3f, glow: f32) -> vec3f {
     let y = dir.y;
     let cos_theta = clamp(dot(dir, sun_dir), -1.0, 1.0);
 
-    let airmass = 1.0 / max(y + 0.15, 0.08);
-    let rayleigh = exp(-airmass * vec3f(0.22, 0.10, 0.04)) * (0.75 + 0.25 * cos_theta * cos_theta);
+    let airmass = 1.0 / max(y + 0.18, 0.09);
+    // Stronger blue scatter overhead; warmer extinction toward the horizon.
+    let rayleigh = exp(-airmass * vec3f(0.28, 0.12, 0.045)) * (0.72 + 0.28 * cos_theta * cos_theta);
 
-    let g = 0.76;
+    let g = 0.78;
     let g2 = g * g;
     let mie_phase = (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1.0e-3), 1.5);
-    let mie = exp(-airmass * 0.02) * mie_phase;
+    let mie = exp(-airmass * 0.018) * mie_phase;
 
-    let zenith_w = pow(clamp(y * 0.5 + 0.5, 0.0, 1.0), 0.85);
+    let zenith_w = pow(clamp(y * 0.52 + 0.48, 0.0, 1.0), 0.92);
     var color = mix(horizon, zenith, zenith_w);
-    color = color * (0.55 + rayleigh * 0.85);
-    color = color + vec3f(0.55, 0.62, 0.78) * rayleigh * 0.18;
-    color = color + sun_col * mie * 0.045 * glow;
+    // Ozone-ish deep blue lift near zenith.
+    color = color + vec3f(0.02, 0.05, 0.14) * zenith_w * zenith_w;
+    color = color * (0.52 + rayleigh * 0.92);
+    color = color + vec3f(0.48, 0.58, 0.78) * rayleigh * 0.20;
+    color = color + sun_col * mie * 0.040 * glow;
 
-    let rim = smoothstep(0.55, -0.05, y);
-    color = mix(color, horizon * vec3f(1.08, 1.02, 0.96) + vec3f(0.08, 0.06, 0.04), rim * 0.55);
+    let rim = smoothstep(0.50, -0.08, y);
+    color = mix(color, horizon * vec3f(1.10, 1.04, 0.96) + vec3f(0.10, 0.07, 0.04), rim * 0.58);
 
     let toward = clamp(cos_theta, 0.0, 1.0);
+    // Soft sun disc + aureole (avoid ultra-sharp pow that sparkles on camera move).
     color = color + sun_col * (
-        pow(toward, 2600.0) * 55.0
-        + pow(toward, 32.0) * 0.85
-        + pow(toward, 8.0) * 0.22
-        + pow(toward, 2.5) * 0.06
+        pow(toward, 900.0) * 28.0
+        + pow(toward, 48.0) * 1.05
+        + pow(toward, 10.0) * 0.28
+        + pow(toward, 2.8) * 0.07
     ) * glow;
 
     return color;
@@ -293,11 +321,14 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4f {
         color = mix(color, frame.sky_horizon.rgb * 0.9, under_haze * 0.45);
     }
 
-    color = color + sky_apply_clouds(dir, sun_dir, day, frame.sun_color.rgb);
+    let clouds = sky_apply_clouds(dir, sun_dir, day, frame.sun_color.rgb);
+    // Clouds occlude the sky (and soft-occlude the sun aureole) instead of adding fog.
+    color = color * (1.0 - clouds.a * 0.62);
+    color = mix(color, clouds.rgb, clouds.a);
 
     if (frame.sky_horizon.w < 0.5) {
         let toward_sun = clamp(dot(dir, sun_dir), 0.0, 1.0);
-        let sky_mask = smoothstep(-0.18, 0.16, dir.y) * (1.0 - toward_sun) * night;
+        let sky_mask = smoothstep(-0.18, 0.16, dir.y) * (1.0 - toward_sun) * night * (1.0 - clouds.a);
         if (sky_mask > 0.01) {
             let cell_a = dir * 115.0;
             let id_a = floor(cell_a);

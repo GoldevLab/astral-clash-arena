@@ -52,7 +52,6 @@ pub enum UiAction {
     SelectSlot(usize), // 0 = P1, 1 = P2
     PickFighter(usize),
     RandomFighter(usize),
-    RequestCustomVrm(usize),
     StartMatch,
     BackToTitle,
     Resume,
@@ -79,6 +78,10 @@ pub enum TouchControl {
     Dodge,
     Special,
     Grab,
+    /// Hold to sprint (same as Shift).
+    Sprint,
+    /// Tap to slide while sprinting / dive with DROP in air (same as Ctrl).
+    Slide,
 }
 
 pub struct TouchButton {
@@ -914,9 +917,9 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     // Bottom match tip strip
     let tip_w = (560.0 * s).min(w - 28.0);
     let tip_msg = if w < 540.0 {
-        "LOAD CUSTOM .VRM IN FIGHTER SELECT"
+        "ASTRAL CLASH ARENA"
     } else {
-        "DROP A .VRM ON THE WINDOW  ·  WEBGPU ARENA"
+        "ASTRAL CLASH  ·  WEBGPU ARENA FIGHTER"
     };
     let tip_x = w * 0.5 - tip_w * 0.5;
     let tip_y = h - 48.0 * s;
@@ -1624,35 +1627,14 @@ fn draw_select(
             [0.45, 0.88, 1.0, 1.0],
         );
 
-        let vrm_label = if narrow {
-            "LOAD VRM"
-        } else if cfg!(target_arch = "wasm32") {
-            "LOAD CUSTOM VRM"
-        } else {
-            "LOAD CUSTOM VRM"
-        };
         let row_y = panel_y + panel_h - 44.0 * s;
-        let row_gap = 8.0 * s;
-        let rnd_w = if narrow { 72.0 * s } else { 92.0 * s };
-        let vrm_w = (panel_w - 24.0 * s - row_gap - rnd_w).max(60.0);
+        let rnd_w = panel_w - 24.0 * s;
         button(
             list,
             regions,
             model.cursor,
             model.time,
-            UiRect::new(px + 12.0 * s, row_y, vrm_w, 32.0 * s),
-            vrm_label,
-            12.0 * s,
-            false,
-            col,
-            UiAction::RequestCustomVrm(slot),
-        );
-        button(
-            list,
-            regions,
-            model.cursor,
-            model.time,
-            UiRect::new(px + 12.0 * s + vrm_w + row_gap, row_y, rnd_w, 32.0 * s),
+            UiRect::new(px + 12.0 * s, row_y, rnd_w, 32.0 * s),
             "RANDOM",
             12.0 * s,
             false,
@@ -2315,6 +2297,15 @@ fn draw_fight(
             P1_COL,
             TouchControl::Right,
         );
+        let run_row = bottom - bsize * 1.55;
+        add_t(pad, run_row, "RUN", [0.45, 0.85, 1.0, 1.0], TouchControl::Sprint);
+        add_t(
+            pad + bsize + 12.0 * s,
+            run_row,
+            "SLIDE",
+            [1.0, 0.72, 0.35, 1.0],
+            TouchControl::Slide,
+        );
         let top_row = bottom - bsize - 10.0 * s;
         let bottom_row = bottom + 6.0 * s;
         add_t(
@@ -2659,19 +2650,20 @@ fn draw_controls_modal(
 
     let p1_lines = [
         "A / D       Walk  ·  Shift+A/D Sprint",
-        "W / S       Jump / Drop / Fast-Fall",
-        "Q           Attack (Jab / Tilt / Air)",
+        "Ctrl        Slide (sprint) · jump-cancel · S+Ctrl Dive",
+        "W / S / Q   Climb / Drop / Ledge attack while hanging",
         "E           Shield (hold) / Roll (E + dir)",
-        "F           Grab (Q pummel, dir throws)",
-        "R           Special (neutral / side / up / down)",
+        "F / R       Grab  ·  Special (dir picks move)",
+        "Pad         L3 Sprint · R3 Slide · R3+Down Dive",
+        "Touch       RUN + SLIDE  ·  DROP+SLIDE = Dive",
     ];
     let p2_lines = [
         "Left / Right   Walk  ·  Ctrl Sprint",
-        "Up / Down      Jump / Drop / Fast-Fall",
+        ". (Period)      Slide (sprint)  ·  Down+. Dive",
+        "Up / Down      Jump / Drop / Fast-Fall / Ledge climb",
         "K / Enter      Attack (Jab / Tilt / Air)",
         "RShift / /     Shield (hold) / Roll & Air Dodge",
-        "L              Grab (K pummel, dir throws)",
-        "J              Special (neutral / side / up / down)",
+        "L / J          Grab  ·  Special (dir picks move)",
     ];
 
     let c1 = mx + 26.0 * s;
@@ -2721,7 +2713,7 @@ fn draw_controls_modal(
             "MOVESET & TIPS",
         );
         for (i, tip) in [
-            "WASD Walk · Shift Sprint · Hold Atk: Smash · Sprint+tap Atk: Dash",
+            "WASD Walk · Shift Sprint · Ctrl Slide · S+Ctrl Dive · Hold Atk: Smash",
             "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
             "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
             "Pad: Stick Move · L3 Sprint · A Jump · B Atk · X Special · Y Grab",
@@ -2787,7 +2779,7 @@ fn draw_controls_modal(
             "MOVESET, GAMEPAD & SHORTCUTS",
         );
         for (i, tip) in [
-            "WASD Walk · Shift Sprint · Hold Atk: Smash · Sprint+tap Atk: Dash",
+            "WASD Walk · Shift Sprint · Ctrl Slide · S+Ctrl Dive · Hold Atk: Smash",
             "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
             "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
             "Pad: Stick Move · L3 Sprint · A Jump · B Atk · X Special · Y Grab",
@@ -2925,7 +2917,7 @@ mod tests {
                         scores: [1, 0],
                         fighters: &fighters,
                         popups: &[],
-                        status_toast: Some(("LOADED CUSTOM VRM", GOLD, 2.0)),
+                        status_toast: Some(("READY", GOLD, 2.0)),
                         frame: &frame,
                         stage: &stage,
                     };
@@ -2968,6 +2960,8 @@ mod tests {
                         TouchControl::Dodge,
                         TouchControl::Special,
                         TouchControl::Grab,
+                        TouchControl::Sprint,
+                        TouchControl::Slide,
                     ] {
                         let n = out
                             .touch_buttons

@@ -90,6 +90,10 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
     let pause = edge(9);
     let nav_left = edge(14) || (ax < -0.58 && prev_ax >= -0.58);
     let nav_right = edge(15) || (ax > 0.58 && prev_ax <= 0.58);
+    // R3 click: slide on the ground / dive with stick down in the air.
+    let slide = edge(11);
+    let sprint = held(10);
+    let jump_held = held(0) || held(12) || ay < -0.62;
 
     let newly_connected = !prev.connected;
     *prev = cur;
@@ -101,7 +105,7 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
             move_x,
             up,
             jump,
-            jump_held: held(0) || held(12) || ay < -0.62,
+            jump_held,
             down,
             attack,
             attack_held,
@@ -110,7 +114,8 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
             grab,
             special,
             // L3 (left stick click) sprints, same idea as keyboard Shift.
-            sprint: held(10),
+            sprint,
+            slide,
         },
         confirm,
         cancel,

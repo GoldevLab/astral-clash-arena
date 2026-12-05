@@ -241,6 +241,38 @@ fn main() -> Result<()> {
             hold_height: true,
             range: Some((1.20, 2.40)),
         },
+        ClipSpec {
+            // Mixamo Running Slide — Fortnite-style sprint slide (Ctrl).
+            out_name: "slide",
+            src: "mu:slide.fbx",
+            looping: false,
+            hold_height: false,
+            range: Some((0.05, 1.15)),
+        },
+        ClipSpec {
+            // Mixamo Hanging Idle — grab the floating-island ledge.
+            out_name: "ledge_hang",
+            src: "mu:ledge_hang.fbx",
+            looping: true,
+            hold_height: false,
+            range: None,
+        },
+        ClipSpec {
+            // Mixamo Freehang Climb — pull up from a ledge hang.
+            out_name: "ledge_climb",
+            src: "mu:ledge_climb.fbx",
+            looping: false,
+            hold_height: false,
+            range: Some((0.0, 1.85)),
+        },
+        ClipSpec {
+            // Mixamo Falling To Roll — aerial dive (S+Ctrl).
+            out_name: "dive",
+            src: "mu:dive.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.0, 1.10)),
+        },
     ];
 
     for spec in specs {

@@ -72,6 +72,20 @@ const GRAB_MASH_PER_SEC: f32 = 10.0;
 const JUMP_SQUAT: f32 = 0.05;
 /// Horizontal speed while holding crouch (fraction of walk).
 const CROUCH_MOVE_SCALE: f32 = 0.38;
+/// Min ground speed (or Run state) to start a Fortnite-style slide.
+const SLIDE_MIN_SPEED: f32 = 4.0;
+/// Horizontal burst when the slide starts.
+const SLIDE_SPEED: f32 = 11.2;
+/// How far below the ledge lip a hanging fighter sits.
+const LEDGE_HANG_DROP: f32 = 1.05;
+/// Slight inset so the hang sits just outside the deck edge.
+const LEDGE_HANG_INSET: f32 = 0.14;
+/// Pull-up duration matching the Freehang Climb clip window.
+const LEDGE_CLIMB_DUR: f32 = 0.62;
+/// Downward launch speed when starting an aerial dive (S+Ctrl).
+const DIVE_SPEED: f32 = 14.5;
+/// Grace window after walking off a ledge where a grounded jump still counts.
+const COYOTE_TIME: f32 = 0.09;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FighterSpec {
@@ -144,6 +158,8 @@ pub struct Input {
     pub special: bool,
     /// Hold to sprint (Shift). WASD alone walks; Shift+WASD runs.
     pub sprint: bool,
+    /// Just-pressed slide / aerial dive (Control). Grounded sprint → slide; air+down → dive.
+    pub slide: bool,
 }
 
 impl Input {
@@ -154,6 +170,7 @@ impl Input {
         self.dodge = false;
         self.grab = false;
         self.special = false;
+        self.slide = false;
     }
 }
 
@@ -169,6 +186,7 @@ pub struct EdgeLatch {
     dodge: bool,
     grab: bool,
     special: bool,
+    slide: bool,
 }
 
 impl EdgeLatch {
@@ -179,11 +197,13 @@ impl EdgeLatch {
         self.dodge |= input.dodge;
         self.grab |= input.grab;
         self.special |= input.special;
+        self.slide |= input.slide;
         input.jump = self.jump;
         input.attack = self.attack;
         input.dodge = self.dodge;
         input.grab = self.grab;
         input.special = self.special;
+        input.slide = self.slide;
         input
     }
 
@@ -211,6 +231,10 @@ pub enum MoveKind {
     Nair,
     Uair,
     Dair,
+    /// Fortnite-style grounded slide (run + Ctrl).
+    Slide,
+    /// Smash-style aerial dive (S + Ctrl) that spikes and pops ledge hangers.
+    Dive,
     Grab,
     SpecialN,
     SpecialS,
@@ -238,6 +262,8 @@ impl MoveKind {
             MoveKind::Nair => Some(0.18),
             MoveKind::Uair => Some(0.20),
             MoveKind::Dair => Some(0.26),
+            // Soft landings after a dive feel like a Fortnite/Smash stomp recovery.
+            MoveKind::Dive => Some(0.20),
             MoveKind::SpecialN => Some(0.16),
             MoveKind::SpecialS => Some(0.22),
             MoveKind::SpecialU => Some(0.28),
@@ -347,6 +373,26 @@ impl MoveKind {
                 angle_deg: -74.0,
                 hitlag: 0.14,
             },
+            MoveKind::Slide => MoveData {
+                startup: 0.06,
+                active: 0.28,
+                duration: 0.58,
+                damage: 10.5,
+                base_kb: 6.4,
+                kb_scale: 0.08,
+                angle_deg: 28.0,
+                hitlag: 0.09,
+            },
+            MoveKind::Dive => MoveData {
+                startup: 0.08,
+                active: 0.34,
+                duration: 0.62,
+                damage: 15.5,
+                base_kb: 8.0,
+                kb_scale: 0.12,
+                angle_deg: -82.0,
+                hitlag: 0.15,
+            },
             MoveKind::Grab => MoveData {
                 startup: 0.08,
                 active: 0.22,
@@ -413,6 +459,19 @@ pub enum Action {
     Jump,
     DoubleJump,
     Fall,
+    /// Hanging from a deck / island lip (`inward` points onto the stage).
+    LedgeHang {
+        edge_x: f32,
+        inward: f32,
+        top: f32,
+    },
+    /// Climbing up from a ledge hang into a standing plant.
+    LedgeClimb {
+        timer: f32,
+        edge_x: f32,
+        inward: f32,
+        top: f32,
+    },
     Land {
         timer: f32,
     },
@@ -466,6 +525,10 @@ pub struct Clips {
     pub special_n: HumanoidClip,
     pub special_u: HumanoidClip,
     pub dash_atk: HumanoidClip,
+    pub slide: HumanoidClip,
+    pub ledge_hang: HumanoidClip,
+    pub ledge_climb: HumanoidClip,
+    pub dive: HumanoidClip,
     pub hitstun: HumanoidClip,
     pub tumble: HumanoidClip,
     pub win: HumanoidClip,
@@ -559,6 +622,8 @@ pub struct Fighter {
     short_hop_timer: f32,
     /// Grounded crouch before takeoff; >0 means the jump has not left yet.
     jumpsquat: f32,
+    /// Seconds left to still allow a grounded jump after leaving the floor.
+    coyote: f32,
     /// Set by a hit; the direction held when its hitlag ends bends the launch.
     di_pending: bool,
     fast_fall_sparked: bool,
@@ -680,6 +745,7 @@ impl Fighter {
             parry_window: 0.0,
             short_hop_timer: 0.0,
             jumpsquat: 0.0,
+            coyote: 0.0,
             di_pending: false,
             fast_fall_sparked: false,
             crouching: false,
@@ -822,6 +888,7 @@ impl Fighter {
         self.sfx_waveland = false;
         self.mash_cut = 0.0;
         self.jumpsquat = 0.0;
+        self.coyote = 0.0;
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
@@ -1233,6 +1300,45 @@ impl Fighter {
                     self.action = Action::Dodge { timer, air };
                 }
             }
+            Action::LedgeClimb {
+                mut timer,
+                edge_x,
+                inward,
+                top,
+            } => {
+                timer += dt;
+                let t = (timer / LEDGE_CLIMB_DUR).clamp(0.0, 1.0);
+                // Ease from hang pose onto the deck.
+                let ease = t * t * (3.0 - 2.0 * t);
+                self.body.velocity = Vec3::ZERO;
+                self.body.grounded = false;
+                self.body.on_platform = false;
+                self.body.position.x = edge_x + inward * (-LEDGE_HANG_INSET + 0.55 * ease);
+                self.body.position.y = top - LEDGE_HANG_DROP + (LEDGE_HANG_DROP + 0.05) * ease;
+                self.body.face_right = inward > 0.0;
+                if timer >= LEDGE_CLIMB_DUR {
+                    self.body.position.x = edge_x + inward * 0.48;
+                    self.body.position.y = top + 0.05;
+                    self.body.velocity = Vec3::new(inward * 2.8, 0.0, 0.0);
+                    self.body.grounded = true;
+                    self.body.air_jumps = 1;
+                    self.wall_jumps = 1;
+                    self.special_up_used = false;
+                    self.body.air_dodges = 1;
+                    self.invuln = self.invuln.max(0.22);
+                    self.ledge_cooldown = 0.55;
+                    self.action = Action::Idle;
+                    self.anim_time = 0.0;
+                    self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 6));
+                } else {
+                    self.action = Action::LedgeClimb {
+                        timer,
+                        edge_x,
+                        inward,
+                        top,
+                    };
+                }
+            }
             Action::Attack {
                 kind,
                 mut timer,
@@ -1242,7 +1348,54 @@ impl Fighter {
                 timer += dt;
                 let data = kind.data_ex(self.is_dash_attack);
                 let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                let mut slide_rewrote = false;
                 match kind {
+                    MoveKind::Slide => {
+                        // Fortnite jump-cancel out of the slide after startup.
+                        if (input.jump || self.buf_jump > 0.0)
+                            && timer >= data.startup
+                            && self.body.grounded
+                        {
+                            self.buf_jump = 0.0;
+                            self.is_dash_attack = false;
+                            self.jumpsquat = JUMP_SQUAT;
+                            self.action = Action::Idle;
+                            self.anim_time = 0.0;
+                            self.burst_dust = Some((self.body.position, -dir, 7));
+                            slide_rewrote = true;
+                        } else if !self.body.grounded && timer >= data.startup + data.active {
+                            // Walked off during the slide: keep momentum as a fall.
+                            self.is_dash_attack = false;
+                            self.body.velocity.x *= 0.88;
+                            self.action = Action::Fall;
+                            self.anim_time = 0.0;
+                            slide_rewrote = true;
+                        } else {
+                            // Keep the slide surfing forward while active, then bleed speed.
+                            let keep = if timer < data.startup + data.active {
+                                0.92
+                            } else {
+                                0.72
+                            };
+                            self.body.velocity.x = dir * SLIDE_SPEED * keep
+                                + self.body.velocity.x * (1.0 - keep) * 0.12;
+                            if !self.body.grounded {
+                                self.body.velocity.x *= 0.96;
+                            }
+                            if (self.fx_tick % 3) == 0 {
+                                self.burst_dust = Some((self.body.position, -dir, 5));
+                            }
+                        }
+                    }
+                    MoveKind::Dive => {
+                        // Commit downward like a Smash meteor / Ultimate stomp.
+                        self.body.velocity.y = self.body.velocity.y.min(-DIVE_SPEED);
+                        self.body.velocity.x *= 0.92;
+                        if (self.fx_tick % 4) == 0 {
+                            self.burst_dust =
+                                Some((self.body.position + Vec3::Y * 0.3, 0.0, 4));
+                        }
+                    }
                     MoveKind::SpecialN => {
                         // B-reverse: flip facing during startup and kick a little that way.
                         if timer < B_REVERSE_WINDOW && !self.body.grounded {
@@ -1270,22 +1423,24 @@ impl Fighter {
                     }
                     _ => {}
                 }
-                if timer >= data.duration {
-                    if kind == MoveKind::Jab {
-                        self.jab_chain = 0;
-                    }
-                    self.is_dash_attack = false;
-                    self.action = if self.body.grounded {
-                        Action::Idle
+                if !slide_rewrote {
+                    if timer >= data.duration {
+                        if kind == MoveKind::Jab {
+                            self.jab_chain = 0;
+                        }
+                        self.is_dash_attack = false;
+                        self.action = if self.body.grounded {
+                            Action::Idle
+                        } else {
+                            Action::Fall
+                        };
                     } else {
-                        Action::Fall
-                    };
-                } else {
-                    self.action = Action::Attack {
-                        kind,
-                        timer,
-                        swing_id,
-                    };
+                        self.action = Action::Attack {
+                            kind,
+                            timer,
+                            swing_id,
+                        };
+                    }
                 }
             }
             Action::Hitstun { mut timer } => {
@@ -1323,6 +1478,67 @@ impl Fighter {
             self.action,
             Action::Attack { .. } | Action::ChargeSmash { .. }
         );
+        let in_ledge = matches!(
+            self.action,
+            Action::LedgeHang { .. } | Action::LedgeClimb { .. }
+        );
+        // Ledge hang: freeze on the lip; jump/up climbs, down drops.
+        if let Action::LedgeHang {
+            edge_x,
+            inward,
+            top,
+        } = self.action
+        {
+            self.body.velocity = Vec3::ZERO;
+            self.body.grounded = false;
+            self.body.on_platform = false;
+            self.body.position.x = edge_x - inward * LEDGE_HANG_INSET;
+            self.body.position.y = top - LEDGE_HANG_DROP;
+            self.body.face_right = inward > 0.0;
+            if input.down {
+                self.ledge_cooldown = 0.85;
+                self.action = Action::Fall;
+                self.anim_time = 0.0;
+                self.body.velocity = Vec3::new(-inward * 1.2, -2.5, 0.0);
+            } else if input.attack || self.buf_attack > 0.0 {
+                // Ledge getup attack: climb onto the lip with a jab hitbox.
+                self.buf_attack = 0.0;
+                self.body.position.x = edge_x + inward * 0.35;
+                self.body.position.y = top + 0.05;
+                self.body.grounded = true;
+                self.body.velocity = Vec3::new(inward * 3.2, 0.0, 0.0);
+                self.body.face_right = inward > 0.0;
+                self.invuln = self.invuln.max(0.28);
+                self.ledge_cooldown = 0.55;
+                self.body.air_jumps = 1;
+                self.wall_jumps = 1;
+                self.special_up_used = false;
+                self.body.air_dodges = 1;
+                let swing_id = self.alloc_swing_id();
+                self.action = Action::Attack {
+                    kind: MoveKind::Jab,
+                    timer: 0.0,
+                    swing_id,
+                };
+                self.jab_chain = 1;
+                self.anim_time = 0.0;
+                self.sfx_swing = Some(true);
+                self.sfx_ledge = true;
+                self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 8));
+            } else if input.jump || input.up || self.buf_jump > 0.0 {
+                self.buf_jump = 0.0;
+                self.invuln = self.invuln.max(LEDGE_CLIMB_DUR + 0.12);
+                self.action = Action::LedgeClimb {
+                    timer: 0.0,
+                    edge_x,
+                    inward,
+                    top,
+                };
+                self.anim_time = 0.0;
+                self.sfx_ledge = true;
+                self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 5));
+            }
+        }
         let jab_cancel = matches!(
             self.action,
             Action::Attack {
@@ -1332,8 +1548,13 @@ impl Fighter {
             } if timer < JAB_CANCEL
         );
         // Jab cancel keeps the jab locked for movement, but grab/special may interrupt it.
-        let can_act =
-            !in_stun && !in_attack && !in_dodge && !in_land && !in_charge && self.jumpsquat <= 0.0;
+        let can_act = !in_stun
+            && !in_attack
+            && !in_dodge
+            && !in_land
+            && !in_charge
+            && !in_ledge
+            && self.jumpsquat <= 0.0;
         let can_jab_cancel = jab_cancel && !in_stun && !in_dodge && !in_land;
         let wish_raw = input.move_x.clamp(-1.0, 1.0);
         let was_shielding = self.shielding;
@@ -1365,14 +1586,22 @@ impl Fighter {
         }
         self.shielding = shield_ok;
         let wish = if shield_ok { 0.0 } else { wish_raw };
-        self.crouching = self.body.grounded
-            && input.down
-            && !shield_ok
-            && !in_stun
-            && !in_attack
-            && !in_dodge
-            && !in_land
-            && !in_charge;
+        let sliding = matches!(
+            self.action,
+            Action::Attack {
+                kind: MoveKind::Slide,
+                ..
+            }
+        );
+        self.crouching = sliding
+            || (self.body.grounded
+                && input.down
+                && !shield_ok
+                && !in_stun
+                && !in_attack
+                && !in_dodge
+                && !in_land
+                && !in_charge);
         if shield_ok {
             self.shield_age = if was_shielding {
                 self.shield_age + dt
@@ -1589,6 +1818,58 @@ impl Fighter {
                     self.sfx_special = Some(self.spec.kit.move_name(kind));
                 }
             }
+        } else if can_act
+            && input.slide
+            && self.body.grounded
+            && (matches!(self.action, Action::Run | Action::WalkToRun { .. })
+                || self.body.velocity.x.abs() >= SLIDE_MIN_SPEED
+                || (input.sprint && wish.abs() > 0.2))
+        {
+            // Fortnite slide: Control while sprinting / at run speed.
+            let dir = if wish.abs() > 0.15 {
+                wish.signum()
+            } else if self.body.velocity.x.abs() > 0.2 {
+                self.body.velocity.x.signum()
+            } else if self.body.face_right {
+                1.0
+            } else {
+                -1.0
+            };
+            self.body.face_right = dir > 0.0;
+            self.body.velocity.x = dir * SLIDE_SPEED;
+            self.body.velocity.y = 0.0;
+            self.crouching = true;
+            self.attack_charge = 0.0;
+            self.jab_chain = 0;
+            self.is_dash_attack = false;
+            let swing_id = self.alloc_swing_id();
+            self.action = Action::Attack {
+                kind: MoveKind::Slide,
+                timer: 0.0,
+                swing_id,
+            };
+            self.anim_time = 0.0;
+            self.sfx_swing = Some(true);
+            self.burst_dust = Some((self.body.position, -dir, 10));
+            self.burst_ring = Some(self.body.position + Vec3::Y * 0.35);
+        } else if can_act && input.slide && !self.body.grounded && input.down {
+            // Aerial dive (S + Control): Spike / stomp that pops ledge hangers.
+            self.buf_attack = 0.0;
+            self.attack_charge = 0.0;
+            self.jab_chain = 0;
+            self.is_dash_attack = false;
+            self.body.velocity.y = -DIVE_SPEED;
+            self.body.velocity.x *= 0.55;
+            let swing_id = self.alloc_swing_id();
+            self.action = Action::Attack {
+                kind: MoveKind::Dive,
+                timer: 0.0,
+                swing_id,
+            };
+            self.anim_time = 0.0;
+            self.sfx_swing = Some(true);
+            self.burst_dust = Some((self.body.position + Vec3::Y * 0.4, 0.0, 8));
+            self.burst_ring = Some(self.body.position);
         } else if can_act && want_attack {
             self.buf_attack = 0.0;
             self.buf_jump = 0.0;
@@ -1644,7 +1925,8 @@ impl Fighter {
                     MoveKind::UpTilt | MoveKind::DownSweep => {
                         self.body.velocity.x = dir * 0.8;
                     }
-                    MoveKind::Nair | MoveKind::Uair | MoveKind::Dair => {}
+                    MoveKind::Nair | MoveKind::Uair | MoveKind::Dair | MoveKind::Dive => {}
+                    MoveKind::Slide => {}
                     MoveKind::Grab
                     | MoveKind::SpecialN
                     | MoveKind::SpecialS
@@ -1661,7 +1943,11 @@ impl Fighter {
                 self.anim_time = 0.0;
                 self.sfx_swing = Some(matches!(
                     kind,
-                    MoveKind::Smash | MoveKind::Dair | MoveKind::DownSweep
+                    MoveKind::Smash
+                        | MoveKind::Dair
+                        | MoveKind::Dive
+                        | MoveKind::DownSweep
+                        | MoveKind::Slide
                 ));
             }
         } else if can_act {
@@ -1703,11 +1989,15 @@ impl Fighter {
                 self.body.velocity.y = -2.2;
                 self.action = Action::Fall;
             } else if want_jump {
-                if self.body.grounded {
+                if self.body.grounded || self.coyote > 0.0 {
                     // Enter jumpsquat; takeoff happens when the timer ends.
+                    // Coyote lets a jump still count a few frames after walking off.
                     self.buf_jump = 0.0;
+                    self.coyote = 0.0;
                     self.jumpsquat = JUMP_SQUAT;
-                    self.body.velocity.x *= 0.55;
+                    if self.body.grounded {
+                        self.body.velocity.x *= 0.55;
+                    }
                     self.burst_dust = Some((self.body.position, -wish, 5));
                 } else if self.body.air_jumps > 0 {
                     self.buf_jump = 0.0;
@@ -1746,9 +2036,21 @@ impl Fighter {
         }
 
         // Jumpsquat: brief crouch, then leave the ground.
+        if self.body.grounded {
+            self.coyote = COYOTE_TIME;
+        } else {
+            self.coyote = (self.coyote - dt).max(0.0);
+        }
+
         if self.jumpsquat > 0.0 {
             self.jumpsquat -= dt;
-            self.body.velocity.x *= (-22.0 * dt).exp();
+            // Keep Fortnite slide-jump momentum; normal jumps still bleed a bit.
+            let squat_drag = if self.body.velocity.x.abs() > 6.5 {
+                6.0
+            } else {
+                22.0
+            };
+            self.body.velocity.x *= (-squat_drag * dt).exp();
             if self.jumpsquat <= 0.0 && !in_stun && !in_dodge {
                 self.jumpsquat = 0.0;
                 self.body.velocity.y = self.spec.jump_speed;
@@ -1774,9 +2076,25 @@ impl Fighter {
 
         // Fast-fall in air when pressing down (when not in stun or dodging).
         let mut grav = GRAVITY;
+        let ledge_locked = matches!(
+            self.action,
+            Action::LedgeHang { .. } | Action::LedgeClimb { .. }
+        );
         if matches!(self.action, Action::Dodge { air: true, .. }) {
             grav *= 0.45;
-        } else if !self.body.grounded && !in_stun && input.down && self.body.velocity.y < 1.5 {
+        } else if !ledge_locked
+            && !self.body.grounded
+            && !in_stun
+            && input.down
+            && self.body.velocity.y < 1.5
+            && !matches!(
+                self.action,
+                Action::Attack {
+                    kind: MoveKind::Dive,
+                    ..
+                }
+            )
+        {
             grav *= 1.65;
             self.body.velocity.y = self.body.velocity.y.min(-10.5);
             if !self.fast_fall_sparked {
@@ -1795,7 +2113,10 @@ impl Fighter {
         self.buf_grab = (self.buf_grab - dt).max(0.0);
 
         let prev_pos = self.body.position;
-        if self.body.grounded {
+        if ledge_locked {
+            // Hang / climb own their positions; skip gravity integration.
+            self.body.velocity = Vec3::ZERO;
+        } else if self.body.grounded {
             self.body.velocity.y = 0.0;
         } else {
             self.body.velocity.y -= grav * dt;
@@ -1803,13 +2124,15 @@ impl Fighter {
 
         let mut solid_landed: Option<f32> = None;
         let mut solid_wall: Option<(f32, f32)> = None;
-        if let Some(solid) = stage.solid.as_ref() {
-            let moved = self.move_on_solid(solid, prev_pos, dt);
-            solid_landed = moved.landed;
-            solid_wall = moved.wall;
-        } else {
-            self.body.position.x += self.body.velocity.x * dt;
-            self.body.position.y += self.body.velocity.y * dt;
+        if !ledge_locked {
+            if let Some(solid) = stage.solid.as_ref() {
+                let moved = self.move_on_solid(solid, prev_pos, dt);
+                solid_landed = moved.landed;
+                solid_wall = moved.wall;
+            } else {
+                self.body.position.x += self.body.velocity.x * dt;
+                self.body.position.y += self.body.velocity.y * dt;
+            }
         }
 
         // Check if still supported when walking off a ledge. Rock stages resolve this
@@ -1953,25 +2276,17 @@ impl Fighter {
                         self.burst_ring = Some(self.body.position + Vec3::Y * 0.6);
                         self.burst_dust = Some((self.body.position, dir, 10));
                         self.sfx_tech = true;
-                    } else if !in_stun && !in_attack && self.ledge_cooldown <= 0.0 && {
-                        let rise = ledge_top - self.body.position.y;
-                        rise > 0.05 && rise <= 1.3
-                    } {
+                    } else if !in_stun
+                        && !in_attack
+                        && !in_ledge
+                        && self.ledge_cooldown <= 0.0
+                        && {
+                            let rise = ledge_top - self.body.position.y;
+                            rise > 0.05 && rise <= 1.35
+                        }
+                    {
                         let edge_x = self.body.position.x + dir * SOLID_HALF_WIDTH;
-                        self.body.position.y = ledge_top + 0.05;
-                        self.body.velocity = Vec3::new(dir * 3.8, 7.6, 0.0);
-                        self.body.face_right = dir > 0.0;
-                        self.body.air_jumps = 1;
-                        self.wall_jumps = 1;
-                        self.special_up_used = false;
-                        self.body.air_dodges = 1;
-                        self.invuln = self.invuln.max(0.28);
-                        self.ledge_cooldown = 0.65;
-                        self.wall_cling = 0.0;
-                        self.action = Action::Jump;
-                        self.anim_time = 0.0;
-                        self.burst_dust = Some((Vec3::new(edge_x, ledge_top, 0.0), -dir, 7));
-                        self.sfx_ledge = true;
+                        self.grab_ledge(edge_x, dir, ledge_top);
                     }
                 }
                 // Wall jump can still fire a few frames after the last contact so a jump
@@ -2003,12 +2318,13 @@ impl Fighter {
                 && !self.body.grounded
                 && !in_stun
                 && !in_attack
+                && !in_ledge
                 && self.ledge_cooldown <= 0.0
                 && self.body.velocity.y < 2.2
                 && self.body.position.y >= -0.95
                 && self.body.position.y <= 0.15
             {
-                // Automatic Ledge Vault / Corner Recovery when hugging either deck edge from below.
+                // Grab either deck edge from below (hang → climb with jump/up).
                 let min_x = stage.main_floor.min_x;
                 let max_x = stage.main_floor.max_x;
                 let snap = if (self.body.position.x - min_x).abs() < 0.65
@@ -2023,19 +2339,7 @@ impl Fighter {
                     None
                 };
                 if let Some((edge_x, inward)) = snap {
-                    self.body.position.y = 0.05;
-                    self.body.velocity = Vec3::new(inward * 3.8, 7.6, 0.0);
-                    self.body.face_right = inward > 0.0;
-                    self.body.air_jumps = 1;
-                    self.wall_jumps = 1;
-                    self.special_up_used = false;
-                    self.body.air_dodges = 1;
-                    self.invuln = self.invuln.max(0.28);
-                    self.ledge_cooldown = 0.65;
-                    self.action = Action::Jump;
-                    self.anim_time = 0.0;
-                    self.burst_dust = Some((Vec3::new(edge_x, 0.0, 0.0), -inward, 7));
-                    self.sfx_ledge = true;
+                    self.grab_ledge(edge_x, inward, 0.0);
                 }
             }
         }
@@ -2069,6 +2373,8 @@ impl Fighter {
                 | Action::Land { .. }
                 | Action::Hitstun { .. }
                 | Action::Tumble { .. }
+                | Action::LedgeHang { .. }
+                | Action::LedgeClimb { .. }
         ) {
             let next = if self.body.grounded {
                 let moving = wish.abs() > 0.2 || self.body.velocity.x.abs() > 0.35;
@@ -2112,6 +2418,30 @@ impl Fighter {
                 self.action = next;
             }
         }
+    }
+
+    /// Snaps onto a ledge hang with brief invuln (Smash-style edge grab).
+    fn grab_ledge(&mut self, edge_x: f32, inward: f32, top: f32) {
+        self.body.velocity = Vec3::ZERO;
+        self.body.grounded = false;
+        self.body.on_platform = false;
+        self.body.position.x = edge_x - inward * LEDGE_HANG_INSET;
+        self.body.position.y = top - LEDGE_HANG_DROP;
+        self.body.face_right = inward > 0.0;
+        self.body.air_jumps = 1;
+        self.wall_jumps = 1;
+        self.special_up_used = false;
+        self.body.air_dodges = 1;
+        self.invuln = self.invuln.max(0.45);
+        self.wall_cling = 0.0;
+        self.action = Action::LedgeHang {
+            edge_x,
+            inward,
+            top,
+        };
+        self.anim_time = 0.0;
+        self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 6));
+        self.sfx_ledge = true;
     }
 
     pub fn apply_hit(
@@ -2540,6 +2870,11 @@ impl Fighter {
                 Action::Jump => clips.jump.sample(self.anim_time, &mut target),
                 Action::DoubleJump => clips.double_jump.sample(self.anim_time, &mut target),
                 Action::Fall => clips.fall.sample(self.anim_time, &mut target),
+                Action::LedgeHang { .. } => clips.ledge_hang.sample(self.anim_time, &mut target),
+                Action::LedgeClimb { timer, .. } => {
+                    let t = Self::attack_anim_t(timer, LEDGE_CLIMB_DUR, &clips.ledge_climb);
+                    clips.ledge_climb.sample(t, &mut target);
+                }
                 Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
                 Action::ChargeSmash { timer } => {
                     clips
@@ -2588,6 +2923,14 @@ impl Fighter {
                             let t = Self::attack_anim_t(timer, move_dur, &clips.dair);
                             clips.dair.sample(t, &mut target);
                         }
+                        MoveKind::Slide => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.slide);
+                            clips.slide.sample(t, &mut target);
+                        }
+                        MoveKind::Dive => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.dive);
+                            clips.dive.sample(t, &mut target);
+                        }
                         MoveKind::Grab => {
                             let t = Self::attack_anim_t(timer, move_dur, &clips.grab);
                             clips.grab.sample(t, &mut target);
@@ -2631,6 +2974,7 @@ impl Fighter {
         } else {
             match self.action {
                 Action::Attack { .. } | Action::ChargeSmash { .. } => 0.012,
+                Action::LedgeHang { .. } | Action::LedgeClimb { .. } => 0.03,
                 Action::Dodge { .. } | Action::Hitstun { .. } | Action::Tumble { .. } => 0.04,
                 _ => BLEND,
             }
@@ -2732,6 +3076,40 @@ impl Fighter {
         let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.18);
         let neck = self.bone_world(avatar, HumanBone::Neck, Vec3::Y * 1.35);
         let head = self.bone_world(avatar, HumanBone::Head, Vec3::Y * 1.48);
+        // Smash-style thin ledge profile: mostly hands/torso hanging below the lip.
+        if matches!(self.action, Action::LedgeHang { .. }) {
+            let hand_l = self.bone_world(avatar, HumanBone::LeftHand, Vec3::Y * 0.2);
+            let hand_r = self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 0.2);
+            let tiny = Capsule {
+                a: hips,
+                b: hips + Vec3::Y * 0.02,
+                radius: 0.04,
+            };
+            return [
+                Capsule {
+                    a: neck,
+                    b: head + Vec3::Y * 0.08,
+                    radius: 0.12,
+                },
+                Capsule {
+                    a: hips,
+                    b: chest,
+                    radius: 0.14,
+                },
+                Capsule {
+                    a: hand_l,
+                    b: hand_l + Vec3::Y * 0.15,
+                    radius: 0.10,
+                },
+                Capsule {
+                    a: hand_r,
+                    b: hand_r + Vec3::Y * 0.15,
+                    radius: 0.10,
+                },
+                tiny,
+                tiny,
+            ];
+        }
         let l_shoulder =
             self.bone_world(avatar, HumanBone::LeftUpperArm, Vec3::new(0.0, 1.25, 0.15));
         let l_hand = self.bone_world(avatar, HumanBone::LeftHand, Vec3::new(0.0, 0.95, 0.25));
@@ -2909,6 +3287,44 @@ impl Fighter {
                     }),
                 ]
             }
+            MoveKind::Slide => {
+                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.35);
+                let r_foot =
+                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 0.1 + dir * 0.85);
+                let l_foot =
+                    self.bone_world(avatar, HumanBone::LeftFoot, Vec3::Y * 0.12 + dir * 0.55);
+                [
+                    Some(Capsule {
+                        a: hips - dir * 0.1,
+                        b: r_foot + dir * 0.42,
+                        radius: 0.36,
+                    }),
+                    Some(Capsule {
+                        a: hips,
+                        b: l_foot + dir * 0.28,
+                        radius: 0.32,
+                    }),
+                ]
+            }
+            MoveKind::Dive => {
+                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.55);
+                let r_foot =
+                    self.bone_world(avatar, HumanBone::RightFoot, -Vec3::Y * 0.15 + dir * 0.15);
+                let l_foot =
+                    self.bone_world(avatar, HumanBone::LeftFoot, -Vec3::Y * 0.15 - dir * 0.1);
+                [
+                    Some(Capsule {
+                        a: hips,
+                        b: r_foot - Vec3::Y * 0.48 + dir * 0.12,
+                        radius: 0.42,
+                    }),
+                    Some(Capsule {
+                        a: hips,
+                        b: l_foot - Vec3::Y * 0.42,
+                        radius: 0.38,
+                    }),
+                ]
+            }
             MoveKind::Grab => {
                 let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.1);
                 let r_hand =
@@ -3051,6 +3467,10 @@ mod tests {
             special_n: one(false),
             special_u: one(false),
             dash_atk: one(false),
+            slide: one(false),
+            ledge_hang: one(true),
+            ledge_climb: one(false),
+            dive: one(false),
             hitstun: one(false),
             tumble: one(true),
             win: one(true),
@@ -3446,7 +3866,7 @@ mod tests {
     }
 
     #[test]
-    fn ledge_vault_saves_recovering_fighter() {
+    fn ledge_grab_then_climb_saves_recovering_fighter() {
         let avatar = dummy_avatar();
         let clips = dummy_clips();
         let stage = StageGeometry::default();
@@ -3464,10 +3884,26 @@ mod tests {
 
         f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         assert!(f.sfx_ledge);
-        assert!(f.body.velocity.y > 5.0);
-        assert!(f.body.velocity.x > 0.0);
+        assert!(
+            matches!(f.action, Action::LedgeHang { .. }),
+            "expected ledge hang, got {:?}",
+            f.action
+        );
         assert_eq!(f.body.air_jumps, 1);
         assert!(f.invuln > 0.0);
+
+        let climb = Input {
+            jump: true,
+            up: true,
+            ..Input::default()
+        };
+        f.step(&avatar, &clips, &stage, climb, STEP, true);
+        assert!(matches!(f.action, Action::LedgeClimb { .. }));
+        for _ in 0..50 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(f.body.grounded, "climb should plant on the deck");
+        assert!(f.body.position.y > -0.05);
     }
 
     #[test]
@@ -3918,19 +4354,187 @@ mod tests {
             move_x: 1.0,
             ..Input::default()
         };
-        let mut vaulted = false;
+        let mut grabbed = false;
         for _ in 0..240 {
-            let input = if vaulted { Input::default() } else { right };
+            let input = if grabbed {
+                Input {
+                    jump: true,
+                    up: true,
+                    ..Input::default()
+                }
+            } else {
+                right
+            };
             f.step(&avatar, &clips, &stage, input, STEP, true);
-            vaulted |= f.sfx_ledge;
+            if matches!(f.action, Action::LedgeHang { .. }) {
+                grabbed = true;
+            }
+            if f.body.grounded && grabbed {
+                break;
+            }
         }
-        assert!(vaulted, "never pulled up over the ledge");
+        assert!(grabbed, "never grabbed the island ledge");
         assert!(
             f.body.grounded,
             "should end up standing, pos {:?}",
             f.body.position
         );
         assert!(f.body.position.y > -0.6);
+    }
+
+    #[test]
+    fn run_plus_control_starts_a_slide_attack() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.action = Action::Run;
+        f.body.velocity.x = 7.0;
+        let slide = Input {
+            move_x: 1.0,
+            sprint: true,
+            slide: true,
+            ..Input::default()
+        };
+        f.step(&avatar, &clips, &stage, slide, STEP, true);
+        assert!(
+            matches!(
+                f.action,
+                Action::Attack {
+                    kind: MoveKind::Slide,
+                    ..
+                }
+            ),
+            "expected slide, got {:?}",
+            f.action
+        );
+        assert!(f.body.velocity.x > 8.0);
+    }
+
+    #[test]
+    fn air_down_plus_control_starts_a_dive() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.body.grounded = false;
+        f.body.position.y = 2.5;
+        f.body.velocity = Vec3::new(1.0, 1.0, 0.0);
+        f.action = Action::Fall;
+        let dive = Input {
+            down: true,
+            slide: true,
+            ..Input::default()
+        };
+        f.step(&avatar, &clips, &stage, dive, STEP, true);
+        assert!(
+            matches!(
+                f.action,
+                Action::Attack {
+                    kind: MoveKind::Dive,
+                    ..
+                }
+            ),
+            "expected dive, got {:?}",
+            f.action
+        );
+        assert!(f.body.velocity.y < -10.0);
+    }
+
+    #[test]
+    fn slide_jump_cancels_into_jumpsquat() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        f.action = Action::Attack {
+            kind: MoveKind::Slide,
+            timer: 0.12,
+            swing_id: 1,
+        };
+        f.body.velocity.x = 10.0;
+        let cancel = Input {
+            jump: true,
+            ..Input::default()
+        };
+        f.step(&avatar, &clips, &stage, cancel, STEP, true);
+        assert!(f.jumpsquat > 0.0, "slide should jump-cancel");
+        assert!(f.body.velocity.x > 6.0, "keep slide momentum into the jump");
+    }
+
+    #[test]
+    fn dive_pops_a_ledge_hanger_through_invuln() {
+        let avatar = dummy_avatar();
+        let stage = StageGeometry::default();
+        let mut att = Fighter::new(
+            &avatar,
+            FighterSpec::custom("A".into(), "a".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        let mut def = Fighter::new(
+            &avatar,
+            FighterSpec::custom("B".into(), "b".into()),
+            stage.main_floor.min_x - 0.14,
+            false,
+        )
+        .unwrap();
+        def.action = Action::LedgeHang {
+            edge_x: stage.main_floor.min_x,
+            inward: 1.0,
+            top: 0.0,
+        };
+        def.body.position = Vec3::new(stage.main_floor.min_x - 0.14, -1.05, 0.0);
+        def.invuln = 0.4;
+        att.body.grounded = false;
+        att.body.position = Vec3::new(stage.main_floor.min_x - 0.1, 0.4, 0.0);
+        att.action = Action::Attack {
+            kind: MoveKind::Dive,
+            timer: MoveKind::Dive.data().startup + 0.02,
+            swing_id: 9,
+        };
+        // Pose both so bone-tracked capsules exist for the overlap check.
+        att.update_world(&avatar, 0.0);
+        def.update_world(&avatar, 0.0);
+        let mut fighters = [att, def];
+        let mut events = Vec::new();
+        let mut bursts = Vec::new();
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [&avatar, &avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, crate::combat::CombatEvent::Hit { defender: 1, .. })),
+            "dive should hit through ledge invuln"
+        );
+        assert!(
+            !matches!(fighters[1].action, Action::LedgeHang { .. }),
+            "hanger should be knocked off"
+        );
     }
 
     fn shield_fighter() -> (Fighter, StageGeometry) {

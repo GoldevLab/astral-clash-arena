@@ -120,7 +120,7 @@ fn presses_survive_render_frames_without_a_sim_step() {
     let mut engine = pollster::block_on(Engine::new(&device, WIDTH, HEIGHT, TARGET_FORMAT, &scene))
         .expect("engine builds");
     let mut progress = |_: f32, _: &str| {};
-    let assets = pollster::block_on(load_all_assets(None, None, &mut progress))
+    let assets = pollster::block_on(load_all_assets(&mut progress))
         .expect("load all arena assets");
     let mut world =
         ArenaWorld::build(&mut engine, &device, &queue, stage, assets).expect("build arena world");
@@ -164,7 +164,7 @@ fn render_all_arena_screens() {
     let mut engine = pollster::block_on(Engine::new(&device, WIDTH, HEIGHT, TARGET_FORMAT, &scene))
         .expect("engine builds");
     let mut progress = |_: f32, _: &str| {};
-    let assets = pollster::block_on(load_all_assets(None, None, &mut progress))
+    let assets = pollster::block_on(load_all_assets(&mut progress))
         .expect("load all arena assets");
     let mut world =
         ArenaWorld::build(&mut engine, &device, &queue, stage, assets).expect("build arena world");

@@ -201,8 +201,14 @@ pub fn resolve_combat(
                 }
             }
             // Only clash evenly when attacks are in comparable weight classes (or equal kind).
-            let heavy0 = matches!(k0, MoveKind::Smash | MoveKind::Dair);
-            let heavy1 = matches!(k1, MoveKind::Smash | MoveKind::Dair);
+            let heavy0 = matches!(
+                k0,
+                MoveKind::Smash | MoveKind::Dair | MoveKind::Dive | MoveKind::Slide
+            );
+            let heavy1 = matches!(
+                k1,
+                MoveKind::Smash | MoveKind::Dair | MoveKind::Dive | MoveKind::Slide
+            );
             if let Some(pos) = clash_pos {
                 if heavy0 == heavy1 && k0 != MoveKind::Grab && k1 != MoveKind::Grab {
                     let dir0 = if fighters[0].body.position.x <= fighters[1].body.position.x {
@@ -258,7 +264,10 @@ pub fn resolve_combat(
             }
             continue;
         }
-        if !fighters[def].is_vulnerable() {
+        // Dive stomps trump ledge hang even during grab invuln (Smash edgeguard).
+        let dive_pops_hang = matches!(kind, MoveKind::Dive)
+            && matches!(fighters[def].action, Action::LedgeHang { .. });
+        if !fighters[def].is_vulnerable() && !dive_pops_hang {
             continue;
         }
         if let Some(contact) = first_overlap {
@@ -396,8 +405,10 @@ pub fn resolve_combat(
         let rad = eff_angle.to_radians();
         let kb_dir = Vec3::new(dir_x * rad.cos(), rad.sin(), 0.0).normalize();
         let kb_vel = kb_dir * kb_speed;
-        let tumble = kb_speed >= 11.5 || matches!(kind, MoveKind::Dair);
-        let meteor = matches!(kind, MoveKind::Dair) && data.angle_deg < 0.0 && eff_angle < 0.0;
+        let tumble = kb_speed >= 11.5 || matches!(kind, MoveKind::Dair | MoveKind::Dive);
+        let meteor = matches!(kind, MoveKind::Dair | MoveKind::Dive)
+            && data.angle_deg < 0.0
+            && eff_angle < 0.0;
         let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
         // The finishing freeze, flash and sound are kept for hits that really end the stock.
         let lethal = launch_is_lethal(
@@ -428,7 +439,10 @@ pub fn resolve_combat(
             fighters[def].combo_hits = 0;
             fighters[def].combo_damage = 0.0;
             fighters[def].combo_timer = 0.0;
-            let heavy = matches!(kind, MoveKind::Smash | MoveKind::Dair) || kb_speed >= 13.5;
+            let heavy = matches!(
+                kind,
+                MoveKind::Smash | MoveKind::Dair | MoveKind::Dive | MoveKind::Slide
+            ) || kb_speed >= 13.5;
             let accent = Vec3::from_array(fighters[att].spec.accent);
             let power = if lethal {
                 2.0
