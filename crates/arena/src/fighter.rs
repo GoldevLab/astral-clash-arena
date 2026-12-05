@@ -271,11 +271,11 @@ impl MoveKind {
             };
         }
         match self {
-            // Jab plays the full Cross Punch (~1.1s) at near 1:1 so the swing finishes.
+            // Full Cross Punch clip, sped ~1.8× so the swing finishes without feeling slow.
             MoveKind::Jab => MoveData {
-                startup: 0.38,
-                active: 0.32,
-                duration: 1.05,
+                startup: 0.20,
+                active: 0.22,
+                duration: 0.60,
                 damage: 6.5,
                 base_kb: 4.5,
                 kb_scale: 0.048,
@@ -2494,11 +2494,6 @@ impl Fighter {
             0.018
         } else {
             match self.action {
-                // Smooth attack blend so the punch extends and recovers fully.
-                Action::Attack {
-                    kind: MoveKind::Jab,
-                    ..
-                } => 0.022,
                 Action::Attack { .. } | Action::ChargeSmash { .. } => 0.012,
                 Action::Dodge { .. } | Action::Hitstun { .. } | Action::Tumble { .. } => 0.04,
                 _ => BLEND,
@@ -4290,8 +4285,8 @@ mod tests {
     fn jab_move_lasts_long_enough_for_the_full_clip() {
         let data = MoveKind::Jab.data();
         assert!(
-            data.duration >= 1.0,
-            "jab duration {} chops the full cross-punch swing",
+            data.duration >= 0.55 && data.duration <= 0.72,
+            "jab duration {} should compress the full swing, not crawl or chop it",
             data.duration
         );
         // Active window must cover the mid-clip impact (≈55–65% of the move).
