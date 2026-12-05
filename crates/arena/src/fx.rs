@@ -800,101 +800,143 @@ fn aura_raw(kit: Kit, pos: Vec3, tick: u32) -> Option<Burst> {
     })
 }
 
-/// Smash-style shield bubble: layered translucent oval, bright rim lattice, shrinks and
-/// reddens as durability falls. `hit` (0..=1) expands and flashes white on impact.
+/// Smash Ultimate shield: perfect translucent sphere, hot white fresnel rim,
+/// soap-film sheen, ground dust at the contact lip. Shrinks + reddens when worn.
+/// `hit` (0..=1) expands and flashes white on impact.
 fn shield_raw(kit: Kit, center: Vec3, fraction: f32, tick: u32, hit: f32) -> Vec<Burst> {
-    let (hot, cool, accent) = palette(kit);
+    let (_hot, cool, accent) = palette(kit);
     let f = fraction.clamp(0.0, 1.0);
     let hit = hit.clamp(0.0, 1.0);
-    let danger = Vec3::new(1.0, 0.18, 0.08);
-    let healthy = cool.lerp(accent, 0.35).lerp(Vec3::new(0.55, 0.9, 1.0), 0.25);
-    let fill = danger.lerp(healthy, (f * 1.35).min(1.0));
-    let rim = danger
-        .lerp(hot.lerp(WHITE, 0.45), (f * 1.5).min(1.0))
-        .lerp(WHITE, hit * 0.75);
-    // Smash bubble: taller oval; expands on hit, shrinks when worn.
-    let breath = 1.0 + (tick as f32 * 0.11).sin() * 0.025;
-    let rx = (0.38 + 0.42 * f) * (1.0 + hit * 0.32) * breath;
-    let ry = rx * 1.28;
-    let mut out = Vec::with_capacity(80);
+    // Smash default is pink/magenta; kit accent tints it so fighters stay readable.
+    let smash_pink = Vec3::new(1.0, 0.28, 0.62);
+    let smash_violet = Vec3::new(0.55, 0.22, 1.0);
+    let danger = Vec3::new(1.0, 0.12, 0.05);
+    let healthy = smash_pink
+        .lerp(smash_violet, 0.35)
+        .lerp(accent, 0.22)
+        .lerp(cool, 0.08);
+    let fill = danger.lerp(healthy, (f * 1.2).min(1.0));
+    let rim = WHITE
+        .lerp(fill, 0.12 * (1.0 - hit))
+        .lerp(danger, (1.0 - f) * 0.55)
+        .lerp(WHITE, hit * 0.85);
 
-    // Soft inner fill (reads as a glass bubble, not a particle cloud).
+    // Perfect sphere that fully wraps a crouched fighter; shrinks as HP falls.
+    let breath = 1.0 + (tick as f32 * 0.09).sin() * 0.018;
+    let r = (0.72 + 0.38 * f) * (1.0 + hit * 0.28) * breath;
+    let mut out = Vec::with_capacity(120);
+
+    // Soft glass core — character stays visible through the bubble.
     out.push(Burst {
-        radius: rx * 0.55,
-        life: 0.09,
-        size_start: rx * 0.95,
-        size_end: rx * 0.95,
-        emissive: 1.6 + hit * 4.0,
-        opacity: 0.22 + hit * 0.2,
-        color_start: fill.lerp(WHITE, 0.15 + hit * 0.45),
+        radius: r * 0.35,
+        life: 0.1,
+        size_start: r * 1.05,
+        size_end: r * 1.05,
+        emissive: 1.1 + hit * 3.5,
+        opacity: 0.14 + hit * 0.18,
+        color_start: fill.lerp(WHITE, 0.25 + hit * 0.4),
+        color_end: fill,
+        count: 6,
+        ..base(center)
+    });
+    // Mid soap-film shell (slightly larger, thinner).
+    out.push(Burst {
+        radius: r * 0.55,
+        life: 0.1,
+        size_start: r * 1.22,
+        size_end: r * 1.22,
+        emissive: 1.8 + hit * 3.0,
+        opacity: 0.11 + hit * 0.1,
+        color_start: fill.lerp(accent, 0.25),
         color_end: fill,
         count: 5,
         ..base(center)
     });
-    // Mid shell — slightly larger, lower opacity.
+    // Outer glass skin — denser near the rim so the fresnel reads.
     out.push(Burst {
-        radius: rx * 0.75,
-        life: 0.09,
-        size_start: rx * 1.18,
-        size_end: rx * 1.18,
-        emissive: 2.2 + hit * 3.5,
-        opacity: 0.16 + hit * 0.12,
-        color_start: fill.lerp(accent, 0.3),
+        radius: r * 0.82,
+        life: 0.1,
+        size_start: r * 0.38,
+        size_end: r * 0.38,
+        emissive: 2.4 + hit * 2.5,
+        opacity: 0.08 + f * 0.06,
+        color_start: fill.lerp(WHITE, 0.4),
         color_end: fill,
-        count: 4,
+        count: 8,
         ..base(center)
     });
-    // Outer glass skin flash on hit.
     if hit > 0.02 {
         out.push(Burst {
-            radius: rx * 0.2,
+            radius: r * 0.15,
             life: 0.08,
-            size_start: rx * 1.05,
-            size_end: rx * (1.35 + hit * 0.4),
-            emissive: 6.0,
-            opacity: 0.45 * hit,
+            size_start: r * 1.05,
+            size_end: r * (1.4 + hit * 0.45),
+            emissive: 7.0,
+            opacity: 0.5 * hit,
             color_start: WHITE,
             color_end: rim,
-            count: 3,
+            count: 4,
             ..base(center)
         });
     }
 
-    // Bright elliptical rim (Smash hex-ish lattice via staggered dots).
-    let spin = tick as f32 * 0.07;
-    let rim_n = 28;
+    // Bright spherical rim (white-hot fresnel edge).
+    let spin = tick as f32 * 0.055;
+    let rim_n = 36;
     for i in 0..rim_n {
         let a = spin + i as f32 / rim_n as f32 * std::f32::consts::TAU;
-        let wobble = 1.0 + ((i as f32 * 1.7 + spin).sin() * 0.03);
+        let wobble = 1.0 + ((i as f32 * 2.1 + spin).sin() * 0.012);
         let p = center
-            + Vec3::new(a.cos() * rx * wobble, a.sin() * ry * wobble, (a * 2.0).sin() * 0.04);
+            + Vec3::new(a.cos() * r * wobble, a.sin() * r * wobble, (a * 2.0).sin() * 0.03);
         out.push(Burst {
             radius: 0.01,
             life: 0.1,
-            size_start: 0.055 + hit * 0.04,
-            size_end: 0.04,
-            emissive: 10.0 + hit * 8.0,
-            opacity: 0.92,
+            size_start: 0.07 + hit * 0.05,
+            size_end: 0.045,
+            emissive: 12.0 + hit * 8.0,
+            opacity: 0.95,
             color_start: rim,
-            color_end: accent.lerp(WHITE, 0.2),
+            color_end: fill.lerp(WHITE, 0.55),
             count: 1,
             ..base(p)
         });
     }
-    // Inner lattice ring (reads as hex panels).
-    let inner_n = 16;
-    for i in 0..inner_n {
-        let a = -spin * 0.6 + i as f32 / inner_n as f32 * std::f32::consts::TAU;
-        let p = center + Vec3::new(a.cos() * rx * 0.72, a.sin() * ry * 0.72, 0.0);
+    // Secondary sheen ring (soap-film highlight).
+    let sheen_n = 20;
+    for i in 0..sheen_n {
+        let a = -spin * 0.7 + i as f32 / sheen_n as f32 * std::f32::consts::TAU;
+        let p = center + Vec3::new(a.cos() * r * 0.78, a.sin() * r * 0.78, 0.02);
         out.push(Burst {
             radius: 0.01,
             life: 0.1,
-            size_start: 0.04,
-            size_end: 0.03,
-            emissive: 6.5,
-            opacity: 0.55 + f * 0.25,
-            color_start: fill.lerp(WHITE, 0.35),
+            size_start: 0.038,
+            size_end: 0.028,
+            emissive: 7.5,
+            opacity: 0.5 + f * 0.3,
+            color_start: WHITE.lerp(fill, 0.25),
             color_end: fill,
+            count: 1,
+            ..base(p)
+        });
+    }
+
+    // Ground dust where the bubble kisses the stage (Smash activation puff).
+    let ground = Vec3::new(center.x, center.y - r * 0.92, center.z);
+    let dust_n = 10;
+    for i in 0..dust_n {
+        let a = spin * 0.4 + i as f32 / dust_n as f32 * std::f32::consts::TAU;
+        let rad = r * (0.55 + 0.2 * ((i as f32 * 0.7).sin() * 0.5 + 0.5));
+        let p = ground + Vec3::new(a.cos() * rad, 0.02, a.sin() * rad * 0.15);
+        out.push(Burst {
+            radius: 0.04,
+            life: 0.14,
+            size_start: 0.09,
+            size_end: 0.03,
+            emissive: 0.8,
+            opacity: 0.35 + f * 0.15,
+            color_start: WHITE.lerp(fill, 0.15),
+            color_end: Vec3::new(0.75, 0.75, 0.8),
+            velocity: Vec3::new(a.cos() * 0.35, 0.15, 0.0),
             count: 1,
             ..base(p)
         });

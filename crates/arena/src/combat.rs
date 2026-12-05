@@ -558,9 +558,10 @@ pub fn resolve_combat(
             let tick = fighters[idx].fx_tick;
             bursts.extend(fx::aura(kit, fighters[idx].body.position, tick));
             if fighters[idx].is_shielding() {
+                // Crouch-brace pose sits lower — center the Smash sphere on the torso.
                 fx::shield(
                     kit,
-                    fighters[idx].body.position + Vec3::Y * 0.95,
+                    fighters[idx].body.position + Vec3::Y * 0.78,
                     fighters[idx].shield_fraction(),
                     tick,
                     fighters[idx].shield_hit_flash(),

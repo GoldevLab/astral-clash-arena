@@ -3042,6 +3042,32 @@ impl Fighter {
             Quat::from_rotation_y(0.85 * reach) * Quat::from_rotation_x(-0.12 * reach);
     }
 
+    /// Smash-style shield brace: fists pulled in, elbows tight, head tucked.
+    fn apply_shield_brace(pose: &mut HumanoidPose, time: f32) {
+        let breathe = (time * 5.5).sin() * 0.03;
+        pose.rotations[HumanBone::Spine.index()] =
+            Quat::from_rotation_x(0.22 + breathe) * Quat::from_rotation_y(0.04);
+        pose.rotations[HumanBone::Chest.index()] =
+            Quat::from_rotation_x(0.18) * Quat::from_rotation_y(-0.03);
+        pose.rotations[HumanBone::Neck.index()] = Quat::from_rotation_x(0.28);
+        pose.rotations[HumanBone::Head.index()] = Quat::from_rotation_x(0.12);
+        // Arms hug the torso — braced, not a high guard block.
+        pose.rotations[HumanBone::RightUpperArm.index()] = Quat::from_rotation_z(0.95)
+            * Quat::from_rotation_y(-0.55)
+            * Quat::from_rotation_x(-0.85);
+        pose.rotations[HumanBone::RightLowerArm.index()] =
+            Quat::from_rotation_y(-1.35) * Quat::from_rotation_x(0.55);
+        pose.rotations[HumanBone::RightHand.index()] =
+            Quat::from_rotation_x(0.35) * Quat::from_rotation_z(0.2);
+        pose.rotations[HumanBone::LeftUpperArm.index()] = Quat::from_rotation_z(-0.95)
+            * Quat::from_rotation_y(0.55)
+            * Quat::from_rotation_x(-0.85);
+        pose.rotations[HumanBone::LeftLowerArm.index()] =
+            Quat::from_rotation_y(1.35) * Quat::from_rotation_x(0.55);
+        pose.rotations[HumanBone::LeftHand.index()] =
+            Quat::from_rotation_x(0.35) * Quat::from_rotation_z(-0.2);
+    }
+
     /// Hold clinch while pinning an opponent; `pummel` nudges a short punch.
     fn apply_grab_hold(pose: &mut HumanoidPose, time: f32, pummel: f32) {
         let breathe = (time * 6.0).sin() * 0.04;
@@ -3118,8 +3144,11 @@ impl Fighter {
             );
             Self::apply_grab_hold(&mut target, self.anim_time, self.pummel_anim);
         } else if self.shielding {
-            // Hold the Mixamo block pose while the shield is up.
-            clips.shield.sample(self.anim_time, &mut target);
+            // Low crouch brace (Smash shield pose) + arms tucked to the chest.
+            let sway = (self.anim_time * 2.2).sin() * 0.02;
+            let t = (self.anim_time * 0.35 + sway).rem_euclid(clips.shield.duration().max(0.001));
+            clips.shield.sample(t, &mut target);
+            Self::apply_shield_brace(&mut target, self.anim_time);
         } else if self.crouching && self.body.grounded {
             // Always prefer the crouch clips while holding down on the ground —
             // do not require Idle/Walk so a leftover action cannot skip the squat.
@@ -5652,6 +5681,21 @@ mod tests {
             face_right,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn shield_brace_tucks_arms_and_head() {
+        let mut pose = HumanoidPose::rest();
+        Fighter::apply_shield_brace(&mut pose, 0.4);
+        assert_ne!(
+            pose.rotations[HumanBone::RightUpperArm.index()],
+            Quat::IDENTITY
+        );
+        assert_ne!(pose.rotations[HumanBone::Neck.index()], Quat::IDENTITY);
+        assert_ne!(
+            pose.rotations[HumanBone::LeftLowerArm.index()],
+            Quat::IDENTITY
+        );
     }
 
     #[test]

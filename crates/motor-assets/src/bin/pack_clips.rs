@@ -210,12 +210,13 @@ fn main() -> Result<()> {
             range: Some((0.12, 0.72)),
         },
         ClipSpec {
-            // Inward Block held as a looping shield pose.
+            // Smash-style brace: low crouch with the torso tucked (not the standing
+            // Inward Block). Arms get a procedural tuck in `apply_shield_brace`.
             out_name: "shield",
-            src: "mu:block.fbx",
+            src: "mu:crouch_low.fbx",
             looping: true,
-            hold_height: true,
-            range: Some((0.45, 0.75)),
+            hold_height: false,
+            range: Some((0.35, 0.95)),
         },
         ClipSpec {
             // Grab reach / clinch from Mixamo grab-and-twist.
