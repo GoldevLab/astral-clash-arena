@@ -64,6 +64,10 @@ const CROUCH_STUN: f32 = 0.62;
 const B_REVERSE_WINDOW: f32 = 0.12;
 /// Max hits in a grounded mash-A string (punch → hook → kick → upper → finisher).
 const JAB_COMBO_MAX: u8 = 5;
+/// Linked mash hits skip this fraction of startup so the string doesn't rewind to windup.
+const JAB_LINK_IN: f32 = 0.55;
+/// Soft pose blend window after a mash-Q link (seconds).
+const JAB_LINK_BLEND: f32 = 0.11;
 /// How many past connecting moves are remembered for stale-move negation.
 const STALE_WINDOW: usize = 9;
 /// Extra grounded accel when reversing at run speed (dash dance).
@@ -761,6 +765,8 @@ pub struct Fighter {
     pub last_hit_by: Option<usize>,
 
     anim_time: f32,
+    /// Soft blend leftover after a mash-Q combo link (avoids snapping to clip frame 0).
+    jab_anim_blend: f32,
     next_swing_id: u32,
     last_hit_swing: u32,
     pub last_evaded_swing: u32,
@@ -864,6 +870,7 @@ impl Fighter {
             fx_tick: 0,
             last_hit_by: None,
             anim_time: 0.0,
+            jab_anim_blend: 0.0,
             next_swing_id: 1,
             last_hit_swing: 0,
             last_evaded_swing: 0,
@@ -1011,6 +1018,7 @@ impl Fighter {
         self.sfx_shield = None;
         self.run_dust_cd = 0.0;
         self.anim_time = 0.0;
+        self.jab_anim_blend = 0.0;
         self.last_hit_swing = 0;
         self.last_evaded_swing = 0;
         self.springs.reset();
@@ -1910,12 +1918,14 @@ impl Fighter {
                 self.body.velocity.y = self.body.velocity.y.max(2.4);
             }
             let swing_id = self.alloc_swing_id();
+            // Enter mid-windup so the next clip doesn't rewind to idle frame 0.
+            let link_timer = MoveKind::Jab.data().startup * JAB_LINK_IN;
             self.action = Action::Attack {
                 kind: MoveKind::Jab,
-                timer: 0.0,
+                timer: link_timer,
                 swing_id,
             };
-            self.anim_time = 0.0;
+            self.jab_anim_blend = JAB_LINK_BLEND;
             self.sfx_swing = Some(self.jab_chain >= 3);
             self.burst_dust = Some((self.body.position, -dir, 4 + self.jab_chain as u32));
             if self.jab_chain >= JAB_COMBO_MAX {
@@ -3109,6 +3119,24 @@ impl Fighter {
         (timer / move_dur).clamp(0.0, 1.0) * clip_dur
     }
 
+    /// Mash-Q string sampling: linked hits skip the clip windup so the combo stays fluid.
+    fn jab_combo_anim_t(timer: f32, move_dur: f32, clip: &HumanoidClip, chain: u8) -> f32 {
+        let clip_dur = clip.duration().max(0.001);
+        let move_dur = move_dur.max(0.001);
+        let u = (timer / move_dur).clamp(0.0, 1.0);
+        if chain <= 1 {
+            return u * clip_dur;
+        }
+        // Start each linked clip near the swing, not the settle/idle head.
+        let head = match chain {
+            2 => 0.18,
+            3 => 0.22,
+            4 => 0.16,
+            _ => 0.26,
+        };
+        (head + u * (1.0 - head)) * clip_dur
+    }
+
     fn animate(&mut self, avatar: &Avatar, clips: &Clips, dt: f32) {
         let crouch_cap = self.spec.walk_speed * CROUCH_MOVE_SCALE;
         let rate = if self.crouching && self.body.grounded {
@@ -3231,7 +3259,7 @@ impl Fighter {
                                 4 => &clips.up_atk,
                                 _ => &clips.smash,
                             };
-                            let t = Self::attack_anim_t(timer, move_dur, clip);
+                            let t = Self::jab_combo_anim_t(timer, move_dur, clip, self.jab_chain);
                             clip.sample(t, &mut target);
                         }
                         MoveKind::Smash => {
@@ -3321,6 +3349,7 @@ impl Fighter {
                 Action::Defeat => clips.defeat.sample(self.anim_time, &mut target),
             };
         } // holding_timer else
+        self.jab_anim_blend = (self.jab_anim_blend - dt).max(0.0);
         let blend = if self.throw_anim > 0.0 {
             0.012
         } else if self.holding_timer > 0.0 {
@@ -3328,8 +3357,15 @@ impl Fighter {
         } else if self.crouching && self.body.grounded {
             // Snap into the squat so holding S reads immediately.
             0.018
+        } else if self.jab_anim_blend > 0.0 {
+            // Soft carry from the previous mash hit into the next clip.
+            0.09
         } else {
             match self.action {
+                Action::Attack {
+                    kind: MoveKind::Jab,
+                    ..
+                } => 0.028,
                 Action::Attack { .. } | Action::ChargeSmash { .. } => 0.012,
                 Action::LedgeHang { .. } | Action::LedgeClimb { .. } => 0.03,
                 Action::Dodge { .. } | Action::Hitstun { .. } | Action::Tumble { .. } => 0.04,
@@ -5735,20 +5771,35 @@ mod tests {
                 true,
             );
             assert_eq!(f.jab_chain, next);
-            assert!(matches!(
-                f.action,
-                Action::Attack {
-                    kind: MoveKind::Jab,
-                    timer,
-                    ..
-                } if timer < 0.02
-            ));
+            let link_in = data.startup * JAB_LINK_IN;
+            assert!(
+                matches!(
+                    f.action,
+                    Action::Attack {
+                        kind: MoveKind::Jab,
+                        timer,
+                        ..
+                    } if (timer - link_in).abs() < STEP * 1.5
+                ),
+                "linked jab should enter mid-windup, not frame 0"
+            );
+            assert!(f.jab_anim_blend > 0.05, "soft blend should open on link");
         }
         assert!(f.jab_finisher_mult() > 1.3);
         assert!(f.jab_combo_launch_angle(34.0) > 40.0);
         assert!(Fighter::jab_step_uses_legs(3));
         assert!(Fighter::jab_step_uses_legs(5));
         assert!(!Fighter::jab_step_uses_legs(1));
+        // Linked sampling must start past the clip head so the string doesn't rewind.
+        let clip = HumanoidClip {
+            name: "jab".into(),
+            fps: 30.0,
+            rotations: vec![None; HumanBone::COUNT],
+            hips: vec![Vec3::Y; 30],
+            looping: false,
+        };
+        let t0 = Fighter::jab_combo_anim_t(0.0, data.duration, &clip, 3);
+        assert!(t0 > 0.15 * clip.duration());
     }
 
     #[test]
