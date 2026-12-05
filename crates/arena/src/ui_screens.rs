@@ -143,14 +143,61 @@ impl UiModel<'_> {
     }
 }
 
-const P1_COL: [f32; 4] = [0.22, 0.85, 1.0, 1.0];
-const P2_COL: [f32; 4] = [1.0, 0.28, 0.45, 1.0];
-const GOLD: [f32; 4] = [1.0, 0.82, 0.28, 1.0];
-const WHITE: [f32; 4] = [0.97, 0.98, 1.0, 1.0];
-const MUTED: [f32; 4] = [0.72, 0.77, 0.86, 1.0];
-const PANEL_BG: [f32; 4] = [0.04, 0.055, 0.095, 0.88];
-const PANEL_DARK: [f32; 4] = [0.02, 0.03, 0.06, 0.94];
-const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.75];
+/// Player 1 lane — electric cyan.
+const P1_COL: [f32; 4] = [0.18, 0.92, 1.0, 1.0];
+/// Player 2 lane — hot magenta-rose.
+const P2_COL: [f32; 4] = [1.0, 0.22, 0.48, 1.0];
+/// Callouts, timers under pressure, primary CTAs.
+const GOLD: [f32; 4] = [1.0, 0.78, 0.18, 1.0];
+const WHITE: [f32; 4] = [0.98, 0.99, 1.0, 1.0];
+const MUTED: [f32; 4] = [0.62, 0.72, 0.84, 1.0];
+const PANEL_BG: [f32; 4] = [0.035, 0.045, 0.085, 0.92];
+const PANEL_DARK: [f32; 4] = [0.012, 0.018, 0.040, 0.96];
+const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.82];
+/// Sharp arena chrome — not soft SaaS cards.
+const PANEL_R: f32 = 5.0;
+const BTN_R: f32 = 6.0;
+
+fn pulse(t: f32, speed: f32) -> f32 {
+    0.55 + 0.45 * (t * speed).sin()
+}
+
+fn with_alpha(c: [f32; 4], a: f32) -> [f32; 4] {
+    [c[0], c[1], c[2], a]
+}
+
+/// Arena panel: dark gradient + full border + corner ticks.
+fn arena_panel(list: &mut UiList, x: f32, y: f32, w: f32, h: f32, border: [f32; 4], s: f32) {
+    list.gradient_rect(x, y, w, h, PANEL_R, PANEL_BG, PANEL_DARK, 2.0, border);
+    let tick = 11.0 * s;
+    let tw = 2.2 * s;
+    let c = with_alpha(border, border[3].max(0.75));
+    // Top-left
+    list.rect(x, y, tick, tw, c);
+    list.rect(x, y, tw, tick, c);
+    // Top-right
+    list.rect(x + w - tick, y, tick, tw, c);
+    list.rect(x + w - tw, y, tw, tick, c);
+    // Bottom-left
+    list.rect(x, y + h - tw, tick, tw, c);
+    list.rect(x, y + h - tick, tw, tick, c);
+    // Bottom-right
+    list.rect(x + w - tick, y + h - tw, tick, tw, c);
+    list.rect(x + w - tw, y + h - tick, tw, tick, c);
+}
+
+/// Thin scanning underline under titles.
+fn title_rule(list: &mut UiList, x: f32, y: f32, w: f32, col: [f32; 4], t: f32, s: f32) {
+    list.rect(x, y, w, 2.0 * s, with_alpha(col, 0.35));
+    let sweep = ((t * 0.55).fract()) * (w + 40.0 * s) - 20.0 * s;
+    list.rect(
+        x + sweep,
+        y - 1.0 * s,
+        36.0 * s,
+        4.0 * s,
+        with_alpha(col, 0.95),
+    );
+}
 
 fn scale_ui(w: f32, h: f32) -> f32 {
     (h / 720.0).min(w / 1280.0).clamp(0.55, 1.45)
@@ -173,7 +220,7 @@ fn button(
     action: UiAction,
 ) {
     let over = hovered(rect, cursor);
-    let pad = if over { 2.0 } else { 0.0 };
+    let pad = if over { 2.5 } else { 0.0 };
     let r = UiRect::new(
         rect.x - pad,
         rect.y - pad * 0.5,
@@ -183,35 +230,57 @@ fn button(
     let (top, bot, border) = if primary {
         if over {
             (
-                [accent[0] * 0.95, accent[1] * 0.88, accent[2] * 0.65, 0.98],
-                [accent[0] * 0.72, accent[1] * 0.54, accent[2] * 0.35, 0.98],
-                [1.0, 1.0, 1.0, 0.85],
+                [accent[0] * 1.05, accent[1] * 0.95, accent[2] * 0.55, 1.0],
+                [accent[0] * 0.78, accent[1] * 0.52, accent[2] * 0.22, 1.0],
+                WHITE,
             )
         } else {
             (
-                [accent[0] * 0.76, accent[1] * 0.68, accent[2] * 0.45, 0.95],
-                [accent[0] * 0.48, accent[1] * 0.36, accent[2] * 0.25, 0.95],
-                [accent[0], accent[1], accent[2], 0.85],
+                [accent[0] * 0.88, accent[1] * 0.72, accent[2] * 0.38, 0.98],
+                [accent[0] * 0.42, accent[1] * 0.28, accent[2] * 0.12, 0.98],
+                with_alpha(accent, 0.95),
             )
         }
     } else if over {
         (
-            [0.14, 0.19, 0.31, 0.95],
-            [0.08, 0.11, 0.20, 0.95],
-            [accent[0], accent[1], accent[2], 0.95],
+            [0.12, 0.18, 0.30, 0.96],
+            [0.05, 0.08, 0.16, 0.96],
+            with_alpha(accent, 1.0),
         )
     } else {
         (
-            [0.06, 0.085, 0.14, 0.88],
-            [0.035, 0.05, 0.09, 0.88],
-            [0.36, 0.48, 0.72, 0.50],
+            [0.055, 0.075, 0.13, 0.90],
+            [0.025, 0.035, 0.07, 0.90],
+            [0.28, 0.42, 0.62, 0.55],
         )
     };
-    list.gradient_rect(r.x, r.y, r.w, r.h, 12.0, top, bot, 2.0, border);
+    list.gradient_rect(
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        BTN_R,
+        top,
+        bot,
+        if over { 2.4 } else { 1.8 },
+        border,
+    );
+    // Inner highlight strip along the top edge for a lit arcade face.
+    list.rect(
+        r.x + 4.0,
+        r.y + 2.0,
+        (r.w - 8.0).max(0.0),
+        1.5,
+        if primary {
+            [1.0, 0.95, 0.75, if over { 0.55 } else { 0.28 }]
+        } else {
+            [0.75, 0.88, 1.0, if over { 0.35 } else { 0.12 }]
+        },
+    );
     let tx = r.x + r.w * 0.5;
     let ty = r.y + (r.h - font_px) * 0.5 - font_px * 0.08;
     let txt_col = if primary && over {
-        [0.05, 0.04, 0.03, 1.0]
+        [0.06, 0.04, 0.02, 1.0]
     } else {
         WHITE
     };
@@ -320,71 +389,95 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     let w = model.width;
     let h = model.height;
     let pad_x = (w * 0.055).max(28.0);
-    let card_w = (430.0 * s).min(w - pad_x * 2.0);
-    let top_y = (h * 0.14).max(32.0);
+    let card_w = (460.0 * s).min(w - pad_x * 2.0);
+    let top_y = (h * 0.11).max(28.0);
+    let t = model.time;
 
-    // Subtle dark gradient panel behind title & buttons for crystal legibility over live 3D arena.
+    // Full-bleed vignette so the live 3D stage reads as an arena backdrop.
     list.gradient_rect(
-        pad_x - 22.0 * s,
-        top_y - 18.0 * s,
-        card_w + 44.0 * s,
-        490.0 * s,
-        20.0,
-        [0.03, 0.045, 0.085, 0.84],
-        [0.02, 0.025, 0.055, 0.72],
-        1.5,
-        [0.42, 0.62, 0.95, 0.35],
+        0.0,
+        0.0,
+        w,
+        h * 0.42,
+        0.0,
+        [0.01, 0.02, 0.05, 0.55],
+        [0.01, 0.015, 0.04, 0.0],
+        0.0,
+        [0.0; 4],
+    );
+    list.gradient_rect(
+        0.0,
+        h * 0.62,
+        w,
+        h * 0.38,
+        0.0,
+        [0.01, 0.015, 0.04, 0.0],
+        [0.0, 0.0, 0.02, 0.72],
+        0.0,
+        [0.0; 4],
     );
 
-    // Eyebrow badge
-    list.rounded_rect(
-        pad_x,
-        top_y,
-        246.0 * s,
-        28.0 * s,
-        14.0,
-        [0.14, 0.25, 0.48, 0.92],
-        1.0,
-        [0.35, 0.78, 1.0, 0.7],
-    );
-    list.text(
-        pad_x + 123.0 * s,
-        top_y + 6.0 * s,
-        13.0 * s,
-        [0.55, 0.90, 1.0, 1.0],
-        Align::Center,
-        "WEBGPU 3D PLATFORM FIGHTER",
+    // Brand panel — angular chrome, not a soft card stack.
+    let panel_h = (520.0 * s).min(h - top_y - 56.0 * s);
+    let pulse_a = pulse(t, 2.4);
+    arena_panel(
+        list,
+        pad_x - 18.0 * s,
+        top_y - 14.0 * s,
+        card_w + 36.0 * s,
+        panel_h,
+        with_alpha(P1_COL, 0.25 + pulse_a * 0.35),
+        s,
     );
 
-    // Title
+    // Brand first: product name is the hero.
     list.text_shadow(
         pad_x,
-        top_y + 42.0 * s,
-        58.0 * s,
+        top_y + 8.0 * s,
+        62.0 * s,
         WHITE,
-        [0.0, 0.05, 0.18, 0.9],
+        [0.0, 0.08, 0.22, 0.95],
         Align::Left,
         "ASTRAL",
     );
     list.text_shadow(
         pad_x,
-        top_y + 98.0 * s,
-        58.0 * s,
+        top_y + 68.0 * s,
+        62.0 * s,
         GOLD,
-        [0.12, 0.04, 0.0, 0.9],
+        [0.18, 0.06, 0.0, 0.95],
         Align::Left,
         "CLASH",
     );
+    list.text_shadow(
+        pad_x,
+        top_y + 128.0 * s,
+        28.0 * s,
+        P1_COL,
+        SHADOW,
+        Align::Left,
+        "ARENA",
+    );
+    title_rule(
+        list,
+        pad_x,
+        top_y + 164.0 * s,
+        (card_w * 0.72).min(280.0 * s),
+        GOLD,
+        t,
+        s,
+    );
+
     let title_sub = format!(
-        "{}  |  {} Stocks  |  {} Arenas",
-        model.stage.kind.name(),
+        "{}  ·  {} STOCKS  ·  {} ARENAS",
+        model.stage.kind.name().to_uppercase(),
         model.stock_count,
         StageKind::COUNT
     );
     list.text(
         pad_x,
-        top_y + 166.0 * s,
-        17.0 * s,
+        top_y + 176.0 * s,
+        14.5 * s,
         MUTED,
         Align::Left,
         &title_sub,
@@ -392,8 +485,8 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
 
     let bx = pad_x;
     let bw = card_w;
-    let bh = 54.0 * s;
-    let gap = 14.0 * s;
+    let bh = 56.0 * s;
+    let gap = 12.0 * s;
     let mut by = top_y + 214.0 * s;
 
     button(
@@ -426,9 +519,9 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         model.cursor,
         UiRect::new(bx, by, bw, bh),
         "FIGHTERS  &  CUSTOM  .VRM",
-        18.0 * s,
+        17.5 * s,
         false,
-        [0.65, 0.45, 1.0, 1.0],
+        [0.45, 0.95, 0.78, 1.0],
         UiAction::OpenSelect,
     );
     by += bh + gap;
@@ -436,35 +529,39 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         list,
         regions,
         model.cursor,
-        UiRect::new(bx, by, bw, 46.0 * s),
+        UiRect::new(bx, by, bw, 48.0 * s),
         "CONTROLS  &  MOVE  LIST",
-        17.0 * s,
+        16.5 * s,
         false,
         MUTED,
         UiAction::ToggleControls,
     );
 
-    // Bottom bar
-    let tip_w = (520.0 * s).min(w - 28.0);
+    // Bottom match tip strip
+    let tip_w = (560.0 * s).min(w - 28.0);
     let tip_msg = if w < 540.0 {
-        "Tap FIGHTERS to pick or load custom .vrm avatars"
+        "TAP FIGHTERS TO LOAD CUSTOM .VRM"
     } else {
-        "Drag & drop any .vrm file onto the window to play with custom avatars"
+        "DROP A .VRM ON THE WINDOW  ·  WEBGPU ARENA FIGHTER"
     };
-    list.rounded_rect(
+    list.rect(
         w * 0.5 - tip_w * 0.5,
-        h - 46.0 * s,
+        h - 44.0 * s,
         tip_w,
-        32.0 * s,
-        16.0,
-        [0.03, 0.04, 0.08, 0.78],
-        1.0,
-        [0.4, 0.55, 0.8, 0.3],
+        28.0 * s,
+        [0.02, 0.03, 0.06, 0.82],
+    );
+    list.rect(
+        w * 0.5 - tip_w * 0.5,
+        h - 44.0 * s,
+        tip_w,
+        2.0 * s,
+        with_alpha(GOLD, 0.55 + pulse_a * 0.35),
     );
     list.text(
         w * 0.5,
-        h - 38.0 * s,
-        if w < 540.0 { 12.5 * s } else { 14.0 * s },
+        h - 36.0 * s,
+        if w < 540.0 { 11.5 * s } else { 13.0 * s },
         MUTED,
         Align::Center,
         tip_msg,
@@ -523,7 +620,24 @@ fn draw_select(
 
     // Top bar (2-row responsive on narrow mobile screens so controls never overlap the title)
     let header_h = if narrow { 108.0 * s } else { 72.0 * s };
-    list.rect(0.0, 0.0, w, header_h, [0.02, 0.03, 0.06, 0.85]);
+    list.gradient_rect(
+        0.0,
+        0.0,
+        w,
+        header_h,
+        0.0,
+        [0.03, 0.045, 0.09, 0.92],
+        [0.015, 0.02, 0.05, 0.88],
+        0.0,
+        [0.0; 4],
+    );
+    list.rect(
+        0.0,
+        header_h - 2.0 * s,
+        w,
+        2.0 * s,
+        with_alpha(P1_COL, 0.45 + pulse(model.time, 2.0) * 0.25),
+    );
     button(
         list,
         regions,
@@ -595,7 +709,7 @@ fn draw_select(
                 &stage_label,
                 11.5 * s,
                 false,
-                [0.65, 0.55, 1.0, 1.0],
+                [0.45, 0.88, 1.0, 1.0],
                 UiAction::CycleStage,
             );
             button(
@@ -644,7 +758,7 @@ fn draw_select(
                 &stage_label,
                 12.5 * s,
                 false,
-                [0.65, 0.55, 1.0, 1.0],
+                [0.45, 0.88, 1.0, 1.0],
                 UiAction::CycleStage,
             );
             button(
@@ -692,7 +806,7 @@ fn draw_select(
             &stage_label,
             13.5 * s,
             false,
-            [0.65, 0.55, 1.0, 1.0],
+            [0.45, 0.88, 1.0, 1.0],
             UiAction::CycleStage,
         );
         button(
@@ -1061,7 +1175,7 @@ fn draw_select(
             s,
             "WEIGHT",
             (spec.weight - 70.0) / 60.0,
-            [0.65, 0.55, 1.0, 1.0],
+            [0.45, 0.88, 1.0, 1.0],
         );
 
         let vrm_label = if narrow {
@@ -1124,10 +1238,12 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
     let h = model.height;
     let t = model.intro_elapsed;
 
-    // Dramatic top/bottom letterbox bars during intro.
-    let bar_h = 54.0 * s;
-    list.rect(0.0, 0.0, w, bar_h, [0.0, 0.0, 0.0, 0.86]);
-    list.rect(0.0, h - bar_h, w, bar_h, [0.0, 0.0, 0.0, 0.86]);
+    // Cinematic letterbox for the match callout.
+    let bar_h = 58.0 * s;
+    list.rect(0.0, 0.0, w, bar_h, [0.0, 0.0, 0.0, 0.9]);
+    list.rect(0.0, h - bar_h, w, bar_h, [0.0, 0.0, 0.0, 0.9]);
+    list.rect(0.0, bar_h - 2.0 * s, w, 2.0 * s, with_alpha(GOLD, 0.55));
+    list.rect(0.0, h - bar_h, w, 2.0 * s, with_alpha(P1_COL, 0.55));
 
     if t < 1.55 {
         let slide = (1.0 - (t / 0.35).min(1.0)).powi(3);
@@ -1142,7 +1258,7 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
             (1, right_x, P2_COL, model.p2_pick),
         ] {
             let spec = &model.specs[pick.min(model.specs.len() - 1)];
-            list.gradient_rect(x, y, card_w, card_h, 14.0, PANEL_BG, PANEL_DARK, 2.5, col);
+            arena_panel(list, x, y, card_w, card_h, with_alpha(col, 0.95), s);
             if let Some(&tex) = model.portraits.get(pick) {
                 list.image(
                     x + 12.0 * s,
@@ -1236,29 +1352,31 @@ fn draw_fight(
         };
         (format!("{mins:02}:{secs:02}"), col)
     };
-    list.rounded_rect(
-        w * 0.5 - 64.0 * s,
-        14.0 * s,
-        128.0 * s,
-        38.0 * s,
-        19.0,
-        PANEL_BG,
-        1.5,
-        if model.sudden_death {
-            [1.0, 0.28, 0.30, 0.85]
-        } else if model.mode == MatchMode::Training {
-            [0.32, 0.88, 1.0, 0.70]
-        } else {
-            [0.42, 0.58, 0.88, 0.45]
-        },
+    let clock_border = if model.sudden_death {
+        with_alpha([1.0, 0.28, 0.30, 1.0], 0.55 + pulse(model.time, 8.0) * 0.45)
+    } else if model.mode == MatchMode::Training {
+        with_alpha(P1_COL, 0.65)
+    } else if model.match_clock < 20.0 {
+        with_alpha([1.0, 0.35, 0.35, 1.0], 0.5 + pulse(model.time, 6.0) * 0.5)
+    } else {
+        with_alpha([0.55, 0.72, 1.0, 1.0], 0.55)
+    };
+    arena_panel(
+        list,
+        w * 0.5 - 72.0 * s,
+        10.0 * s,
+        144.0 * s,
+        42.0 * s,
+        clock_border,
+        s,
     );
     list.text_shadow(
         w * 0.5,
-        21.0 * s,
+        18.0 * s,
         if model.sudden_death || model.mode == MatchMode::Training {
-            18.5 * s
+            19.0 * s
         } else {
-            22.0 * s
+            24.0 * s
         },
         clock_col,
         SHADOW,
@@ -1451,10 +1569,10 @@ fn draw_fight(
         }
     }
 
-    // 3. Bottom P1 & P2 Smash HUD cards!
-    let card_w = (290.0 * s).min(w * 0.42);
-    let card_h = 88.0 * s;
-    let bot_y = h - card_h - 18.0 * s;
+    // 3. Bottom P1 & P2 arena HUD pods.
+    let card_w = (310.0 * s).min(w * 0.44);
+    let card_h = 96.0 * s;
+    let bot_y = h - card_h - 14.0 * s;
 
     for idx in 0..2 {
         let f = &model.fighters[idx];
@@ -1465,39 +1583,50 @@ fn draw_fight(
         };
         let col = if idx == 0 { P1_COL } else { P2_COL };
         let cx = if idx == 0 {
-            w * 0.30 - card_w * 0.5
+            w * 0.28 - card_w * 0.5
         } else {
-            w * 0.70 - card_w * 0.5
+            w * 0.72 - card_w * 0.5
         };
-        let shake_x = if f.flash_timer > 0.0 {
-            (model.time * 95.0).sin() * 5.0 * s
+        let hit = f.flash_timer > 0.0;
+        let shake_x = if hit {
+            (model.time * 110.0).sin() * 6.0 * s
         } else {
             0.0
         };
-        let shake_y = if f.flash_timer > 0.0 {
-            (model.time * 120.0).cos() * 4.0 * s
+        let shake_y = if hit {
+            (model.time * 140.0).cos() * 4.5 * s
         } else {
             0.0
         };
         let rx = cx + shake_x;
         let ry = bot_y + shake_y;
 
-        list.gradient_rect(rx, ry, card_w, card_h, 14.0, PANEL_BG, PANEL_DARK, 2.0, col);
+        let danger = f.percent >= 100.0;
+        let border = if danger {
+            with_alpha([1.0, 0.22, 0.28, 1.0], 0.55 + pulse(model.time, 7.0) * 0.45)
+        } else if hit {
+            WHITE
+        } else {
+            with_alpha(col, 0.85)
+        };
+        arena_panel(list, rx, ry, card_w, card_h, border, s);
+
+        // Portrait with hard lane frame.
         if let Some(&tex) = model.portraits.get(pick) {
             list.image(
                 rx + 10.0 * s,
-                ry + 10.0 * s,
-                68.0 * s,
-                68.0 * s,
-                10.0,
-                1.5,
+                ry + 12.0 * s,
+                72.0 * s,
+                72.0 * s,
+                4.0,
+                2.0,
                 col,
                 tex,
                 [1.0; 4],
             );
         }
 
-        let name_x = rx + 90.0 * s;
+        let name_x = rx + 94.0 * s;
         let role = if idx == 0 {
             "P1"
         } else {
@@ -1510,19 +1639,28 @@ fn draw_fight(
         list.text_shadow(
             name_x,
             ry + 10.0 * s,
-            15.0 * s,
+            14.0 * s,
             col,
             SHADOW,
             Align::Left,
-            &format!("{role}  ·  {}", f.spec.name),
+            role,
+        );
+        list.text_shadow(
+            name_x + 42.0 * s,
+            ry + 10.0 * s,
+            15.0 * s,
+            WHITE,
+            SHADOW,
+            Align::Left,
+            &f.spec.name.to_uppercase(),
         );
 
-        // Stock orbs (1..=5 depending on match rules / Sudden Death, or FREE in Training)
+        // Stock chips
         if model.mode == MatchMode::Training {
             list.text(
                 name_x,
                 ry + 36.0 * s,
-                12.5 * s,
+                12.0 * s,
                 MUTED,
                 Align::Left,
                 "FREE PRACTICE",
@@ -1533,42 +1671,72 @@ fn draw_fight(
             } else {
                 model.stock_count.max(f.stocks).max(1)
             };
-            let orb_step = if max_orbs > 3 { 16.5 * s } else { 22.0 * s };
-            let orb_sz = if max_orbs > 3 { 12.5 * s } else { 15.0 * s };
+            let orb_step = if max_orbs > 3 { 17.0 * s } else { 20.0 * s };
+            let orb_sz = if max_orbs > 3 { 12.0 * s } else { 14.0 * s };
             for orb in 0..max_orbs {
                 let ox = name_x + orb as f32 * orb_step;
                 let oy = ry + 34.0 * s;
                 if orb < f.stocks {
-                    list.rounded_rect(ox, oy, orb_sz, orb_sz, orb_sz * 0.5, col, 1.5, WHITE);
+                    list.rounded_rect(ox, oy, orb_sz, orb_sz, 3.0, col, 1.5, WHITE);
+                    list.rect(
+                        ox + 3.0 * s,
+                        oy + 3.0 * s,
+                        (orb_sz - 6.0 * s).max(2.0),
+                        (orb_sz - 6.0 * s).max(2.0),
+                        WHITE,
+                    );
                 } else {
                     list.rounded_rect(
                         ox,
                         oy,
                         orb_sz,
                         orb_sz,
-                        orb_sz * 0.5,
-                        [0.12, 0.14, 0.2, 0.6],
+                        3.0,
+                        [0.08, 0.10, 0.16, 0.7],
                         1.0,
-                        [0.35, 0.4, 0.5, 0.5],
+                        [0.32, 0.38, 0.48, 0.55],
                     );
                 }
             }
         }
 
-        // Big Smash % readout
+        // Shield meter under stocks when holding or recovering.
+        let shield = f.shield_fraction();
+        if f.is_shielding() || shield < 0.98 {
+            let bar_w = 86.0 * s;
+            let bar_h = 5.0 * s;
+            let bx = name_x;
+            let by = ry + 54.0 * s;
+            list.rect(bx, by, bar_w, bar_h, [0.08, 0.12, 0.2, 0.85]);
+            let fill = bar_w * shield.clamp(0.0, 1.0);
+            let sh_col = if shield < 0.28 {
+                [1.0, 0.3, 0.28, 1.0]
+            } else {
+                [0.35, 0.9, 1.0, 1.0]
+            };
+            list.rect(bx, by, fill, bar_h, sh_col);
+        }
+
+        // Big damage readout — the star of the HUD.
         let pct = f.percent.round() as u32;
         let pct_str = format!("{pct}%");
+        let pct_col = percent_color(f.percent);
+        let pct_sz = if f.percent >= 120.0 {
+            48.0 * s
+        } else {
+            44.0 * s
+        };
         list.text_shadow(
-            rx + card_w - 16.0 * s,
-            ry + 24.0 * s,
-            42.0 * s,
-            percent_color(f.percent),
+            rx + card_w - 14.0 * s,
+            ry + 28.0 * s,
+            pct_sz,
+            pct_col,
             SHADOW,
             Align::Right,
             &pct_str,
         );
 
-        // Active Hit Combo Banner when chaining 2+ consecutive hits!
+        // Combo banner
         if f.combo_hits >= 2 && f.combo_timer > 0.0 {
             let combo_txt = if f.combo_damage >= 0.5 {
                 format!("{} HITS · {:.0}%", f.combo_hits, f.combo_damage)
@@ -1577,20 +1745,11 @@ fn draw_fight(
             };
             let bw = (measure(13.0 * s, &combo_txt) + 28.0 * s).max(128.0 * s);
             let bx = rx + (card_w - bw) * 0.5;
-            let by = ry - 28.0 * s;
-            list.rounded_rect(
-                bx,
-                by,
-                bw,
-                22.0 * s,
-                11.0,
-                [0.10, 0.06, 0.02, 0.92],
-                1.5,
-                GOLD,
-            );
+            let by = ry - 30.0 * s;
+            arena_panel(list, bx, by, bw, 24.0 * s, with_alpha(GOLD, 0.9), s);
             list.text_shadow(
                 bx + bw * 0.5,
-                by + 3.0 * s,
+                by + 4.0 * s,
                 13.0 * s,
                 GOLD,
                 SHADOW,
@@ -1603,12 +1762,20 @@ fn draw_fight(
     // 4. K.O. celebratory flash
     if model.ko_banner_timer > 0.0 && !model.ko_banner_text.is_empty() {
         let alpha = (model.ko_banner_timer * 2.5).min(1.0);
+        let pop = 1.0 + (1.0 - alpha).powi(2) * 0.2;
+        list.rect(
+            0.0,
+            h * 0.18,
+            w,
+            78.0 * s * pop,
+            [0.0, 0.0, 0.0, 0.45 * alpha],
+        );
         list.text_shadow(
             w * 0.5,
-            h * 0.22,
-            66.0 * s,
+            h * 0.20,
+            72.0 * s * pop,
             [GOLD[0], GOLD[1], GOLD[2], alpha],
-            [0.0, 0.0, 0.0, alpha * 0.85],
+            [0.0, 0.0, 0.0, alpha * 0.9],
             Align::Center,
             model.ko_banner_text,
         );
@@ -1630,15 +1797,13 @@ fn draw_fight(
         };
         let mut add_t = |x: f32, y: f32, label: &str, col: [f32; 4], control: TouchControl| {
             let r = UiRect::new(x, y, bsize, bsize);
-            list.rounded_rect(
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                bsize * 0.5,
-                [0.06, 0.09, 0.16, 0.72],
-                2.0,
-                col,
+            list.rounded_rect(r.x, r.y, r.w, r.h, 8.0, [0.04, 0.07, 0.14, 0.78], 2.2, col);
+            list.rect(
+                r.x + 6.0 * s,
+                r.y + 4.0 * s,
+                (r.w - 12.0 * s).max(0.0),
+                1.5 * s,
+                with_alpha(col, 0.45),
             );
             let font_sz = if label.len() > 4 { 14.0 * s } else { 17.0 * s };
             list.text(
@@ -1665,7 +1830,7 @@ fn draw_fight(
             col(0.0),
             top_row,
             "GRAB",
-            [0.72, 0.6, 1.0, 1.0],
+            [0.55, 0.95, 0.72, 1.0],
             TouchControl::Grab,
         );
         add_t(col(0.0), bottom_row, "DROP", MUTED, TouchControl::Down);
@@ -1691,25 +1856,45 @@ fn draw_fight(
 fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
     let w = model.width;
     let h = model.height;
-    list.rect(0.0, 0.0, w, h, [0.01, 0.015, 0.03, 0.72]);
-    let mw = 360.0 * s;
-    let mh = 446.0 * s;
+    list.rect(0.0, 0.0, w, h, [0.0, 0.01, 0.03, 0.78]);
+    // Letterbox for pause drama.
+    list.rect(0.0, 0.0, w, 36.0 * s, [0.0, 0.0, 0.0, 0.88]);
+    list.rect(0.0, h - 36.0 * s, w, 36.0 * s, [0.0, 0.0, 0.0, 0.88]);
+    let mw = 380.0 * s;
+    let mh = 460.0 * s;
     let mx = (w - mw) * 0.5;
     let my = (h - mh) * 0.5;
-    list.gradient_rect(mx, my, mw, mh, 18.0, PANEL_BG, PANEL_DARK, 2.0, GOLD);
+    arena_panel(
+        list,
+        mx,
+        my,
+        mw,
+        mh,
+        with_alpha(GOLD, 0.55 + pulse(model.time, 2.2) * 0.35),
+        s,
+    );
     list.text_shadow(
         w * 0.5,
-        my + 24.0 * s,
-        32.0 * s,
-        WHITE,
+        my + 22.0 * s,
+        36.0 * s,
+        GOLD,
         SHADOW,
         Align::Center,
         "PAUSED",
     );
+    title_rule(
+        list,
+        mx + 48.0 * s,
+        my + 62.0 * s,
+        mw - 96.0 * s,
+        P1_COL,
+        model.time,
+        s,
+    );
 
     let bw = mw - 56.0 * s;
     let bx = mx + 28.0 * s;
-    let mut by = my + 84.0 * s;
+    let mut by = my + 88.0 * s;
     let sound_label = if model.muted {
         "SOUND:  OFF  (M)"
     } else {
@@ -1745,31 +1930,22 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
     let win_col = if winner_idx == 0 { P1_COL } else { P2_COL };
     let win_spec = &model.fighters[winner_idx].spec;
 
-    list.gradient_rect(
+    list.rect(0.0, 0.0, w, 28.0 * s, [0.0, 0.0, 0.0, 0.85]);
+    arena_panel(
+        list,
         w * 0.05,
-        24.0 * s,
+        20.0 * s,
         w * 0.90,
-        90.0 * s,
-        16.0,
-        [0.03, 0.04, 0.09, 0.86],
-        [0.02, 0.025, 0.06, 0.80],
-        2.0,
-        win_col,
+        100.0 * s,
+        with_alpha(win_col, 0.5 + pulse(model.time, 3.0) * 0.45),
+        s,
     );
     list.text_shadow(
         w * 0.5,
-        36.0 * s,
-        44.0 * s,
-        GOLD,
-        SHADOW,
-        Align::Center,
-        &format!("{}  WINS!", win_spec.name),
-    );
-    list.text(
-        w * 0.5,
-        86.0 * s,
-        16.0 * s,
+        32.0 * s,
+        22.0 * s,
         win_col,
+        SHADOW,
         Align::Center,
         if winner_idx == 0 {
             "PLAYER 1 VICTORY"
@@ -1778,6 +1954,24 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         } else {
             "PLAYER 2 VICTORY"
         },
+    );
+    list.text_shadow(
+        w * 0.5,
+        56.0 * s,
+        48.0 * s,
+        GOLD,
+        SHADOW,
+        Align::Center,
+        &format!("{}  WINS!", win_spec.name.to_uppercase()),
+    );
+    title_rule(
+        list,
+        w * 0.5 - 90.0 * s,
+        108.0 * s,
+        180.0 * s,
+        GOLD,
+        model.time,
+        s,
     );
 
     // Match Stats Panel on left side so right/center shows winner doing victory animation!
@@ -1795,16 +1989,14 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         140.0 * s
     };
     let sh = 270.0 * s;
-    list.gradient_rect(
+    arena_panel(
+        list,
         sx,
         sy,
         sw,
         sh,
-        16.0,
-        PANEL_BG,
-        PANEL_DARK,
-        2.0,
-        [0.4, 0.55, 0.85, 0.5],
+        with_alpha([0.55, 0.75, 1.0, 1.0], 0.55),
+        s,
     );
     list.text(
         sx + 20.0 * s,
@@ -1935,7 +2127,7 @@ fn draw_controls_modal(
     };
     let mx = (w - mw) * 0.5;
     let my = (h - mh) * 0.5;
-    list.gradient_rect(mx, my, mw, mh, 18.0, PANEL_BG, PANEL_DARK, 2.0, P1_COL);
+    arena_panel(list, mx, my, mw, mh, with_alpha(P1_COL, 0.7), s);
     list.text_shadow(
         w * 0.5,
         my + 22.0 * s,

@@ -270,10 +270,11 @@ impl MoveKind {
             };
         }
         match self {
+            // Jab length matches the Mixamo "Boxing Jab Cross" clip (~0.5s).
             MoveKind::Jab => MoveData {
-                startup: 0.06,
-                active: 0.12,
-                duration: 0.34,
+                startup: 0.07,
+                active: 0.16,
+                duration: 0.52,
                 damage: 6.5,
                 base_kb: 4.5,
                 kb_scale: 0.048,
@@ -341,9 +342,9 @@ impl MoveKind {
                 hitlag: 0.14,
             },
             MoveKind::Grab => MoveData {
-                startup: 0.10,
-                active: 0.10,
-                duration: 0.42,
+                startup: 0.08,
+                active: 0.22,
+                duration: 0.52,
                 damage: 0.0,
                 base_kb: 0.0,
                 kb_scale: 0.0,
@@ -438,6 +439,7 @@ pub struct Clips {
     pub double_jump: HumanoidClip,
     pub fall: HumanoidClip,
     pub land: HumanoidClip,
+    pub crouch: HumanoidClip,
     pub jab: HumanoidClip,
     pub smash: HumanoidClip,
     pub nair: HumanoidClip,
@@ -564,6 +566,8 @@ pub struct Fighter {
     pub grabbed_timer: f32,
     pub grab_throw: Option<ThrowDir>,
     pub grab_pummel: bool,
+    /// Brief visual pulse on the grabber's arm after a pummel.
+    pummel_anim: f32,
     /// Projectile to launch this step; consumed by the match loop.
     pub pending_projectile: Option<ProjectileSpec>,
     /// Name of the special that just started, for the HUD popup.
@@ -663,6 +667,7 @@ impl Fighter {
             grabbed_timer: 0.0,
             grab_throw: None,
             grab_pummel: false,
+            pummel_anim: 0.0,
             pending_projectile: None,
             sfx_special: None,
             sfx_grab: false,
@@ -755,6 +760,7 @@ impl Fighter {
         self.grabbed_timer = 0.0;
         self.grab_throw = None;
         self.grab_pummel = false;
+        self.pummel_anim = 0.0;
         self.pending_projectile = None;
         self.sfx_special = None;
         self.sfx_grab = false;
@@ -927,6 +933,7 @@ impl Fighter {
             if ctrl.attack && self.pummel_cd <= 0.0 {
                 self.grab_pummel = true;
                 self.pummel_cd = 0.35;
+                self.pummel_anim = 0.18;
                 self.sfx_swing = Some(false);
             }
             let facing = if self.body.face_right { 1.0 } else { -1.0 };
@@ -2097,10 +2104,12 @@ impl Fighter {
         self.holding_timer = seconds;
         self.grab_throw = None;
         self.grab_pummel = false;
+        self.pummel_anim = 0.0;
         self.pummel_cd = 0.2;
         self.sfx_grab = true;
-        self.body.velocity.x = 0.0;
+        self.body.velocity = Vec3::ZERO;
         self.action = Action::Idle;
+        self.anim_time = 0.0;
         self.hitlag = 0.05;
     }
 
@@ -2264,6 +2273,67 @@ impl Fighter {
         self.anim_time = 0.0;
     }
 
+    /// Forward clinch reach for the grab attack (no dedicated grab clip).
+    fn apply_grab_reach(pose: &mut HumanoidPose, wind: f32) {
+        let wind = wind.clamp(0.0, 1.0);
+        // Ease out to full reach mid-move, then slight settle.
+        let reach = if wind < 0.4 {
+            (wind / 0.4).clamp(0.0, 1.0)
+        } else if wind < 0.75 {
+            1.0
+        } else {
+            (1.0 - (wind - 0.75) / 0.25 * 0.25).clamp(0.75, 1.0)
+        };
+        pose.rotations[HumanBone::Spine.index()] =
+            Quat::from_rotation_y(0.10 * reach) * Quat::from_rotation_x(0.08 * reach);
+        pose.rotations[HumanBone::Chest.index()] = Quat::from_rotation_x(0.12 * reach);
+        // Both arms stretch forward for a two-hand grab.
+        pose.rotations[HumanBone::RightUpperArm.index()] = Quat::from_rotation_z(0.55 * reach)
+            * Quat::from_rotation_y(-1.15 * reach)
+            * Quat::from_rotation_x(-0.35 * reach);
+        pose.rotations[HumanBone::RightLowerArm.index()] =
+            Quat::from_rotation_y(-0.95 * reach) * Quat::from_rotation_x(-0.15 * reach);
+        pose.rotations[HumanBone::LeftUpperArm.index()] = Quat::from_rotation_z(-0.50 * reach)
+            * Quat::from_rotation_y(1.05 * reach)
+            * Quat::from_rotation_x(-0.30 * reach);
+        pose.rotations[HumanBone::LeftLowerArm.index()] =
+            Quat::from_rotation_y(0.85 * reach) * Quat::from_rotation_x(-0.12 * reach);
+    }
+
+    /// Hold clinch while pinning an opponent; `pummel` nudges a short punch.
+    fn apply_grab_hold(pose: &mut HumanoidPose, time: f32, pummel: f32) {
+        let breathe = (time * 6.0).sin() * 0.04;
+        pose.rotations[HumanBone::Spine.index()] =
+            Quat::from_rotation_y(0.08) * Quat::from_rotation_x(0.06 + breathe);
+        pose.rotations[HumanBone::Chest.index()] = Quat::from_rotation_x(0.10);
+        let wrap = 1.0;
+        pose.rotations[HumanBone::RightUpperArm.index()] = Quat::from_rotation_z(0.75 * wrap)
+            * Quat::from_rotation_y(-0.95 * wrap)
+            * Quat::from_rotation_x(-0.55 * wrap);
+        pose.rotations[HumanBone::RightLowerArm.index()] =
+            Quat::from_rotation_y(-1.25 * wrap) * Quat::from_rotation_x(0.35 * wrap);
+        pose.rotations[HumanBone::LeftUpperArm.index()] = Quat::from_rotation_z(-0.70 * wrap)
+            * Quat::from_rotation_y(0.90 * wrap)
+            * Quat::from_rotation_x(-0.50 * wrap);
+        pose.rotations[HumanBone::LeftLowerArm.index()] =
+            Quat::from_rotation_y(1.15 * wrap) * Quat::from_rotation_x(0.30 * wrap);
+        if pummel > 0.0 {
+            let p = (pummel / 0.18).clamp(0.0, 1.0);
+            pose.rotations[HumanBone::RightUpperArm.index()] = Quat::from_rotation_z(0.35)
+                * Quat::from_rotation_y(-1.35 * p)
+                * Quat::from_rotation_x(-0.8 * p);
+            pose.rotations[HumanBone::RightLowerArm.index()] =
+                Quat::from_rotation_y(-0.4) * Quat::from_rotation_x(-0.9 * p);
+        }
+    }
+
+    /// Maps move timer onto the full clip so the punch / kick finishes visually.
+    fn attack_anim_t(timer: f32, move_dur: f32, clip: &HumanoidClip) -> f32 {
+        let clip_dur = clip.duration().max(0.001);
+        let move_dur = move_dur.max(0.001);
+        (timer / move_dur).clamp(0.0, 1.0) * clip_dur
+    }
+
     fn animate(&mut self, avatar: &Avatar, clips: &Clips, dt: f32) {
         let rate = match self.action {
             Action::Walk => (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5),
@@ -2272,61 +2342,118 @@ impl Fighter {
             _ => 1.0,
         };
         self.anim_time += dt * rate;
+        self.pummel_anim = (self.pummel_anim - dt).max(0.0);
 
         let mut target = HumanoidPose::rest();
-        match self.action {
-            Action::Idle | Action::RespawnWait { .. } => {
-                clips.idle.sample(self.anim_time, &mut target)
-            }
-            Action::Walk => clips.walk.sample(self.anim_time, &mut target),
-            Action::Run => clips.run.sample(self.anim_time, &mut target),
-            Action::Jump => clips.jump.sample(self.anim_time, &mut target),
-            Action::DoubleJump => clips.double_jump.sample(self.anim_time, &mut target),
-            Action::Fall => clips.fall.sample(self.anim_time, &mut target),
-            Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
-            Action::ChargeSmash { timer } => {
-                clips
-                    .smash
-                    .sample(0.08 + (timer * 22.0).sin() * 0.012, &mut target);
-            }
-            Action::Dodge { timer, .. } => clips.dodge.sample(timer * 1.4, &mut target),
-            Action::Attack { kind, timer, .. } => match kind {
-                MoveKind::Jab => clips.jab.sample(timer, &mut target),
-                MoveKind::Smash => {
-                    let t = if self.is_dash_attack {
-                        timer * 1.35
-                    } else {
-                        timer
-                    };
-                    clips.smash.sample(t, &mut target);
+        if self.holding_timer > 0.0 {
+            clips.idle.sample(self.anim_time * 0.35, &mut target);
+            Self::apply_grab_hold(&mut target, self.anim_time, self.pummel_anim);
+        } else if self.crouching
+            && self.body.grounded
+            && matches!(
+                self.action,
+                Action::Idle | Action::Walk | Action::Land { .. }
+            )
+        {
+            // Mixamo CrouchIdle while holding down on the ground.
+            clips.crouch.sample(self.anim_time, &mut target);
+        } else {
+            match self.action {
+                Action::Idle | Action::RespawnWait { .. } => {
+                    clips.idle.sample(self.anim_time, &mut target)
                 }
-                MoveKind::UpTilt | MoveKind::Uair => clips.up_atk.sample(timer * 1.45, &mut target),
-                MoveKind::DownSweep => clips.down_atk.sample(timer * 1.45, &mut target),
-                MoveKind::Nair => clips.nair.sample(timer, &mut target),
-                MoveKind::Dair => clips.dair.sample(timer * 1.35, &mut target),
-                MoveKind::Grab => clips.jab.sample(timer * 0.8, &mut target),
-                MoveKind::SpecialN | MoveKind::SpecialS => clips.smash.sample(timer, &mut target),
-                MoveKind::SpecialU => clips.up_atk.sample(timer * 1.3, &mut target),
-                MoveKind::SpecialD => {
-                    if self.spec.kit.counters() {
-                        clips.dodge.sample(timer * 0.7, &mut target)
-                    } else {
-                        clips.nair.sample(timer * 1.3, &mut target)
+                Action::Walk => clips.walk.sample(self.anim_time, &mut target),
+                Action::Run => clips.run.sample(self.anim_time, &mut target),
+                Action::Jump => clips.jump.sample(self.anim_time, &mut target),
+                Action::DoubleJump => clips.double_jump.sample(self.anim_time, &mut target),
+                Action::Fall => clips.fall.sample(self.anim_time, &mut target),
+                Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
+                Action::ChargeSmash { timer } => {
+                    clips
+                        .smash
+                        .sample(0.08 + (timer * 22.0).sin() * 0.012, &mut target);
+                }
+                Action::Dodge { timer, .. } => {
+                    let t = Self::attack_anim_t(timer, DODGE_DURATION, &clips.dodge);
+                    clips.dodge.sample(t, &mut target);
+                }
+                Action::Attack { kind, timer, .. } => {
+                    let move_dur = kind.data_ex(self.is_dash_attack).duration;
+                    match kind {
+                        MoveKind::Jab => {
+                            // First jab plays the whole "Boxing Jab Cross" clip. Follow-ups
+                            // walk later thirds so the 3-hit chain still reads as one combo.
+                            let t = if self.jab_chain <= 1 {
+                                Self::attack_anim_t(timer, move_dur, &clips.jab)
+                            } else {
+                                let clip_dur = clips.jab.duration().max(0.001);
+                                let seg = clip_dur / JAB_COMBO_MAX.max(1) as f32;
+                                let chain = (self.jab_chain.min(JAB_COMBO_MAX) - 1) as f32;
+                                let local = (timer / move_dur).clamp(0.0, 1.0);
+                                (chain * seg + local * seg).min(clip_dur)
+                            };
+                            clips.jab.sample(t, &mut target);
+                        }
+                        MoveKind::Smash => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.smash);
+                            clips.smash.sample(t, &mut target);
+                        }
+                        MoveKind::UpTilt | MoveKind::Uair => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.up_atk);
+                            clips.up_atk.sample(t, &mut target);
+                        }
+                        MoveKind::DownSweep => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.down_atk);
+                            clips.down_atk.sample(t, &mut target);
+                        }
+                        MoveKind::Nair => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.nair);
+                            clips.nair.sample(t, &mut target);
+                        }
+                        MoveKind::Dair => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.dair);
+                            clips.dair.sample(t, &mut target);
+                        }
+                        MoveKind::Grab => {
+                            // Idle base + procedural two-hand reach (jab clip is a punch combo).
+                            clips.idle.sample(self.anim_time * 0.2, &mut target);
+                            let wind = (timer / move_dur.max(0.001)).clamp(0.0, 1.0);
+                            Self::apply_grab_reach(&mut target, wind);
+                        }
+                        MoveKind::SpecialN | MoveKind::SpecialS => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.smash);
+                            clips.smash.sample(t, &mut target);
+                        }
+                        MoveKind::SpecialU => {
+                            let t = Self::attack_anim_t(timer, move_dur, &clips.up_atk);
+                            clips.up_atk.sample(t, &mut target);
+                        }
+                        MoveKind::SpecialD => {
+                            if self.spec.kit.counters() {
+                                let t = Self::attack_anim_t(timer, move_dur, &clips.dodge);
+                                clips.dodge.sample(t, &mut target);
+                            } else {
+                                let t = Self::attack_anim_t(timer, move_dur, &clips.nair);
+                                clips.nair.sample(t, &mut target);
+                            }
+                        }
                     }
                 }
-            },
-            Action::Hitstun { .. } => clips.hitstun.sample(self.anim_time, &mut target),
-            Action::Tumble { .. } => clips.tumble.sample(self.anim_time, &mut target),
-            Action::Win => clips.win.sample(self.anim_time, &mut target),
-            Action::Defeat => clips.defeat.sample(self.anim_time, &mut target),
-        };
-        let blend = match self.action {
-            Action::Attack { .. }
-            | Action::ChargeSmash { .. }
-            | Action::Dodge { .. }
-            | Action::Hitstun { .. }
-            | Action::Tumble { .. } => 0.04,
-            _ => BLEND,
+                Action::Hitstun { .. } => clips.hitstun.sample(self.anim_time, &mut target),
+                Action::Tumble { .. } => clips.tumble.sample(self.anim_time, &mut target),
+                Action::Win => clips.win.sample(self.anim_time, &mut target),
+                Action::Defeat => clips.defeat.sample(self.anim_time, &mut target),
+            };
+        } // holding_timer else
+        let blend = if self.holding_timer > 0.0 {
+            0.03
+        } else {
+            match self.action {
+                // Snappy commit into attack poses so the full punch reads immediately.
+                Action::Attack { .. } | Action::ChargeSmash { .. } => 0.018,
+                Action::Dodge { .. } | Action::Hitstun { .. } | Action::Tumble { .. } => 0.04,
+                _ => BLEND,
+            }
         };
         let amount = if self.posed {
             1.0 - (-dt / blend).exp()
@@ -2573,15 +2700,22 @@ impl Fighter {
                 ]
             }
             MoveKind::Grab => {
-                let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.15);
-                let hand = self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 1.2 + dir * 0.9);
+                let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.1);
+                let r_hand =
+                    self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 1.15 + dir * 0.95);
+                let l_hand =
+                    self.bone_world(avatar, HumanBone::LeftHand, Vec3::Y * 1.1 + dir * 0.75);
                 [
                     Some(Capsule {
-                        a: chest,
-                        b: hand + dir * 0.35,
-                        radius: 0.34,
+                        a: chest + dir * 0.15,
+                        b: r_hand + dir * 0.42,
+                        radius: 0.40,
                     }),
-                    None,
+                    Some(Capsule {
+                        a: chest,
+                        b: l_hand + dir * 0.32,
+                        radius: 0.36,
+                    }),
                 ]
             }
             MoveKind::SpecialN => [None, None],
@@ -2687,6 +2821,7 @@ mod tests {
             double_jump: one(false),
             fall: one(false),
             land: one(false),
+            crouch: one(true),
             jab: one(false),
             smash: one(false),
             nair: one(false),
@@ -3854,6 +3989,35 @@ mod tests {
     }
 
     #[test]
+    fn grab_attack_has_a_full_reach_window() {
+        let data = MoveKind::Grab.data();
+        assert!(
+            data.active >= 0.2,
+            "grab active frames too short: {}",
+            data.active
+        );
+        assert!(
+            data.duration >= 0.5,
+            "grab recovery truncates the reach: {}",
+            data.duration
+        );
+        let mut pose = HumanoidPose::rest();
+        Fighter::apply_grab_reach(&mut pose, 0.5);
+        let arm = pose.rotations[HumanBone::RightUpperArm.index()];
+        assert!(
+            arm.angle_between(glam::Quat::IDENTITY) > 0.4,
+            "mid-grab should extend the arms"
+        );
+        let mut hold = HumanoidPose::rest();
+        Fighter::apply_grab_hold(&mut hold, 0.0, 0.0);
+        assert!(
+            hold.rotations[HumanBone::LeftUpperArm.index()].angle_between(glam::Quat::IDENTITY)
+                > 0.35,
+            "grab hold should clinch both arms"
+        );
+    }
+
+    #[test]
     fn grab_beats_shield_and_holds() {
         let ([mut att, mut def], stage, avatar) = duel(Kit::Blade, 0.65);
         def.shielding = true;
@@ -4033,6 +4197,31 @@ mod tests {
         );
         assert_eq!(f.jab_chain, 3);
         assert!(f.jab_finisher_mult() > 1.2);
+    }
+
+    #[test]
+    fn jab_move_lasts_long_enough_for_the_full_clip() {
+        let dur = MoveKind::Jab.data().duration;
+        assert!(
+            dur >= 0.48,
+            "jab duration {dur} truncates the 0.5s boxing jab clip"
+        );
+        // attack_anim_t must reach the end of a 0.5s clip when the move ends.
+        let clip = HumanoidClip {
+            name: "jab".into(),
+            fps: 30.0,
+            rotations: vec![None; HumanBone::COUNT],
+            hips: vec![Vec3::Y; 16],
+            looping: false,
+        };
+        assert!((clip.duration() - 0.5).abs() < 0.001);
+        let t0 = Fighter::attack_anim_t(0.0, dur, &clip);
+        let t1 = Fighter::attack_anim_t(dur, dur, &clip);
+        assert_eq!(t0, 0.0);
+        assert!(
+            (t1 - clip.duration()).abs() < 0.001,
+            "end of jab should sample end of clip, got {t1}"
+        );
     }
 
     #[test]

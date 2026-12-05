@@ -67,6 +67,12 @@ fn main() -> Result<()> {
             range: Some((0.0, 0.42)),
         },
         ClipSpec {
+            out_name: "crouch",
+            src: "fw:CrouchIdle.fbx",
+            looping: true,
+            range: None,
+        },
+        ClipSpec {
             out_name: "jab",
             src: "vr:Boxing Jab Cross Combo.fbx",
             looping: false,
