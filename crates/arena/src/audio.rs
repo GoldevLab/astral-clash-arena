@@ -484,6 +484,37 @@ mod imp {
             }
         }
 
+        /// Perfect shield: a bright two-note bell over a short glassy click.
+        pub fn play_parry(&mut self) {
+            let Some((ctx, noise)) = self.ensure_ctx() else {
+                return;
+            };
+            let t = ctx.current_time();
+            tone(ctx, OscillatorType::Sine, 1568.0, 1568.0, t, 0.26, 0.13);
+            tone(
+                ctx,
+                OscillatorType::Sine,
+                2349.0,
+                2349.0,
+                t + 0.045,
+                0.30,
+                0.11,
+            );
+            tone(ctx, OscillatorType::Triangle, 784.0, 1568.0, t, 0.08, 0.07);
+            if let Some(buf) = noise {
+                noise_burst(
+                    ctx,
+                    buf,
+                    BiquadFilterType::Highpass,
+                    5200.0,
+                    2600.0,
+                    t,
+                    0.05,
+                    0.09,
+                );
+            }
+        }
+
         pub fn play_tech(&mut self) {
             let Some((ctx, noise)) = self.ensure_ctx() else {
                 return;
@@ -1018,6 +1049,7 @@ mod imp {
         pub fn play_grab(&mut self) {}
         pub fn play_throw(&mut self) {}
         pub fn play_shield(&mut self, _broke: bool) {}
+        pub fn play_parry(&mut self) {}
         pub fn play_tech(&mut self) {}
         pub fn play_charge(&mut self) {}
         pub fn play_lethal_hit(&mut self) {}

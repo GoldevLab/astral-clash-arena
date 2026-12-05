@@ -105,6 +105,55 @@ fn save_png(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture,
     w.write_image_data(&rgba).unwrap();
 }
 
+/// Displays faster than 60 Hz render frames that run no simulation step. A press that
+/// lands on one of those frames must still reach the fighter on the next step.
+#[test]
+fn presses_survive_render_frames_without_a_sim_step() {
+    use arena::fighter::Action;
+    use winit::keyboard::KeyCode;
+
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let stage = StageGeometry::default();
+    let scene = build_epic_stage(&stage);
+    let mut engine = pollster::block_on(Engine::new(&device, WIDTH, HEIGHT, TARGET_FORMAT, &scene))
+        .expect("engine builds");
+    let mut progress = |_: f32, _: &str| {};
+    let assets = pollster::block_on(load_all_assets(None, None, &mut progress))
+        .expect("load all arena assets");
+    let mut world =
+        ArenaWorld::build(&mut engine, &device, &queue, stage, assets).expect("build arena world");
+    world.mode = MatchMode::Training;
+    world.begin_match(&mut engine, &device, &queue, true);
+
+    // A 240 Hz display: three render frames out of four run no simulation step.
+    let dt = 1.0 / 240.0;
+    let presses = 16;
+    let mut registered = 0;
+    for press in 0..presses {
+        // Let the previous jab finish, and shift the phase against the 60 Hz step each time.
+        for _ in 0..(200 + press) {
+            world.step_frame(&mut engine, &device, &queue, dt, WIDTH, HEIGHT);
+        }
+        assert!(
+            !matches!(world.fighters[0].action, Action::Attack { .. }),
+            "fighter is idle before press {press}"
+        );
+        world.just_pressed_keys.insert(KeyCode::KeyQ);
+        let mut attacked = false;
+        for _ in 0..8 {
+            world.step_frame(&mut engine, &device, &queue, dt, WIDTH, HEIGHT);
+            attacked |= matches!(world.fighters[0].action, Action::Attack { .. });
+        }
+        registered += attacked as u32;
+    }
+    assert_eq!(
+        registered, presses as u32,
+        "every attack press must register at 240 Hz"
+    );
+}
+
 #[test]
 fn render_all_arena_screens() {
     let Some((device, queue)) = gpu() else {
@@ -132,6 +181,15 @@ fn render_all_arena_screens() {
         engine.render(&device, &queue, &frame, &view);
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_title.png"));
+
+    // 1b. Controls & moveset sheet over the title.
+    world.show_controls = true;
+    for _ in 0..2 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(&device, &queue, &tex, &out_dir.join("arena_controls.png"));
+    world.show_controls = false;
 
     // 2. Fighter Select screen (shows all 4 VRM portraits + stats + stage rule).
     world.apply_action(UiAction::OpenSelect, &mut engine, &device, &queue);
@@ -216,6 +274,16 @@ fn render_all_arena_screens() {
         engine.render(&device, &queue, &frame, &view);
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_fight.png"));
+
+    // 3a. Touch pad over the fight HUD: every move has a button.
+    world.show_touch_pad = true;
+    for _ in 0..2 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    assert_eq!(world.touch_buttons.len(), 8);
+    save_png(&device, &queue, &tex, &out_dir.join("arena_touch.png"));
+    world.show_touch_pad = false;
 
     // 3b. Per-fighter effects side by side: hit, projectile, ring and ko flair for each kit.
     for _ in 0..60 {

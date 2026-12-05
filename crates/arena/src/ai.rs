@@ -1,7 +1,12 @@
-//! Responsive CPU opponent AI with off-stage recovery, platform chasing, and attack mixups.
+//! Responsive CPU opponent AI: off-stage recovery, platform chasing, attack mixups,
+//! shielding and punishing, throw choice, launch steering (DI) and ground techs.
 
-use crate::fighter::{Action, Fighter, Input};
-use crate::stage::StageGeometry;
+use glam::{Vec2, Vec3};
+
+use crate::combat::launch_margin;
+use crate::fighter::{di_bend, Action, Fighter, Input, MoveKind};
+use crate::specials::GRAB_HOLD;
+use crate::stage::{Platform, StageGeometry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Difficulty {
@@ -28,9 +33,30 @@ impl Difficulty {
     }
 }
 
+/// How the CPU deals with one stretch of hitstun, decided once when it starts so the
+/// difficulty odds are per hit and not per frame.
+#[derive(Clone, Copy, Debug)]
+struct StunPlan {
+    /// Tech the landing instead of bouncing.
+    tech: bool,
+    /// Steer the launch away from the blast zone.
+    di: bool,
+}
+
 pub struct CpuBrain {
     cooldown: f32,
     jump_cooldown: f32,
+    /// Seconds left holding the jump button, so a jump comes out as a full hop.
+    jump_hold: f32,
+    /// The next jump is released at once, for a short hop.
+    hop_short: bool,
+    /// Seconds left holding the shield up.
+    shield_hold: f32,
+    /// Strike back as soon as the shield comes down.
+    punish: bool,
+    /// Opponent swing already reacted to, so each attack is judged once.
+    seen_swing: u32,
+    stun_plan: Option<StunPlan>,
     rng: u32,
 }
 
@@ -45,8 +71,44 @@ impl CpuBrain {
         Self {
             cooldown: 0.0,
             jump_cooldown: 0.0,
+            jump_hold: 0.0,
+            hop_short: false,
+            shield_hold: 0.0,
+            punish: false,
+            seen_swing: 0,
+            stun_plan: None,
             rng: 0x1357_9BDF,
         }
+    }
+
+    /// A brain whose random choices follow `seed`, so two CPUs do not mirror each other.
+    pub fn with_seed(seed: u32) -> Self {
+        Self {
+            // Xorshift never leaves zero.
+            rng: seed.max(1),
+            ..Self::new()
+        }
+    }
+
+    fn tick(&mut self, dt: f32) {
+        self.cooldown = (self.cooldown - dt).max(0.0);
+        self.jump_cooldown = (self.jump_cooldown - dt).max(0.0);
+        self.jump_hold = (self.jump_hold - dt).max(0.0);
+        self.shield_hold = (self.shield_hold - dt).max(0.0);
+    }
+
+    /// Holds the jump button after a jump press so it is a full hop, unless a short hop
+    /// was asked for.
+    fn hold_jump(&mut self, mut input: Input) -> Input {
+        if input.jump {
+            self.jump_hold = if std::mem::take(&mut self.hop_short) {
+                0.0
+            } else {
+                0.25
+            };
+        }
+        input.jump_held = self.jump_hold > 0.0;
+        input
     }
 
     fn rand01(&mut self) -> f32 {
@@ -66,63 +128,178 @@ impl CpuBrain {
         diff: Difficulty,
         dt: f32,
     ) -> Input {
-        self.cooldown = (self.cooldown - dt).max(0.0);
-        self.jump_cooldown = (self.jump_cooldown - dt).max(0.0);
+        self.tick(dt);
+        let input = self.think(me, foe, stage, diff);
+        self.hold_jump(input)
+    }
 
-        if !me.is_alive() || matches!(me.action, Action::Hitstun { .. } | Action::Tumble { .. }) {
+    /// Hitstun: steer the launch while the hit freezes, drift back toward the stage, and
+    /// tech the landing.
+    fn react_in_stun(&mut self, me: &Fighter, stage: &StageGeometry, diff: Difficulty) -> Input {
+        let plan = match self.stun_plan {
+            Some(plan) => plan,
+            None => {
+                let (tech_p, di_p) = match diff {
+                    Difficulty::Chill => (0.0, 0.0),
+                    Difficulty::Normal => (0.35, 0.4),
+                    Difficulty::Rival => (0.85, 0.9),
+                };
+                let plan = StunPlan {
+                    tech: self.rand01() < tech_p,
+                    di: self.rand01() < di_p,
+                };
+                self.stun_plan = Some(plan);
+                plan
+            }
+        };
+        let mut input = Input::default();
+        let pos = me.body.position;
+        let vel = me.body.velocity;
+        let floor = stage.main_floor;
+        let centre = (floor.min_x + floor.max_x) * 0.5;
+        let to_centre = if pos.x >= centre { -1.0 } else { 1.0 };
+
+        if me.hitlag > 0.0 {
+            if plan.di && me.grabbed_timer <= 0.0 {
+                let stick = safest_di(me, stage);
+                input.move_x = stick.x;
+                input.up = stick.y > 0.0;
+                input.down = stick.y < 0.0;
+            }
+            return input;
+        }
+        if me.body.grounded {
+            return input;
+        }
+        if plan.tech && me.wall_contact.is_some() {
+            input.dodge = true;
+        } else if plan.tech && vel.y < -2.0 && near_landing(pos, stage) {
+            input.dodge = true;
+            input.move_x = to_centre;
+        } else if plan.di && (pos.x < floor.min_x || pos.x > floor.max_x) {
+            input.move_x = to_centre;
+        }
+        input
+    }
+
+    /// Holding the opponent: pummel longer the more damaged they are, then pick a throw.
+    fn throw(
+        &mut self,
+        me: &Fighter,
+        foe: &Fighter,
+        stage: &StageGeometry,
+        diff: Difficulty,
+    ) -> Input {
+        let mut input = Input::default();
+        let pummel_time = 0.3 + (foe.percent / 150.0).min(1.0) * 0.7;
+        if me.holding_timer > GRAB_HOLD - pummel_time {
+            input.attack = true;
+            return input;
+        }
+        let floor = stage.main_floor;
+        let centre = (floor.min_x + floor.max_x) * 0.5;
+        let half = (floor.max_x - floor.min_x) * 0.5;
+        let pos = me.body.position;
+        let edge_side = if pos.x >= centre { 1.0 } else { -1.0 };
+        let near_edge = (pos.x - centre).abs() > half * 0.5;
+        if diff == Difficulty::Chill {
+            input.move_x = if me.body.face_right { 1.0 } else { -1.0 };
+        } else if foe.percent >= 110.0 && !near_edge {
+            // Mid-stage at kill percent: straight up through the ceiling.
+            input.up = true;
+        } else if foe.percent < 40.0 && !near_edge {
+            // Low percent: slam down to keep them close for a follow-up.
+            input.down = true;
+        } else {
+            // Otherwise toward the nearer edge, forward or back.
+            input.move_x = edge_side;
+        }
+        input
+    }
+
+    fn think(
+        &mut self,
+        me: &Fighter,
+        foe: &Fighter,
+        stage: &StageGeometry,
+        diff: Difficulty,
+    ) -> Input {
+        if !me.is_alive() {
+            self.stun_plan = None;
+            self.shield_hold = 0.0;
+            self.punish = false;
             return Input::default();
         }
+        if me.grabbed_timer > 0.0 {
+            self.shield_hold = 0.0;
+            self.punish = false;
+            let mut input = Input::default();
+            let mash_p = match diff {
+                Difficulty::Chill => 0.12,
+                Difficulty::Normal => 0.32,
+                Difficulty::Rival => 0.55,
+            };
+            if self.rand01() < mash_p {
+                input.attack = true;
+                if self.rand01() < 0.55 {
+                    input.jump = true;
+                }
+                if self.rand01() < 0.4 {
+                    input.dodge = true;
+                }
+            }
+            return input;
+        }
+        if matches!(me.action, Action::Hitstun { .. } | Action::Tumble { .. }) {
+            self.shield_hold = 0.0;
+            self.punish = false;
+            return self.react_in_stun(me, stage, diff);
+        }
+        self.stun_plan = None;
 
         let mut input = Input::default();
         let pos = me.body.position;
         let floor = stage.main_floor;
 
-        // Holding the opponent: pummel for a moment, then throw forward.
         if me.holding_timer > 0.0 {
-            if me.holding_timer < 2.0 {
-                input.move_x = if me.body.face_right { 1.0 } else { -1.0 };
-            } else {
-                input.attack = true;
-            }
-            return input;
-        }
-
-        // Ukemi / Tech when tumbling into the ground or a platform on Normal/Rival.
-        if matches!(me.action, Action::Tumble { .. })
-            && me.body.velocity.y < -2.0
-            && (pos.y < 0.65
-                || stage
-                    .platforms
-                    .iter()
-                    .any(|p| pos.x >= p.min_x && pos.x <= p.max_x && (pos.y - p.y).abs() < 0.65))
-        {
-            let tech_p = match diff {
-                Difficulty::Chill => 0.0,
-                Difficulty::Normal => 0.35,
-                Difficulty::Rival => 0.85,
-            };
-            if self.rand01() < tech_p {
-                input.dodge = true;
-                input.move_x = if pos.x > 0.0 { -1.0 } else { 1.0 };
-                return input;
-            }
+            return self.throw(me, foe, stage, diff);
         }
 
         // 1. Off-stage recovery priority!
         if pos.x < floor.min_x + 0.4 || pos.x > floor.max_x - 0.4 {
+            self.shield_hold = 0.0;
+            self.punish = false;
             input.move_x = if pos.x < 0.0 { 1.0 } else { -1.0 };
-            if pos.y < 1.2 && me.body.velocity.y < 1.0 && self.jump_cooldown <= 0.0 {
+            if me.body.grounded {
+                // Standing on the lip: walk back in. On a lower rock shelf under the
+                // deck (Island), jump so we do not soft-lock against the hull wall.
+                if pos.y < floor.y - 0.35 && self.jump_cooldown <= 0.0 {
+                    input.jump = true;
+                    self.jump_cooldown = 0.28;
+                }
+                return input;
+            }
+            let sinking = me.body.velocity.y < -1.0;
+            if me.wall_contact.is_some() && me.can_wall_jump() && self.jump_cooldown <= 0.0 {
+                input.jump = true;
+                self.jump_cooldown = 0.2;
+            } else if pos.y < 1.2
+                && me.body.velocity.y < 1.0
+                && me.body.air_jumps > 0
+                && self.jump_cooldown <= 0.0
+            {
                 input.jump = true;
                 self.jump_cooldown = 0.28;
-            }
-            // Out of jumps and sinking: use the up special to get back (once per airtime).
-            if pos.y < -0.4
-                && me.body.velocity.y < -1.0
-                && me.body.air_jumps == 0
-                && me.can_up_special()
-            {
-                input.special = true;
-                input.up = true;
+            } else if pos.y < -0.4 && sinking && me.body.air_jumps == 0 {
+                if me.can_up_special() {
+                    // Out of jumps: the up special gets back (once per airtime).
+                    input.special = true;
+                    input.up = true;
+                } else if me.body.air_dodges > 0 && pos.y < -0.9 {
+                    // Nothing else left: an upward air dodge buys the last bit of height.
+                    input.dodge = true;
+                    input.up = true;
+                }
             }
             return input;
         }
@@ -154,11 +331,12 @@ impl CpuBrain {
                     input.move_x = foe_dx.signum();
                     input.attack = true;
                     self.cooldown = 0.22;
-                } else if foe_dx.abs() < 3.2 && foe_dy.abs() < 1.8 && me.body.grounded {
-                    // Side special off the ledge to catch recovering foes.
+                } else if foe_dx.abs() < 7.5 && foe_dy.abs() < 1.1 && me.body.grounded {
+                    // Shoot at the recovering opponent from the ledge. Dashing out after
+                    // them carries past the point of return, so the CPU stays on stage.
                     input.special = true;
-                    input.move_x = foe_dx.signum();
-                    self.cooldown = 0.7;
+                    input.move_x = foe_dx.signum() * 0.2;
+                    self.cooldown = 0.9;
                 }
             }
             return input;
@@ -167,6 +345,76 @@ impl CpuBrain {
         let dx = foe.body.position.x - pos.x;
         let dy = foe.body.position.y - pos.y;
         let dist_x = dx.abs();
+
+        // Getup mixup after a missed tech.
+        if me.getup_land && matches!(me.action, Action::Land { .. }) {
+            let r = self.rand01();
+            match diff {
+                Difficulty::Chill => {
+                    if r < 0.35 {
+                        input.attack = true;
+                    }
+                }
+                Difficulty::Normal => {
+                    if r < 0.45 {
+                        input.attack = true;
+                    } else if r < 0.75 {
+                        input.dodge = true;
+                        input.move_x = dx.signum();
+                    }
+                }
+                Difficulty::Rival => {
+                    if r < 0.35 {
+                        input.attack = true;
+                    } else {
+                        input.dodge = true;
+                        input.move_x = if r < 0.7 { dx.signum() } else { -dx.signum() };
+                    }
+                }
+            }
+            return input;
+        }
+
+        // Crouch-cancel: hold down when a light hit is coming and we are not shielding.
+        if me.body.grounded
+            && !me.is_shielding()
+            && matches!(foe.action, Action::Attack { kind, .. } if kind == MoveKind::Jab || kind == MoveKind::DownSweep || kind == MoveKind::Nair)
+            && dist_x < 1.8
+            && dy.abs() < 1.0
+        {
+            let p = match diff {
+                Difficulty::Chill => 0.0,
+                Difficulty::Normal => 0.22,
+                Difficulty::Rival => 0.55,
+            };
+            if self.rand01() < p {
+                input.down = true;
+                input.move_x = 0.0;
+                return input;
+            }
+        }
+
+        // Shield up: hold it through the attack, then strike back while they recover.
+        if self.shield_hold > 0.0 && me.body.grounded {
+            input.shield = true;
+            return input;
+        }
+        if std::mem::take(&mut self.punish)
+            && me.body.grounded
+            && dist_x < 1.5
+            && dy.abs() < 1.0
+            && self.cooldown <= 0.0
+        {
+            input.move_x = dx.signum() * 0.2;
+            if self.rand01() < 0.45 {
+                input.grab = true;
+            } else {
+                input.attack = true;
+                input.down = foe.percent < 60.0;
+            }
+            self.cooldown = 0.4;
+            return input;
+        }
 
         // 2. Chase & spacing.
         let aggro = match diff {
@@ -180,10 +428,31 @@ impl CpuBrain {
             input.move_x = dx.signum() * 0.4;
         }
 
-        // Jump up if opponent is on a higher platform (respecting stages with 0, 2, or 3 platforms).
+        // Height. A ground jump alone does not reach a platform, so the climb is jump, then
+        // double jump at the top of the rise, by way of a lower platform when the opponent
+        // stands higher than both jumps reach.
         let plat_above = stage.platforms.iter().any(|p| {
             p.y > pos.y + 0.4 && (foe.body.position.x >= p.min_x && foe.body.position.x <= p.max_x)
         });
+        let foe_settled = foe.body.grounded && foe.body.on_platform;
+        let step = if me.body.grounded && foe_settled && dy > CLIMB_REACH {
+            stepping_platform(pos, foe.body.position, stage)
+        } else {
+            None
+        };
+        if let Some(step) = step {
+            let under = pos.x.clamp(step.min_x + 0.5, step.max_x - 0.5);
+            if (under - pos.x).abs() > 0.25 {
+                input.move_x = (under - pos.x).signum() * aggro;
+            } else {
+                input.move_x = 0.0;
+                if self.jump_cooldown <= 0.0 {
+                    input.jump = true;
+                    self.jump_cooldown = 0.3;
+                }
+            }
+            return input;
+        }
         if (dy > 1.3 || plat_above && dy > 0.8)
             && me.body.grounded
             && self.jump_cooldown <= 0.0
@@ -191,26 +460,74 @@ impl CpuBrain {
         {
             input.jump = true;
             self.jump_cooldown = 0.45;
+        } else if !me.body.grounded
+            && dy > 1.0
+            && me.body.air_jumps > 0
+            && me.body.velocity.y < 1.5
+            && me.body.velocity.y > -6.0
+            && self.jump_cooldown <= 0.0
+            && (foe_settled || dist_x < 2.2)
+        {
+            input.jump = true;
+            self.jump_cooldown = 0.3;
         } else if !me.body.grounded && dy < -1.4 && me.body.velocity.y < 0.0 {
             input.down = true;
+        } else if me.body.grounded
+            && me.body.on_platform
+            && dy < -1.2
+            && foe.body.grounded
+            && self.cooldown <= 0.0
+            && self.rand01() < 0.08
+        {
+            // Opponent is on the floor below: drop through instead of waiting up here.
+            input.down = true;
+            return input;
         }
 
-        // 3. Dodge incoming close-range attacks on Normal/Rival or strike when in range.
-        let dodge_chance = match diff {
-            Difficulty::Chill => 0.04,
-            Difficulty::Normal => 0.16,
-            Difficulty::Rival => 0.32,
-        };
-        if matches!(foe.action, Action::Attack { .. })
-            && dist_x < 1.9
-            && dy.abs() < 1.3
-            && self.cooldown <= 0.0
-            && self.rand01() < dodge_chance
+        // 3. React once to each incoming attack: dodge it, shield it, or eat it.
+        if let Action::Attack {
+            kind,
+            timer,
+            swing_id,
+        } = foe.action
         {
-            input.dodge = true;
-            input.move_x = -dx.signum();
-            self.cooldown = 0.48;
-            return input;
+            let foe_faces_me = (dx < 0.0) == foe.body.face_right;
+            let shot = kind == MoveKind::SpecialN && foe_faces_me && dist_x < 9.0;
+            let melee = kind != MoveKind::SpecialN && dist_x < 1.9;
+            if swing_id != self.seen_swing
+                && (melee || shot)
+                && dy.abs() < 1.3
+                && self.cooldown <= 0.0
+            {
+                self.seen_swing = swing_id;
+                let (dodge_p, shield_p, punish_p) = match diff {
+                    Difficulty::Chill => (0.08, 0.06, 0.0),
+                    Difficulty::Normal => (0.22, 0.2, 0.4),
+                    Difficulty::Rival => (0.3, 0.38, 0.8),
+                };
+                let r = self.rand01();
+                if r < dodge_p && melee {
+                    input.dodge = true;
+                    input.move_x = -dx.signum();
+                    self.cooldown = 0.48;
+                    return input;
+                }
+                // A shield does not stop a grab, so it is only raised against strikes.
+                if r < dodge_p + shield_p && me.body.grounded && kind != MoveKind::Grab {
+                    let data = kind.data();
+                    let until_over = if shot {
+                        let speed = foe.spec.kit.projectile().speed.max(1.0);
+                        (data.startup - timer).max(0.0) + dist_x / speed
+                    } else {
+                        data.startup + data.active - timer
+                    };
+                    self.shield_hold = (until_over + 0.08).clamp(0.14, 0.9);
+                    self.punish = melee && self.rand01() < punish_p;
+                    self.cooldown = 0.2;
+                    input.shield = true;
+                    return input;
+                }
+            }
         }
 
         // Specials and grabs: zone with projectiles, dash in with side-B, counter or burst,
@@ -222,7 +539,12 @@ impl CpuBrain {
                 Difficulty::Rival => 0.028,
             };
             // Mid-range dash special to close space.
-            if dist_x > 1.8 && dist_x < 4.8 && dy.abs() < 1.1 && self.rand01() < spec_chance * 1.4 {
+            if dist_x > 1.8
+                && dist_x < 4.8
+                && dy.abs() < 1.1
+                && dash_stays_on_stage(me, dx.signum(), stage)
+                && self.rand01() < spec_chance * 1.4
+            {
                 input.special = true;
                 input.move_x = dx.signum();
                 self.cooldown = 0.85;
@@ -272,7 +594,9 @@ impl CpuBrain {
             } else if dist_x < 1.45 {
                 let r = self.rand01();
                 if r < 0.18 && self.jump_cooldown <= 0.0 {
+                    // Short hop into an aerial keeps the pressure low to the ground.
                     input.jump = true;
+                    self.hop_short = diff != Difficulty::Chill && self.rand01() < 0.6;
                     self.jump_cooldown = 0.4;
                 } else if dy > 0.45 && r < 0.48 {
                     input.up = true;
@@ -283,24 +607,52 @@ impl CpuBrain {
                     input.attack = true;
                     self.cooldown = strike_rate;
                 } else {
+                    // Keep run speed into a dash attack (tap A) instead of charging a smash.
+                    let running = me.body.velocity.x.abs() > 2.2;
                     input.move_x = dx.signum()
-                        * if foe.percent > 65.0 || r < 0.85 {
+                        * if running || foe.percent > 65.0 || r < 0.85 {
                             1.0
                         } else {
                             0.0
                         };
                     input.attack = true;
+                    input.attack_held = !running && foe.percent > 70.0 && r > 0.9;
                     self.cooldown = strike_rate;
                 }
             }
         }
+
+        // L-cancel: tap dodge just before an aerial lands so the lag is cut in half.
+        if !me.body.grounded
+            && matches!(
+                me.action,
+                Action::Attack { kind, .. } if kind.aerial_landing_lag().is_some()
+            )
+            && me.body.velocity.y < -1.5
+            && near_landing(pos, stage)
+        {
+            let p = match diff {
+                Difficulty::Chill => 0.0,
+                Difficulty::Normal => 0.28,
+                Difficulty::Rival => 0.72,
+            };
+            if self.rand01() < p {
+                input.dodge = true;
+            }
+        }
+
         input
     }
 
     /// Passive Training-mode dummy: recovers safely if knocked off-stage and drifts back
     /// to `(2.2, 0)` without attacking so the player can test combos and spacing freely.
     pub fn decide_training(&mut self, me: &Fighter, stage: &StageGeometry, dt: f32) -> Input {
-        self.jump_cooldown = (self.jump_cooldown - dt).max(0.0);
+        self.tick(dt);
+        let input = self.think_training(me, stage);
+        self.hold_jump(input)
+    }
+
+    fn think_training(&mut self, me: &Fighter, stage: &StageGeometry) -> Input {
         if !me.is_alive() || matches!(me.action, Action::Hitstun { .. } | Action::Tumble { .. }) {
             return Input::default();
         }
@@ -321,4 +673,78 @@ impl CpuBrain {
         }
         input
     }
+}
+
+/// Stick direction to hold through the hit freeze: the one whose bent launch stays furthest
+/// from every blast zone. Neutral unless steering buys real distance.
+fn safest_di(me: &Fighter, stage: &StageGeometry) -> Vec2 {
+    let stun = match me.action {
+        Action::Hitstun { timer } | Action::Tumble { timer } => timer,
+        _ => return Vec2::ZERO,
+    };
+    let margin = |stick: Vec2| {
+        launch_margin(
+            me.body.position,
+            di_bend(me.body.velocity, stick),
+            stun,
+            me.spec.air_accel,
+            stage,
+        )
+    };
+    let mut best = (Vec2::ZERO, margin(Vec2::ZERO));
+    for x in [-1.0, 0.0, 1.0] {
+        for y in [-1.0, 0.0, 1.0] {
+            let stick = Vec2::new(x, y);
+            let m = margin(stick);
+            // Any steer that survives beats one that does not, however narrowly.
+            if m > best.1 + 0.3 || (best.1 <= 0.0 && m > 0.0) {
+                best = (stick, m);
+            }
+        }
+    }
+    best.0
+}
+
+/// Whether a side special toward `dir` ends over the main floor. The dash keeps its speed
+/// whether or not it connects, and one that leaves the stage ends too low to recover from.
+fn dash_stays_on_stage(me: &Fighter, dir: f32, stage: &StageGeometry) -> bool {
+    let data = MoveKind::SpecialS.data();
+    // Full speed through startup and the active frames, then it bleeds off.
+    let reach = me.spec.kit.dash_speed() * (data.startup + data.active + 0.12);
+    let end = me.body.position.x + dir * reach;
+    end > stage.main_floor.min_x + 0.6 && end < stage.main_floor.max_x - 0.6
+}
+
+/// Height above the CPU's feet that a ground jump plus a double jump still gets it to.
+const CLIMB_REACH: f32 = 2.7;
+
+/// Platform to climb first when the opponent stands higher than `CLIMB_REACH`: the nearest
+/// one that is above `pos` and below the opponent.
+fn stepping_platform(pos: Vec3, foe: Vec3, stage: &StageGeometry) -> Option<Platform> {
+    stage
+        .platforms
+        .iter()
+        .filter(|p| p.y > pos.y + 0.4 && p.y < foe.y - 0.4 && p.y - pos.y <= CLIMB_REACH)
+        .min_by(|a, b| {
+            let gap = |p: &Platform| (pos.x.clamp(p.min_x, p.max_x) - pos.x).abs();
+            gap(a).total_cmp(&gap(b))
+        })
+        .copied()
+}
+
+/// Whether a falling fighter at `pos` is about to touch the floor or a platform.
+fn near_landing(pos: Vec3, stage: &StageGeometry) -> bool {
+    const REACH: f32 = 0.65;
+    let floor = stage.main_floor;
+    let ground = stage
+        .solid
+        .as_ref()
+        .and_then(|solid| solid.top_at(pos.x))
+        .or((pos.x >= floor.min_x && pos.x <= floor.max_x).then_some(floor.y));
+    let over_ground = ground.is_some_and(|y| pos.y >= y - 0.1 && pos.y - y < REACH);
+    over_ground
+        || stage
+            .platforms
+            .iter()
+            .any(|p| pos.x >= p.min_x && pos.x <= p.max_x && (pos.y - p.y).abs() < REACH)
 }

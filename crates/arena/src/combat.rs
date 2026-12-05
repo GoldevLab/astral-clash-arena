@@ -4,7 +4,9 @@
 use glam::Vec3;
 use motor_core::{Avatar, Burst};
 
-use crate::fighter::{Action, Capsule, Fighter, MoveKind};
+use crate::fighter::{
+    Action, Capsule, Fighter, MoveKind, ShieldOutcome, GRAVITY, STEP, STUN_AIR_DRAG,
+};
 use crate::fx;
 use crate::specials::GRAB_HOLD;
 use crate::stage::StageGeometry;
@@ -27,6 +29,12 @@ pub enum CombatEvent {
         contact: Vec3,
         broke: bool,
     },
+    /// A hit landed right after the shield was released: no damage, and the attacker is
+    /// frozen long enough to be punished.
+    Parry {
+        defender: usize,
+        contact: Vec3,
+    },
     Evade {
         evader: usize,
         pos: Vec3,
@@ -43,9 +51,78 @@ pub enum CombatEvent {
     },
 }
 
+/// Seconds a parried attacker stays frozen, which is the opening the defender gets.
+pub(crate) const PARRY_FREEZE: f32 = 0.26;
+
+/// How fast knockback grows with damage. With the blast zones about 12 m up and 15 m out
+/// and gravity 28, a mid-weight survives centre-stage smashes into the ~140%s and up-airs
+/// into the ~120%s; jabs and tilts never finish a stock on their own.
+const KB_GROWTH: f32 = 0.24;
+
 /// Smash-style knockback magnitude used by melee, projectiles and throws.
 pub(crate) fn smash_knockback(new_pct: f32, damage: f32, weight: f32, base: f32) -> f32 {
-    (new_pct / 10.0 + new_pct * damage / 22.0) * (200.0 / (weight.max(40.0) + 100.0)) * 0.58 + base
+    (new_pct / 10.0 + new_pct * damage / 22.0) * (200.0 / (weight.max(40.0) + 100.0)) * KB_GROWTH
+        + base
+}
+
+/// Whether a launch from `pos` at `vel` carries a fighter past a blast zone before they can
+/// do anything about it.
+pub(crate) fn launch_is_lethal(
+    pos: Vec3,
+    vel: Vec3,
+    hitstun: f32,
+    air_accel: f32,
+    stage: &StageGeometry,
+) -> bool {
+    launch_margin(pos, vel, hitstun, air_accel, stage) <= 0.0
+}
+
+/// Closest a launched fighter gets to a blast zone, in metres; zero or less when they are
+/// carried out. The flight is followed through `hitstun` with stun drag, then with the
+/// fighter steering against it, until they land or start falling under control.
+pub(crate) fn launch_margin(
+    pos: Vec3,
+    vel: Vec3,
+    hitstun: f32,
+    air_accel: f32,
+    stage: &StageGeometry,
+) -> f32 {
+    let (mut pos, mut vel) = (pos, vel);
+    let blast = stage.blast;
+    let floor = stage.main_floor;
+    let mut margin = f32::MAX;
+    let mut t = 0.0;
+    while t < 3.0 {
+        let stunned = t < hitstun;
+        let drag = if stunned { STUN_AIR_DRAG } else { air_accel };
+        vel.x *= (-drag * STEP).exp();
+        vel.y -= GRAVITY * STEP;
+        let prev_y = pos.y;
+        pos += vel * STEP;
+        t += STEP;
+        margin = margin
+            .min(pos.x - blast.left)
+            .min(blast.right - pos.x)
+            .min(pos.y - blast.bottom)
+            .min(blast.top - pos.y);
+        if margin <= 0.0 {
+            break;
+        }
+        if vel.y <= 0.0 {
+            if !stunned {
+                // In control and no longer rising: from here it is a recovery, not a KO.
+                break;
+            }
+            let ground = match stage.solid.as_ref() {
+                Some(solid) => solid.top_at(pos.x),
+                None => (pos.x >= floor.min_x && pos.x <= floor.max_x).then_some(floor.y),
+            };
+            if ground.is_some_and(|y| prev_y >= y && pos.y <= y) {
+                break;
+            }
+        }
+    }
+    margin
 }
 
 /// Squared minimum distance between two 3D line segments `[p1, q1]` and `[p2, q2]`.
@@ -207,7 +284,8 @@ pub fn resolve_combat(
         }
         if fighters[def].is_countering() {
             // The counter stance negates the hit and punishes the attacker.
-            let counter_dmg = (kind.data().damage * 0.6 + 7.0) * fighters[def].spec.power;
+            let counter_dmg = (kind.data_ex(fighters[att].is_dash_attack).damage * 0.6 + 7.0)
+                * fighters[def].spec.power;
             let new_pct = fighters[att].percent + counter_dmg;
             let kb_speed =
                 smash_knockback(new_pct, counter_dmg, fighters[att].spec.weight, 8.0) * 1.1;
@@ -230,14 +308,38 @@ pub fn resolve_combat(
             }
             continue;
         }
+        if fighters[def].can_parry() {
+            if fighters[def].parry(swing_id) {
+                fighters[att].hitlag = PARRY_FREEZE;
+                let gold = Vec3::new(1.0, 0.92, 0.55);
+                bursts.push(Burst::hit_sparks(contact, Vec3::Y, 1.1, gold));
+                bursts.push(Burst::shockwave_flash(contact, gold, 1.5));
+                events.push(CombatEvent::Parry {
+                    defender: def,
+                    contact,
+                });
+            }
+            continue;
+        }
         if fighters[def].is_shielding() {
             let push = if fighters[att].body.face_right {
                 1.0
             } else {
                 -1.0
             };
-            let shield_damage = kind.data().damage * fighters[att].spec.power;
-            let broke = fighters[def].absorb_shield_hit(swing_id, shield_damage, push);
+            let shield_damage =
+                kind.data_ex(fighters[att].is_dash_attack).damage * fighters[att].spec.power;
+            // The same swing overlaps the shield for several frames; only its first
+            // contact wears the shield and plays effects.
+            let Some(outcome) = fighters[def].absorb_shield_hit(swing_id, shield_damage, push)
+            else {
+                continue;
+            };
+            // Matching freeze on the attacker so a blocked hit feels like a trade of frames.
+            fighters[att].hitlag = fighters[att]
+                .hitlag
+                .max((0.04 + shield_damage * 0.004).clamp(0.04, 0.16));
+            let broke = outcome == ShieldOutcome::Broke;
             let accent = Vec3::from_array(fighters[def].spec.accent);
             bursts.push(Burst::hit_sparks(
                 contact,
@@ -256,22 +358,29 @@ pub fn resolve_combat(
             events.push(CombatEvent::Shield { contact, broke });
             continue;
         }
-        let data = kind.data();
-        let charge = if matches!(kind, MoveKind::Smash) {
+        let data = kind.data_ex(fighters[att].is_dash_attack);
+        let charge = if matches!(kind, MoveKind::Smash) && !fighters[att].is_dash_attack {
             fighters[att].attack_charge
         } else {
             0.0
         };
         let charge_mult = 1.0 + charge * 0.42;
         let power = fighters[att].spec.power;
-        let damage = data.damage * power * charge_mult;
+        let stale = fighters[att].stale_mult(kind);
+        let jab_mult = if kind == MoveKind::Jab {
+            fighters[att].jab_finisher_mult()
+        } else {
+            1.0
+        };
+        let damage = data.damage * power * charge_mult * stale * jab_mult;
         let weight = fighters[def].spec.weight.max(40.0);
         let new_pct = fighters[def].percent + damage;
 
         // Authentic Smash knockback scaling tuned for our ~15m stage & gravity=28.
-        let kb_speed = smash_knockback(new_pct, damage, weight, data.base_kb)
+        let kb_speed = smash_knockback(new_pct, damage, weight, data.base_kb * jab_mult)
             * (1.0 + data.kb_scale * 0.45)
-            * (1.0 + charge * 0.24);
+            * (1.0 + charge * 0.24)
+            * stale;
 
         let dir_x = if fighters[att].body.face_right {
             1.0
@@ -289,17 +398,23 @@ pub fn resolve_combat(
         let kb_vel = kb_dir * kb_speed;
         let tumble = kb_speed >= 11.5 || matches!(kind, MoveKind::Dair);
         let meteor = matches!(kind, MoveKind::Dair) && data.angle_deg < 0.0 && eff_angle < 0.0;
-        let lethal = (new_pct >= 92.0 && kb_speed >= 15.2)
-            || (meteor && new_pct >= 45.0)
-            || (charge >= 0.70 && new_pct >= 60.0 && kb_speed >= 14.5);
+        let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
+        // The finishing freeze, flash and sound are kept for hits that really end the stock.
+        let lethal = launch_is_lethal(
+            fighters[def].body.position,
+            kb_vel,
+            hitstun,
+            fighters[def].spec.air_accel,
+            stage,
+        );
         let hitlag = if lethal {
             data.hitlag.max(0.24)
         } else {
             data.hitlag
         };
-        let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
 
         if fighters[def].apply_hit(swing_id, damage, kb_vel, hitlag, hitstun, tumble) {
+            fighters[att].note_connecting_move(kind);
             fighters[att].hitlag = if lethal { hitlag } else { hitlag * 0.85 };
             fighters[att].damage_dealt += damage;
             if fighters[att].combo_timer > 0.0 {
@@ -444,6 +559,31 @@ pub fn resolve_combat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knockback_puts_kos_near_a_hundred_percent() {
+        let stage = StageGeometry::default();
+        let mid = Vec3::ZERO;
+        let soft = smash_knockback(60.0, 17.5, 100.0, 8.5) * (1.0 + 0.125 * 0.45);
+        let soft_v = Vec3::new(36f32.to_radians().cos(), 36f32.to_radians().sin(), 0.0) * soft;
+        assert!(
+            !launch_is_lethal(mid, soft_v, 0.72, 8.2, &stage),
+            "60% smash must not kill from centre (speed {soft})"
+        );
+        let hard = smash_knockback(150.0, 17.5, 100.0, 8.5) * (1.0 + 0.125 * 0.45);
+        let hard_v = Vec3::new(36f32.to_radians().cos(), 36f32.to_radians().sin(), 0.0) * hard;
+        assert!(
+            launch_is_lethal(mid, hard_v, 0.72, 8.2, &stage),
+            "150% smash must kill from centre (speed {hard})"
+        );
+        // Up-airs leave through the top sooner than smashes leave through the side.
+        let uair = smash_knockback(125.0, 12.5, 100.0, 7.0) * (1.0 + 0.095 * 0.45);
+        let uair_v = Vec3::new(84f32.to_radians().cos(), 84f32.to_radians().sin(), 0.0) * uair;
+        assert!(
+            launch_is_lethal(mid, uair_v, 0.72, 8.2, &stage),
+            "125% up-air must kill from centre (speed {uair})"
+        );
+    }
 
     #[test]
     fn segment_distance_catches_crossing_and_parallel_capsules() {

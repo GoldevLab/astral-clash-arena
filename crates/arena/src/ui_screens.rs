@@ -7,7 +7,7 @@ use motor_gpu::{Align, UiList, UiRect, UiTextureId};
 
 use crate::ai::Difficulty;
 use crate::fighter::{Fighter, FighterSpec};
-use crate::stage::StageGeometry;
+use crate::stage::{StageGeometry, StageKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -75,7 +75,10 @@ pub enum TouchControl {
     Jump,
     Down,
     Attack,
+    /// Shield while held; a roll with a direction and an air dodge in the air.
     Dodge,
+    Special,
+    Grab,
 }
 
 pub struct TouchButton {
@@ -373,9 +376,10 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         "CLASH",
     );
     let title_sub = format!(
-        "{}  |  {} Stocks  |  3 Arenas",
+        "{}  |  {} Stocks  |  {} Arenas",
         model.stage.kind.name(),
-        model.stock_count
+        model.stock_count,
+        StageKind::COUNT
     );
     list.text(
         pad_x,
@@ -1614,8 +1618,11 @@ fn draw_fight(
     if model.show_touch_pad {
         let bsize = 58.0 * s;
         let pad = 16.0 * s;
+        let gap = 14.0 * s;
+        // Action buttons sit in three columns against the right edge.
+        let col = |i: f32| w - pad - bsize * (3.0 - i) - gap * (2.0 - i);
         let hud_right_edge = w * 0.70 + card_w * 0.5;
-        let pad_left_edge = w - pad - bsize * 2.0 - 14.0 * s;
+        let pad_left_edge = col(0.0);
         let bottom = if pad_left_edge < hud_right_edge + 12.0 * s {
             bot_y - bsize - 40.0 * s
         } else {
@@ -1652,34 +1659,32 @@ fn draw_fight(
             P1_COL,
             TouchControl::Right,
         );
+        let top_row = bottom - bsize - 10.0 * s;
+        let bottom_row = bottom + 6.0 * s;
         add_t(
-            w - pad - bsize * 2.0 - 14.0 * s,
-            bottom - bsize - 10.0 * s,
-            "DODGE",
+            col(0.0),
+            top_row,
+            "GRAB",
+            [0.72, 0.6, 1.0, 1.0],
+            TouchControl::Grab,
+        );
+        add_t(col(0.0), bottom_row, "DROP", MUTED, TouchControl::Down);
+        add_t(
+            col(1.0),
+            top_row,
+            "GUARD",
             [0.35, 0.92, 1.0, 1.0],
             TouchControl::Dodge,
         );
         add_t(
-            w - pad - bsize * 2.0 - 14.0 * s,
-            bottom + 6.0 * s,
-            "DROP",
-            MUTED,
-            TouchControl::Down,
+            col(1.0),
+            bottom_row,
+            "SPEC",
+            [1.0, 0.45, 0.6, 1.0],
+            TouchControl::Special,
         );
-        add_t(
-            w - pad - bsize,
-            bottom - bsize - 10.0 * s,
-            "JUMP",
-            P1_COL,
-            TouchControl::Jump,
-        );
-        add_t(
-            w - pad - bsize,
-            bottom + 6.0 * s,
-            "ATK",
-            GOLD,
-            TouchControl::Attack,
-        );
+        add_t(col(2.0), top_row, "JUMP", P1_COL, TouchControl::Jump);
+        add_t(col(2.0), bottom_row, "ATK", GOLD, TouchControl::Attack);
     }
 }
 
@@ -1924,9 +1929,9 @@ fn draw_controls_modal(
     let stacked = w < 580.0;
     let mw = (680.0 * s).min(w - 28.0);
     let mh = if stacked {
-        (590.0 * s).min(h - 28.0)
+        (612.0 * s).min(h - 28.0)
     } else {
-        (494.0 * s).min(h - 40.0 * s)
+        (522.0 * s).min(h - 40.0 * s)
     };
     let mx = (w - mw) * 0.5;
     let my = (h - mh) * 0.5;
@@ -2004,22 +2009,24 @@ fn draw_controls_modal(
             Align::Left,
             "MOVESET & TIPS",
         );
-        list.text(
-            c1,
-            my + 468.0 * s,
-            12.5 * s,
-            MUTED,
-            Align::Left,
-            "Hold Atk: Charge Smash · S+Atk: Spike · Land+Dodge: Tech",
-        );
-        list.text(
-            c1,
-            my + 492.0 * s,
-            12.0 * s,
-            MUTED,
-            Align::Left,
+        for (i, tip) in [
+            "Hold Atk: Charge Smash · Run+tap Atk: Dash Attack · S+Atk: Spike",
+            "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
+            "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
             "Pad: A Jump · B Atk · X Special · Y Grab · LB Shield",
-        );
+        ]
+        .iter()
+        .enumerate()
+        {
+            list.text(
+                c1,
+                my + (466.0 + i as f32 * 20.0) * s,
+                12.0 * s,
+                MUTED,
+                Align::Left,
+                tip,
+            );
+        }
     } else {
         let c2 = mx + mw * 0.52;
         list.text(
@@ -2068,22 +2075,24 @@ fn draw_controls_modal(
             Align::Left,
             "MOVESET, GAMEPAD & SHORTCUTS",
         );
-        list.text(
-            c1,
-            my + 350.0 * s,
-            13.0 * s,
-            MUTED,
-            Align::Left,
-            "Hold Atk: Charge Smash · W+Atk: Up-Air · S+Atk: Spike · Land+Dodge: Tech",
-        );
-        list.text(
-            c1,
-            my + 376.0 * s,
-            13.0 * s,
-            MUTED,
-            Align::Left,
+        for (i, tip) in [
+            "Hold Atk: Charge Smash · Run+tap Atk: Dash Attack · S+Atk: Spike",
+            "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
+            "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
             "Pad: Stick Move · A Jump · B Atk · X Special · Y Grab · LB Shield",
-        );
+        ]
+        .iter()
+        .enumerate()
+        {
+            list.text(
+                c1,
+                my + (350.0 + i as f32 * 24.0) * s,
+                13.0 * s,
+                MUTED,
+                Align::Left,
+                tip,
+            );
+        }
     }
 
     button(
@@ -2230,6 +2239,55 @@ mod tests {
                                 r2.action,
                                 r.rect,
                                 r2.rect
+                            );
+                        }
+                    }
+                    if screen != Screen::Fight {
+                        assert!(out.touch_buttons.is_empty());
+                        continue;
+                    }
+                    // Every move has a touch button, on screen and clear of the others.
+                    for control in [
+                        TouchControl::Left,
+                        TouchControl::Right,
+                        TouchControl::Jump,
+                        TouchControl::Down,
+                        TouchControl::Attack,
+                        TouchControl::Dodge,
+                        TouchControl::Special,
+                        TouchControl::Grab,
+                    ] {
+                        let n = out
+                            .touch_buttons
+                            .iter()
+                            .filter(|b| b.control == control)
+                            .count();
+                        assert_eq!(n, 1, "{control:?} button in {w}x{h}");
+                    }
+                    let overlaps = |a: UiRect, b: UiRect| {
+                        a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+                    };
+                    for (i, b) in out.touch_buttons.iter().enumerate() {
+                        let r = b.rect;
+                        assert!(
+                            r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w && r.y + r.h <= h,
+                            "{:?} button out of viewport {w}x{h}: {r:?}",
+                            b.control
+                        );
+                        for other in out.touch_buttons.iter().skip(i + 1) {
+                            assert!(
+                                !overlaps(r, other.rect),
+                                "{:?} overlaps {:?} in {w}x{h}",
+                                b.control,
+                                other.control
+                            );
+                        }
+                        for region in &out.regions {
+                            assert!(
+                                !overlaps(r, region.rect),
+                                "{:?} covers {:?} in {w}x{h}",
+                                b.control,
+                                region.action
                             );
                         }
                     }

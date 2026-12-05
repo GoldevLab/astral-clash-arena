@@ -35,7 +35,7 @@ use crate::assets_io::{load_all_assets, load_custom_vrm_from_bytes, LoadedAssets
 use crate::audio::{MusicLevel, SoundEngine};
 use crate::camera::CameraRig;
 use crate::combat::{resolve_combat, CombatEvent};
-use crate::fighter::{Action, Clips, Fighter, FighterSpec, Input, STEP};
+use crate::fighter::{Action, Clips, EdgeLatch, Fighter, FighterSpec, Input, ShieldOutcome, STEP};
 use crate::gamepad::{GamepadManager, PadActions};
 use crate::session::Session;
 use crate::specials::{resolve_grabs, step_projectiles, Kit, Projectile};
@@ -153,11 +153,17 @@ pub struct ArenaWorld {
     pub touch_jump_pulse: bool,
     pub touch_attack_pulse: bool,
     pub touch_dodge_pulse: bool,
+    pub touch_special_pulse: bool,
+    pub touch_grab_pulse: bool,
     pub hit_regions: Vec<HitRegion>,
     pub ui_list: UiList,
     pub sound: SoundEngine,
     pub gamepad: GamepadManager,
     pad_actions: [PadActions; 2],
+    /// Presses read on rendered frames that ran no simulation step yet.
+    edge_latch: [EdgeLatch; 2],
+    /// Screen to return to when the pause menu closes.
+    paused_from: Screen,
     pub scores: [u32; 2],
     pub popups: Vec<FloatingPopup>,
     pub status_toast: Option<(String, [f32; 4], f32)>,
@@ -270,11 +276,15 @@ impl ArenaWorld {
             touch_jump_pulse: false,
             touch_attack_pulse: false,
             touch_dodge_pulse: false,
+            touch_special_pulse: false,
+            touch_grab_pulse: false,
             hit_regions: Vec::new(),
             ui_list: UiList::new(),
             sound: SoundEngine::new(),
             gamepad: GamepadManager::new(),
             pad_actions: [PadActions::default(); 2],
+            edge_latch: [EdgeLatch::default(); 2],
+            paused_from: Screen::Fight,
             scores: [0, 0],
             popups: Vec::new(),
             status_toast: None,
@@ -477,6 +487,7 @@ impl ArenaWorld {
         self.camera.snap_fight();
         self.accum = 0.0;
         self.last_intro_stage = -1;
+        self.edge_latch = [EdgeLatch::default(); 2];
 
         let av0 = &self.avatars[self.p1_pick];
         let av1 = &self.avatars[self.p2_pick];
@@ -499,6 +510,7 @@ impl ArenaWorld {
                 move_x,
                 up: kbd.up || pad.input.up,
                 jump: (kbd.jump || pad.input.jump) && !(kbd.attack || pad.input.attack),
+                jump_held: kbd.jump_held || pad.input.jump_held,
                 down: kbd.down || pad.input.down,
                 attack: kbd.attack || pad.input.attack,
                 attack_held: kbd.attack_held || pad.input.attack_held,
@@ -536,7 +548,8 @@ impl ArenaWorld {
             || self.touch_jump_pulse)
             && !atk1;
         let shield1 = self.held_keys.contains(&KeyCode::KeyE)
-            || (p1_alt && self.held_keys.contains(&KeyCode::ShiftRight));
+            || (p1_alt && self.held_keys.contains(&KeyCode::ShiftRight))
+            || self.is_touch_held(TouchControl::Dodge);
         let dodge1 = self.just_pressed_keys.contains(&KeyCode::KeyE)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
             || self.touch_dodge_pulse;
@@ -544,15 +557,18 @@ impl ArenaWorld {
             move_x: (right1 as i8 - left1 as i8) as f32,
             up: up1,
             jump: jump1,
+            jump_held: up1,
             down: down1,
             attack: atk1,
             attack_held: atk1_held,
             dodge: dodge1,
             shield: shield1,
             grab: self.just_pressed_keys.contains(&KeyCode::KeyF)
-                || (p1_alt && self.just_pressed_keys.contains(&KeyCode::KeyL)),
+                || (p1_alt && self.just_pressed_keys.contains(&KeyCode::KeyL))
+                || self.touch_grab_pulse,
             special: self.just_pressed_keys.contains(&KeyCode::KeyR)
-                || (p1_alt && self.just_pressed_keys.contains(&KeyCode::KeyJ)),
+                || (p1_alt && self.just_pressed_keys.contains(&KeyCode::KeyJ))
+                || self.touch_special_pulse,
         };
         let i1 = merge(k1, pad0);
 
@@ -578,6 +594,7 @@ impl ArenaWorld {
                 move_x: (right2 as i8 - left2 as i8) as f32,
                 up: up2,
                 jump: jump2,
+                jump_held: up2,
                 down: down2,
                 attack: atk2,
                 attack_held: atk2_held,
@@ -737,7 +754,11 @@ impl ArenaWorld {
                     }
                 }
                 if self.screen == Screen::Fight {
-                    let (mut p1_in, mut p2_in) = self.read_human_inputs();
+                    // Presses wait in the latch until a simulation step runs: a display
+                    // faster than 60 Hz renders frames with no step in them.
+                    let (p1_raw, p2_raw) = self.read_human_inputs();
+                    let mut p1_in = self.edge_latch[0].merge(p1_raw);
+                    let mut p2_in = self.edge_latch[1].merge(p2_raw);
                     if self.mode != MatchMode::Training
                         && !self.sudden_death
                         && self.finish_slowmo.is_none()
@@ -852,22 +873,26 @@ impl ArenaWorld {
                                     big: false,
                                 });
                             }
+                            if f.sfx_waveland {
+                                self.sound.play_dodge();
+                                self.popups.push(FloatingPopup {
+                                    pos: f.body.position + Vec3::Y * 1.35,
+                                    text: "WAVELAND!".into(),
+                                    color: [0.55, 0.88, 1.0, 1.0],
+                                    age: 0.0,
+                                    ttl: 0.55,
+                                    big: false,
+                                });
+                            }
                             if let Some(heavy) = f.sfx_land {
                                 self.sound.play_land(heavy);
                             }
                         }
                         // Consume edge triggers only on the first substep of the render frame.
                         if first_substep {
-                            p1_in.jump = false;
-                            p1_in.attack = false;
-                            p1_in.dodge = false;
-                            p1_in.grab = false;
-                            p1_in.special = false;
-                            p2_in.jump = false;
-                            p2_in.attack = false;
-                            p2_in.dodge = false;
-                            p2_in.grab = false;
-                            p2_in.special = false;
+                            p1_in.clear_edges();
+                            p2_in.clear_edges();
+                            self.edge_latch = [EdgeLatch::default(); 2];
                             first_substep = false;
                         }
 
@@ -892,23 +917,27 @@ impl ArenaWorld {
                                 self.sound.play_throw();
                             }
                         }
-                        let proj_hits = step_projectiles(
+                        let proj = step_projectiles(
                             &mut self.projectiles,
                             &mut self.fighters,
                             avs,
                             STEP,
                             &mut self.bursts,
                         );
-                        for hit in &proj_hits {
+                        for hit in &proj.hits {
                             self.camera.add_trauma(0.18);
                             self.sound.play_hit(false, false);
                             if hit.owner == 0 {
                                 self.training_last_hit = hit.damage;
                             }
                         }
+                        for &(_, contact) in &proj.parries {
+                            self.on_parry(contact);
+                        }
                         // Projectile shield absorbs set this after combat melee shield events.
                         for f in &mut self.fighters {
-                            if let Some(broke) = f.sfx_shield.take() {
+                            if let Some(outcome) = f.sfx_shield.take() {
+                                let broke = outcome == ShieldOutcome::Broke;
                                 self.sound.play_shield(broke);
                                 if broke {
                                     self.camera.add_trauma(0.4);
@@ -918,6 +947,7 @@ impl ArenaWorld {
                         for burst in &self.bursts {
                             engine.spawn_burst(queue, burst);
                         }
+                        let mut parried: Vec<Vec3> = Vec::new();
                         for ev in &self.events {
                             match ev {
                                 CombatEvent::Hit {
@@ -997,6 +1027,9 @@ impl ArenaWorld {
                                         });
                                     }
                                 }
+                                CombatEvent::Parry { contact, .. } => {
+                                    parried.push(*contact);
+                                }
                                 CombatEvent::Evade { pos, .. } => {
                                     self.sound.play_dodge();
                                     self.popups.push(FloatingPopup {
@@ -1043,6 +1076,10 @@ impl ArenaWorld {
                             }
                         }
 
+                        for contact in parried {
+                            self.on_parry(contact);
+                        }
+
                         if self.mode != MatchMode::Training
                             && self.finish_slowmo.is_none()
                             && (self.fighters[0].stocks == 0 || self.fighters[1].stocks == 0)
@@ -1058,15 +1095,10 @@ impl ArenaWorld {
                         && self.match_clock <= 0.0
                         && self.screen == Screen::Fight
                     {
-                        if self.fighters[0].stocks != self.fighters[1].stocks {
-                            let win = if self.fighters[0].stocks > self.fighters[1].stocks {
-                                0
-                            } else {
-                                1
-                            };
-                            self.finish_match(win);
-                        } else {
-                            self.enter_sudden_death(engine, queue);
+                        let [a, b] = &self.fighters;
+                        match timeout_winner([a.stocks, b.stocks], [a.percent, b.percent]) {
+                            Some(win) => self.finish_match(win),
+                            None => self.enter_sudden_death(engine, queue),
                         }
                     }
 
@@ -1078,10 +1110,12 @@ impl ArenaWorld {
                         let focus_r = ((p0 - p1).length() * 0.5 + 3.0).clamp(5.0, 13.0);
                         engine.set_shadow_focus(focus_center, focus_r);
                         self.camera.update_fight(
-                            p0,
-                            p1,
-                            self.fighters[0].is_alive(),
-                            self.fighters[1].is_alive(),
+                            [p0, p1],
+                            [
+                                self.fighters[0].body.velocity,
+                                self.fighters[1].body.velocity,
+                            ],
+                            [self.fighters[0].is_alive(), self.fighters[1].is_alive()],
                             dt,
                         );
                     }
@@ -1123,6 +1157,8 @@ impl ArenaWorld {
         self.touch_jump_pulse = false;
         self.touch_attack_pulse = false;
         self.touch_dodge_pulse = false;
+        self.touch_special_pulse = false;
+        self.touch_grab_pulse = false;
 
         self.upload_character_visuals(engine, queue);
 
@@ -1175,6 +1211,35 @@ impl ArenaWorld {
         engine.set_ui(device, queue, &mut self.ui_list);
 
         frame
+    }
+
+    /// Pauses the intro or the fight, or returns to whichever of the two was paused, so
+    /// pausing during the countdown does not skip it.
+    fn toggle_pause(&mut self) {
+        match self.screen {
+            Screen::Intro | Screen::Fight => {
+                self.paused_from = self.screen;
+                self.screen = Screen::Pause;
+                self.edge_latch = [EdgeLatch::default(); 2];
+            }
+            Screen::Pause => self.screen = self.paused_from,
+            Screen::Title | Screen::Select | Screen::Victory => {}
+        }
+    }
+
+    /// Feedback for a perfect shield: bell, a short zoom and a popup at the contact point.
+    fn on_parry(&mut self, contact: Vec3) {
+        self.sound.play_parry();
+        self.camera.add_trauma(0.22);
+        self.camera.add_impact_zoom(0.3);
+        self.popups.push(FloatingPopup {
+            pos: contact + Vec3::Y * 0.35,
+            text: "PARRY!".into(),
+            color: [1.0, 0.92, 0.55, 1.0],
+            age: 0.0,
+            ttl: 0.8,
+            big: true,
+        });
     }
 
     pub fn enter_sudden_death(&mut self, engine: &mut Engine, queue: &wgpu::Queue) {
@@ -1351,12 +1416,12 @@ impl ArenaWorld {
             }
             Screen::Intro => {
                 if esc || pause_key {
-                    self.screen = Screen::Pause;
+                    self.toggle_pause();
                 }
             }
             Screen::Fight => {
                 if esc || pause_key {
-                    self.screen = Screen::Pause;
+                    self.toggle_pause();
                 } else if self.mode == MatchMode::Training {
                     if self.just_pressed_keys.contains(&KeyCode::KeyT) {
                         self.apply_action(UiAction::TrainingReset, engine, device, queue);
@@ -1367,7 +1432,7 @@ impl ArenaWorld {
             }
             Screen::Pause => {
                 if esc || pause_key {
-                    self.screen = Screen::Fight;
+                    self.toggle_pause();
                 }
             }
             Screen::Victory => {
@@ -1396,7 +1461,9 @@ impl ArenaWorld {
                     TouchControl::Jump => self.touch_jump_pulse = true,
                     TouchControl::Attack => self.touch_attack_pulse = true,
                     TouchControl::Dodge => self.touch_dodge_pulse = true,
-                    _ => {}
+                    TouchControl::Special => self.touch_special_pulse = true,
+                    TouchControl::Grab => self.touch_grab_pulse = true,
+                    TouchControl::Left | TouchControl::Right | TouchControl::Down => {}
                 }
                 return;
             }
@@ -1565,15 +1632,11 @@ impl ArenaWorld {
                 self.pose_for_menu(queue, engine);
             }
             UiAction::Resume => {
-                self.screen = Screen::Fight;
+                if self.screen == Screen::Pause {
+                    self.toggle_pause();
+                }
             }
-            UiAction::TogglePause => {
-                self.screen = if self.screen == Screen::Pause {
-                    Screen::Fight
-                } else {
-                    Screen::Pause
-                };
-            }
+            UiAction::TogglePause => self.toggle_pause(),
             UiAction::ToggleTouchPad => {
                 self.show_touch_pad = !self.show_touch_pad;
             }
@@ -1581,6 +1644,20 @@ impl ArenaWorld {
                 self.sound.toggle_mute();
             }
         }
+    }
+}
+
+/// Who wins when the clock runs out: more stocks, then the lower damage as shown on the
+/// HUD. `None` is a true tie, which goes to sudden death.
+fn timeout_winner(stocks: [u8; 2], percent: [f32; 2]) -> Option<usize> {
+    if stocks[0] != stocks[1] {
+        return Some(if stocks[0] > stocks[1] { 0 } else { 1 });
+    }
+    let (p0, p1) = (percent[0].round(), percent[1].round());
+    if p0 == p1 {
+        None
+    } else {
+        Some(if p0 < p1 { 0 } else { 1 })
     }
 }
 
@@ -2059,7 +2136,19 @@ pub fn wasm_main() {
 
 #[cfg(test)]
 mod tests {
-    use super::PointerDedup;
+    use super::{timeout_winner, PointerDedup};
+
+    #[test]
+    fn time_out_goes_to_stocks_then_lower_damage_then_sudden_death() {
+        assert_eq!(timeout_winner([2, 1], [150.0, 0.0]), Some(0));
+        assert_eq!(timeout_winner([1, 3], [0.0, 150.0]), Some(1));
+        // Level on stocks: the less damaged fighter wins.
+        assert_eq!(timeout_winner([2, 2], [40.0, 85.0]), Some(0));
+        assert_eq!(timeout_winner([2, 2], [85.0, 40.0]), Some(1));
+        // The HUD shows whole percents, so a difference it cannot show is a tie.
+        assert_eq!(timeout_winner([2, 2], [40.2, 40.4]), None);
+        assert_eq!(timeout_winner([1, 1], [0.0, 0.0]), None);
+    }
 
     #[test]
     fn pointer_dedup_suppresses_chorded_press_and_touch_ghost_click() {

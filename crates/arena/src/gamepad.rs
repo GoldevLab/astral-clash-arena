@@ -101,6 +101,7 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
             move_x,
             up,
             jump,
+            jump_held: held(0) || held(12) || ay < -0.62,
             down,
             attack,
             attack_held,

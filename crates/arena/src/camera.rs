@@ -80,16 +80,29 @@ impl CameraRig {
     }
 
     /// Tracks both fighters cleanly, zooming out when apart and closing in during brawls.
-    pub fn update_fight(&mut self, p1: Vec3, p2: Vec3, p1_alive: bool, p2_alive: bool, dt: f32) {
+    /// `v1`/`v2` bias the frame ahead of launches so the camera is already looking where
+    /// the fight is going.
+    pub fn update_fight(&mut self, pos: [Vec3; 2], vel: [Vec3; 2], alive: [bool; 2], dt: f32) {
+        let lead = |p: Vec3, v: Vec3| {
+            p + Vec3::new(
+                (v.x * 0.14).clamp(-2.8, 2.8),
+                (v.y * 0.10).clamp(-1.2, 2.4),
+                0.0,
+            )
+        };
+        let a = lead(pos[0], vel[0]);
+        let b = lead(pos[1], vel[1]);
+        let (p1, p2) = (pos[0], pos[1]);
+        let (p1_alive, p2_alive) = (alive[0], alive[1]);
         let (min_x, max_x, min_y, max_y) = match (p1_alive, p2_alive) {
             (true, true) => (
-                p1.x.min(p2.x),
-                p1.x.max(p2.x),
-                p1.y.min(p2.y),
-                p1.y.max(p2.y),
+                a.x.min(b.x).min(p1.x).min(p2.x),
+                a.x.max(b.x).max(p1.x).max(p2.x),
+                a.y.min(b.y).min(p1.y).min(p2.y),
+                a.y.max(b.y).max(p1.y).max(p2.y),
             ),
-            (true, false) => (p1.x - 1.5, p1.x + 1.5, p1.y, p1.y + 1.5),
-            (false, true) => (p2.x - 1.5, p2.x + 1.5, p2.y, p2.y + 1.5),
+            (true, false) => (a.x - 1.5, a.x + 1.5, a.y, a.y + 1.5),
+            (false, true) => (b.x - 1.5, b.x + 1.5, b.y, b.y + 1.5),
             (false, false) => (-3.0, 3.0, 0.0, 2.0),
         };
 

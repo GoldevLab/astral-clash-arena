@@ -3,7 +3,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use motor_core::{Avatar, HumanBone, HumanoidClip, HumanoidPose, Rig, SpringSim, Transform};
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,9 @@ use crate::stage::StageGeometry;
 
 pub const STEP: f32 = 1.0 / 60.0;
 pub const HEIGHT: f32 = 1.65;
-const GRAVITY: f32 = 28.0;
+pub(crate) const GRAVITY: f32 = 28.0;
+/// Horizontal drag per second on a launched fighter while still in hitstun.
+pub(crate) const STUN_AIR_DRAG: f32 = 1.4;
 /// Half the width of the fighter's body against rock walls.
 const SOLID_HALF_WIDTH: f32 = 0.28;
 /// Tallest bump a fighter walks or drops onto without it counting as a wall.
@@ -32,6 +34,42 @@ const SHIELD_REGEN: f32 = 10.0;
 const SHIELD_DRAIN: f32 = 2.2;
 /// A broken shield comes back once it has regenerated this far.
 const SHIELD_RECOVER: f32 = 35.0;
+/// After the shield drops it cannot be raised again for this long.
+const SHIELD_DROP_LAG: f32 = 0.14;
+/// The shield must have been up this long for its release to open a parry window.
+const PARRY_MIN_HOLD: f32 = 0.045;
+/// A hit landing this soon after the shield is released is parried (perfect shield).
+const PARRY_WINDOW: f32 = 0.085;
+/// A grounded jump whose button is no longer held when this time is up becomes a short hop.
+const SHORT_HOP_WINDOW: f32 = 0.07;
+/// Share of the rising speed a short hop keeps.
+const SHORT_HOP_KEEP: f32 = 0.45;
+/// Most a held direction can bend a launch (directional influence).
+const DI_MAX_DEG: f32 = 18.0;
+/// Position shift during hitlag when a direction is held (Automatic Smash DI).
+const ASDI_RANGE: f32 = 0.28;
+/// L-cancel multiplies aerial landing lag when dodge/shield is buffered on touchdown.
+const L_CANCEL: f32 = 0.5;
+/// Window after jab startup where grab (or special) cancels the jab.
+const JAB_CANCEL: f32 = 0.14;
+/// Bounce speed off a wall tech / wall jump.
+const WALL_TECH_SPEED: f32 = 7.8;
+const WALL_JUMP_SPEED: f32 = 8.4;
+/// Crouch-cancel: grounded + down multiplies knockback and shortens hitstun.
+const CROUCH_KB: f32 = 0.55;
+const CROUCH_STUN: f32 = 0.62;
+/// SpecialN startup window where a reverse stick input B-reverses the shot.
+const B_REVERSE_WINDOW: f32 = 0.12;
+/// Max jabs in a grounded jab combo before it must finish.
+const JAB_COMBO_MAX: u8 = 3;
+/// How many past connecting moves are remembered for stale-move negation.
+const STALE_WINDOW: usize = 9;
+/// Extra grounded accel when reversing at run speed (dash dance).
+const DASH_DANCE_RESPONSE: f32 = 48.0;
+/// Button mashes needed to shave one full second off a grab.
+const GRAB_MASH_PER_SEC: f32 = 10.0;
+/// Grounded crouch before the jump leaves the ground (~3 frames at 60 Hz).
+const JUMP_SQUAT: f32 = 0.05;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FighterSpec {
@@ -70,11 +108,28 @@ impl FighterSpec {
     }
 }
 
+/// A launch after directional influence: holding `stick` across the launch turns it by up
+/// to `DI_MAX_DEG` toward the stick and keeps its speed. Holding along it does nothing.
+pub fn di_bend(launch: Vec3, stick: Vec2) -> Vec3 {
+    let stick = Vec2::new(stick.x.clamp(-1.0, 1.0), stick.y.clamp(-1.0, 1.0)).clamp_length_max(1.0);
+    let flat = launch.truncate();
+    let speed = flat.length();
+    if stick.length_squared() < 0.04 || speed < 1.0 {
+        return launch;
+    }
+    // `perp_dot` is the sine of the angle from the launch to the stick: positive turns
+    // the launch counter-clockwise.
+    let turn = (flat / speed).perp_dot(stick) * DI_MAX_DEG.to_radians();
+    Vec2::from_angle(turn).rotate(flat).extend(launch.z)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
     pub move_x: f32,
     pub up: bool,
     pub jump: bool,
+    /// Held jump button. Releasing it right after a grounded jump makes a short hop.
+    pub jump_held: bool,
     pub down: bool,
     pub attack: bool,
     pub attack_held: bool,
@@ -85,6 +140,62 @@ pub struct Input {
     pub grab: bool,
     /// Just-pressed special button (R); direction picks neutral/side/up/down.
     pub special: bool,
+}
+
+impl Input {
+    /// Drops the just-pressed buttons and keeps the held ones and the directions.
+    pub fn clear_edges(&mut self) {
+        self.jump = false;
+        self.attack = false;
+        self.dodge = false;
+        self.grab = false;
+        self.special = false;
+    }
+}
+
+/// Just-pressed buttons waiting for the next simulation step.
+///
+/// The simulation runs at a fixed 60 Hz while input is read once per rendered frame. On a
+/// faster display most frames run no step, so a press read on one of them has to be kept
+/// until a step consumes it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EdgeLatch {
+    jump: bool,
+    attack: bool,
+    dodge: bool,
+    grab: bool,
+    special: bool,
+}
+
+impl EdgeLatch {
+    /// Adds this frame's presses to the latch and returns the input with every pending press.
+    pub fn merge(&mut self, mut input: Input) -> Input {
+        self.jump |= input.jump;
+        self.attack |= input.attack;
+        self.dodge |= input.dodge;
+        self.grab |= input.grab;
+        self.special |= input.special;
+        input.jump = self.jump;
+        input.attack = self.attack;
+        input.dodge = self.dodge;
+        input.grab = self.grab;
+        input.special = self.special;
+        input
+    }
+
+    /// Forgets the pending presses once a simulation step has seen them.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// What a shield did with a hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShieldOutcome {
+    /// The shield took the hit and lost durability.
+    Blocked,
+    /// The shield shattered and its owner is stunned.
+    Broke,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +227,48 @@ pub struct MoveData {
 }
 
 impl MoveKind {
+    /// Landing lag when this attack touches the ground while airborne. `None` for grounded
+    /// moves that should keep swinging through the landing.
+    pub fn aerial_landing_lag(self) -> Option<f32> {
+        match self {
+            MoveKind::Nair => Some(0.18),
+            MoveKind::Uair => Some(0.20),
+            MoveKind::Dair => Some(0.26),
+            MoveKind::SpecialN => Some(0.16),
+            MoveKind::SpecialS => Some(0.22),
+            MoveKind::SpecialU => Some(0.28),
+            MoveKind::SpecialD => Some(0.20),
+            _ => None,
+        }
+    }
+
+    /// Pre-hitbox startup or post-active endlag of an aerial lands with no lag (autocancel).
+    pub fn aerial_autocancels(self, timer: f32) -> bool {
+        let Some(_) = self.aerial_landing_lag() else {
+            return false;
+        };
+        let data = self.data();
+        timer < data.startup || timer >= data.startup + data.active
+    }
+
+    /// Move stats. `dash` selects the quicker dash-attack profile for Smash.
     pub fn data(self) -> MoveData {
+        self.data_ex(false)
+    }
+
+    pub fn data_ex(self, dash: bool) -> MoveData {
+        if dash && self == MoveKind::Smash {
+            return MoveData {
+                startup: 0.07,
+                active: 0.12,
+                duration: 0.38,
+                damage: 12.0,
+                base_kb: 6.8,
+                kb_scale: 0.09,
+                angle_deg: 40.0,
+                hitlag: 0.10,
+            };
+        }
         match self {
             MoveKind::Jab => MoveData {
                 startup: 0.06,
@@ -360,6 +512,12 @@ pub struct Fighter {
     pub combo_damage: f32,
     pub combo_timer: f32,
     ledge_cooldown: f32,
+    /// Direction of travel when a solid wall stopped the fighter this step (sign of vx).
+    pub wall_contact: Option<f32>,
+    /// Brief window after a wall hit where a wall jump / wall tech still counts.
+    wall_cling: f32,
+    /// One wall jump per airtime on rock stages.
+    wall_jumps: u8,
     buf_attack: f32,
     buf_jump: f32,
     buf_dodge: f32,
@@ -370,7 +528,33 @@ pub struct Fighter {
     shield_broken: bool,
     shield_wish_prev: f32,
     shield_pulse: f32,
+    /// Seconds the shield has been up.
+    shield_age: f32,
+    /// Seconds until the shield can be raised again after dropping it.
+    shield_lock: f32,
+    /// Seconds left in which a hit is parried, opened by releasing the shield.
+    parry_window: f32,
+    /// Seconds left to decide whether a grounded jump is a short hop.
+    short_hop_timer: f32,
+    /// Grounded crouch before takeoff; >0 means the jump has not left yet.
+    jumpsquat: f32,
+    /// Set by a hit; the direction held when its hitlag ends bends the launch.
+    di_pending: bool,
     fast_fall_sparked: bool,
+    /// Holding down on the ground: crouch-cancels incoming hits.
+    crouching: bool,
+    /// Landing lag after a tumble without a tech: attack becomes a getup jab.
+    pub getup_land: bool,
+    /// 1..=3 while chaining grounded jabs; 0 when idle.
+    pub jab_chain: u8,
+    /// Recent moves that connected, used to soften repeated spam.
+    move_history: [Option<MoveKind>; STALE_WINDOW],
+    move_hist_i: usize,
+    /// Running tap-A: a quicker, weaker smash (dash attack).
+    pub is_dash_attack: bool,
+    pub sfx_waveland: bool,
+    /// Seconds shaved off the grab this frame by mashing (applied to the grabber too).
+    pub mash_cut: f32,
     /// The up special can be used once per airtime.
     special_up_used: bool,
     pummel_cd: f32,
@@ -387,8 +571,8 @@ pub struct Fighter {
     /// Set when a grab connects; the game loop consumes it to play the sound.
     pub sfx_grab: bool,
     pub sfx_throw: bool,
-    /// Some(broke) when a shield absorbs a hit this frame.
-    pub sfx_shield: Option<bool>,
+    /// Set when the shield stops a projectile this frame.
+    pub sfx_shield: Option<ShieldOutcome>,
     /// Seconds until the next puff of running dust.
     run_dust_cd: f32,
     /// Frame counter for ambient effects.
@@ -445,6 +629,9 @@ impl Fighter {
             combo_damage: 0.0,
             combo_timer: 0.0,
             ledge_cooldown: 0.0,
+            wall_contact: None,
+            wall_cling: 0.0,
+            wall_jumps: 1,
             buf_attack: 0.0,
             buf_jump: 0.0,
             buf_dodge: 0.0,
@@ -455,7 +642,21 @@ impl Fighter {
             shield_broken: false,
             shield_wish_prev: 0.0,
             shield_pulse: 0.0,
+            shield_age: 0.0,
+            shield_lock: 0.0,
+            parry_window: 0.0,
+            short_hop_timer: 0.0,
+            jumpsquat: 0.0,
+            di_pending: false,
             fast_fall_sparked: false,
+            crouching: false,
+            getup_land: false,
+            jab_chain: 0,
+            move_history: [None; STALE_WINDOW],
+            move_hist_i: 0,
+            is_dash_attack: false,
+            sfx_waveland: false,
+            mash_cut: 0.0,
             special_up_used: false,
             pummel_cd: 0.0,
             holding_timer: 0.0,
@@ -520,6 +721,18 @@ impl Fighter {
         self.combo_damage = 0.0;
         self.combo_timer = 0.0;
         self.ledge_cooldown = 0.0;
+        self.wall_contact = None;
+        self.wall_cling = 0.0;
+        self.wall_jumps = 1;
+        self.crouching = false;
+        self.getup_land = false;
+        self.jab_chain = 0;
+        self.move_history = [None; STALE_WINDOW];
+        self.move_hist_i = 0;
+        self.is_dash_attack = false;
+        self.sfx_waveland = false;
+        self.mash_cut = 0.0;
+        self.jumpsquat = 0.0;
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
@@ -530,6 +743,11 @@ impl Fighter {
         self.shield_broken = false;
         self.shield_wish_prev = 0.0;
         self.shield_pulse = 0.0;
+        self.shield_age = 0.0;
+        self.shield_lock = 0.0;
+        self.parry_window = 0.0;
+        self.short_hop_timer = 0.0;
+        self.di_pending = false;
         self.fast_fall_sparked = false;
         self.special_up_used = false;
         self.pummel_cd = 0.0;
@@ -605,6 +823,8 @@ impl Fighter {
         self.sfx_special = None;
         self.sfx_throw = false;
         self.sfx_shield = None;
+        self.sfx_waveland = false;
+        self.mash_cut = 0.0;
         self.fx_tick = self.fx_tick.wrapping_add(1);
 
         if self.invuln > 0.0 {
@@ -627,7 +847,8 @@ impl Fighter {
         const INPUT_BUFFER: f32 = 0.12;
         if allow_control {
             // A grounded press without a direction is a shield tap, so it is not buffered as a roll.
-            let shield_tap = self.body.grounded && input.move_x.abs() < 0.01 && !input.down;
+            // A grounded press without direction/down is a shield tap, not a buffered roll.
+            let shield_tap = self.body.grounded && input.move_x.abs() < 0.25 && !input.down;
             if input.dodge && !shield_tap {
                 self.buf_dodge = INPUT_BUFFER;
             }
@@ -652,9 +873,14 @@ impl Fighter {
         }
         if self.hitlag > 0.0 {
             self.hitlag = (self.hitlag - dt).max(0.0);
+            if self.hitlag <= 0.0 && std::mem::take(&mut self.di_pending) && allow_control {
+                self.apply_asdi(input);
+                self.apply_di(input);
+            }
             self.update_world(avatar, 0.0);
             return;
         }
+        self.di_pending = false;
 
         if let Action::RespawnWait { mut timer } = self.action {
             timer -= dt;
@@ -664,11 +890,14 @@ impl Fighter {
                 self.body.grounded = false;
                 self.body.on_platform = false;
                 self.body.air_jumps = 1;
+                self.wall_jumps = 1;
                 self.special_up_used = false;
                 self.body.air_dodges = 1;
                 self.percent = self.respawn_percent;
                 self.attack_charge = 0.0;
                 self.fast_fall_sparked = false;
+                self.short_hop_timer = 0.0;
+                self.parry_window = 0.0;
                 self.invuln = 1.65;
                 self.action = Action::Fall;
                 self.anim_time = 0.0;
@@ -718,6 +947,17 @@ impl Fighter {
             ctrl = Input::default();
         }
         if self.grabbed_timer > 0.0 {
+            // Mash attack/jump/special/dodge to escape the grab sooner.
+            let mash = (ctrl.attack as u8
+                + ctrl.jump as u8
+                + ctrl.special as u8
+                + ctrl.dodge as u8
+                + ctrl.grab as u8) as f32;
+            if mash > 0.0 {
+                let cut = mash / GRAB_MASH_PER_SEC;
+                self.grabbed_timer = (self.grabbed_timer - cut).max(0.0);
+                self.mash_cut = cut;
+            }
             ctrl = Input::default();
             self.action = Action::Hitstun { timer: 0.3 };
             self.body.velocity = Vec3::ZERO;
@@ -823,9 +1063,12 @@ impl Fighter {
 
     fn step_actions_and_physics(&mut self, stage: &StageGeometry, input: Input, dt: f32) {
         self.body.drop_timer = (self.body.drop_timer - dt).max(0.0);
+        self.wall_cling = (self.wall_cling - dt).max(0.0);
+        if self.wall_cling <= 0.0 {
+            self.wall_contact = None;
+        }
 
         let in_stun = matches!(self.action, Action::Hitstun { .. } | Action::Tumble { .. });
-        let in_charge = matches!(self.action, Action::ChargeSmash { .. });
         let in_dodge = matches!(self.action, Action::Dodge { .. });
         let in_land = matches!(self.action, Action::Land { .. });
 
@@ -833,15 +1076,24 @@ impl Fighter {
         match self.action {
             Action::Land { mut timer } => {
                 timer -= dt;
-                self.action = if timer <= 0.0 {
-                    Action::Idle
+                if timer <= 0.0 {
+                    self.getup_land = false;
+                    self.action = Action::Idle;
                 } else {
-                    Action::Land { timer }
-                };
+                    self.action = Action::Land { timer };
+                }
             }
             Action::ChargeSmash { timer } => {
                 let next_t = timer + dt;
-                if input.attack_held && next_t < SMASH_CHARGE_MAX {
+                // Smash Ultimate / Melee habit: drop charge straight into a shield or roll.
+                if input.shield || input.dodge || self.buf_dodge > 0.0 {
+                    self.attack_charge = 0.0;
+                    self.action = Action::Idle;
+                    self.anim_time = 0.0;
+                } else if input.attack_held && next_t < SMASH_CHARGE_MAX {
+                    if input.move_x.abs() > 0.45 {
+                        self.body.face_right = input.move_x > 0.0;
+                    }
                     self.action = Action::ChargeSmash { timer: next_t };
                     if (next_t / 0.14).floor() > (timer / 0.14).floor() {
                         let dir = if self.body.face_right { 1.0 } else { -1.0 };
@@ -890,10 +1142,19 @@ impl Fighter {
             } => {
                 let prev_timer = timer;
                 timer += dt;
-                let data = kind.data();
+                let data = kind.data_ex(self.is_dash_attack);
                 let dir = if self.body.face_right { 1.0 } else { -1.0 };
                 match kind {
                     MoveKind::SpecialN => {
+                        // B-reverse: flip facing during startup and kick a little that way.
+                        if timer < B_REVERSE_WINDOW && !self.body.grounded {
+                            let stick = input.move_x;
+                            if stick.abs() > 0.45 && (stick > 0.0) != self.body.face_right {
+                                self.body.face_right = stick > 0.0;
+                                self.body.velocity.x = stick.signum() * 4.2;
+                            }
+                        }
+                        let dir = if self.body.face_right { 1.0 } else { -1.0 };
                         if prev_timer < data.startup && timer >= data.startup {
                             self.pending_projectile = Some(self.spec.kit.projectile());
                             self.burst_ring =
@@ -912,6 +1173,10 @@ impl Fighter {
                     _ => {}
                 }
                 if timer >= data.duration {
+                    if kind == MoveKind::Jab {
+                        self.jab_chain = 0;
+                    }
+                    self.is_dash_attack = false;
                     self.action = if self.body.grounded {
                         Action::Idle
                     } else {
@@ -953,26 +1218,43 @@ impl Fighter {
             _ => {}
         }
 
+        // Recomputed after timed-state updates so a charge cancelled into Idle can shield
+        // on the same frame.
+        let in_charge = matches!(self.action, Action::ChargeSmash { .. });
         let in_attack = matches!(
             self.action,
             Action::Attack { .. } | Action::ChargeSmash { .. }
         );
-        let can_act = !in_stun && !in_attack && !in_dodge && !in_land && !in_charge;
+        let jab_cancel = matches!(
+            self.action,
+            Action::Attack {
+                kind: MoveKind::Jab,
+                timer,
+                ..
+            } if timer < JAB_CANCEL
+        );
+        // Jab cancel keeps the jab locked for movement, but grab/special may interrupt it.
+        let can_act =
+            !in_stun && !in_attack && !in_dodge && !in_land && !in_charge && self.jumpsquat <= 0.0;
+        let can_jab_cancel = jab_cancel && !in_stun && !in_dodge && !in_land;
         let wish_raw = input.move_x.clamp(-1.0, 1.0);
         let was_shielding = self.shielding;
         let flick = wish_raw != 0.0 && self.shield_wish_prev == 0.0;
         self.shield_wish_prev = wish_raw;
+        self.shield_lock = (self.shield_lock - dt).max(0.0);
+        self.parry_window = (self.parry_window - dt).max(0.0);
         let mut shield_ok = self.body.grounded
             && !self.shield_broken
             && self.shield_hp > 0.0
+            && self.shield_lock <= 0.0
             && input.shield
             && !in_stun
             && !in_attack
             && !in_dodge
             && !in_land
             && !in_charge;
-        // E pressed with a direction (or with down) is a roll, not a shield.
-        if input.dodge && self.body.grounded && (wish_raw != 0.0 || input.down) {
+        // Direction or down with dodge is a roll/spot; a plain hold stays a shield.
+        if input.dodge && (!self.body.grounded || wish_raw.abs() > 0.25 || input.down) {
             shield_ok = false;
         }
         if input.grab || input.special {
@@ -985,6 +1267,27 @@ impl Fighter {
         }
         self.shielding = shield_ok;
         let wish = if shield_ok { 0.0 } else { wish_raw };
+        self.crouching = self.body.grounded
+            && input.down
+            && !shield_ok
+            && !in_stun
+            && !in_attack
+            && !in_dodge
+            && !in_land
+            && !in_charge;
+        if shield_ok {
+            self.shield_age = if was_shielding {
+                self.shield_age + dt
+            } else {
+                0.0
+            };
+        } else if was_shielding {
+            self.shield_lock = SHIELD_DROP_LAG;
+            // Letting go of the button (not rolling or acting out of it) opens the parry window.
+            if !input.shield && self.shield_age >= PARRY_MIN_HOLD {
+                self.parry_window = PARRY_WINDOW;
+            }
+        }
         if shield_ok {
             self.shield_pulse -= dt;
             if self.shield_pulse <= 0.0 {
@@ -997,47 +1300,134 @@ impl Fighter {
                 self.shield_broken = false;
             }
         }
-        let roll_press = input.dodge && (!self.body.grounded || wish_raw != 0.0 || input.down);
-        let want_dodge = roll_press || roll_from_shield || self.buf_dodge > 0.0;
+        let roll_press = input.dodge && (!self.body.grounded || wish_raw.abs() > 0.25);
+        // Down without a horizontal stick: spot dodge. Plain E/LB hold stays shield.
+        let spot_press = input.dodge && self.body.grounded && wish_raw.abs() <= 0.25 && input.down;
+        let want_dodge = roll_press || spot_press || roll_from_shield || self.buf_dodge > 0.0;
         let want_attack = (input.attack || self.buf_attack > 0.0) && !shield_ok;
         let want_jump = input.jump || self.buf_jump > 0.0;
         let want_special = input.special || self.buf_special > 0.0;
         let want_grab = (input.grab || self.buf_grab > 0.0) && self.body.grounded;
 
-        // Initiate dodge (roll on ground or directional air-dodge).
+        // Getup options out of a tumble landing: attack = invulnerable jab, dodge = roll.
+        if self.getup_land
+            && matches!(self.action, Action::Land { .. })
+            && (want_attack || want_dodge || wish.abs() > 0.35)
+        {
+            self.getup_land = false;
+            self.buf_attack = 0.0;
+            self.buf_dodge = 0.0;
+            self.invuln = self.invuln.max(0.18);
+            if want_dodge || wish.abs() > 0.35 {
+                let dir_x = if wish.abs() > 0.15 {
+                    wish.signum()
+                } else if self.body.face_right {
+                    -1.0
+                } else {
+                    1.0
+                };
+                self.body.velocity.x = dir_x * 7.0;
+                self.action = Action::Dodge {
+                    timer: 0.0,
+                    air: false,
+                };
+                self.anim_time = 0.0;
+                self.burst_dust = Some((self.body.position, -dir_x, 8));
+                self.sfx_dodge = true;
+            } else {
+                let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                self.body.velocity.x = dir * 2.2;
+                let swing_id = self.alloc_swing_id();
+                self.action = Action::Attack {
+                    kind: MoveKind::Jab,
+                    timer: 0.0,
+                    swing_id,
+                };
+                self.anim_time = 0.0;
+                self.sfx_swing = Some(false);
+                self.burst_dust = Some((self.body.position, -dir, 7));
+            }
+        }
+
+        if can_act && want_dodge {
+            self.shielding = false;
+        }
+        // Initiate dodge: grounded spot (down/neutral) or roll (stick), air spot or directional.
         if can_act && want_dodge && (self.body.grounded || self.body.air_dodges > 0) {
             self.buf_dodge = 0.0;
             self.buf_attack = 0.0;
             self.buf_jump = 0.0;
             self.buf_special = 0.0;
             self.buf_grab = 0.0;
+            self.short_hop_timer = 0.0;
             let air = !self.body.grounded;
             if air {
                 self.body.air_dodges -= 1;
-                let dir_x = if wish != 0.0 {
-                    wish.signum()
-                } else if self.body.face_right {
-                    1.0
+                if wish.abs() < 0.25 && !input.up && !input.down {
+                    // Neutral air dodge: bleed speed and hang briefly.
+                    self.body.velocity.x *= 0.25;
+                    self.body.velocity.y = self.body.velocity.y.max(0.0) * 0.2 + 0.6;
                 } else {
-                    -1.0
-                };
-                self.body.velocity.x = dir_x * 6.5;
-                self.body.velocity.y = if input.up { 5.2 } else { 1.4 };
+                    let dir_x = if wish != 0.0 {
+                        wish.signum()
+                    } else if self.body.face_right {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    self.body.velocity.x = dir_x * 6.5;
+                    self.body.velocity.y = if input.up {
+                        5.2
+                    } else if input.down {
+                        -4.5
+                    } else {
+                        1.4
+                    };
+                }
+            } else if wish.abs() < 0.25 {
+                // Spot dodge: stay put with the same iframes as a roll.
+                self.body.velocity.x = 0.0;
+                self.burst_dust = Some((self.body.position, 0.0, 6));
             } else {
-                let dir_x = if wish != 0.0 {
-                    wish.signum()
-                } else if self.body.face_right {
-                    -1.0
-                } else {
-                    1.0
-                };
+                let dir_x = wish.signum();
                 self.body.velocity.x = dir_x * 7.6;
                 self.burst_dust = Some((self.body.position, -dir_x, 8));
             }
             self.action = Action::Dodge { timer: 0.0, air };
             self.anim_time = 0.0;
             self.sfx_dodge = true;
-        } else if can_act && (want_special || want_grab) {
+        } else if matches!(
+            self.action,
+            Action::Attack {
+                kind: MoveKind::Jab,
+                timer,
+                ..
+            } if {
+                let data = MoveKind::Jab.data();
+                timer >= data.startup + data.active && timer < data.duration
+            }
+        ) && want_attack
+            && self.body.grounded
+            && self.jab_chain < JAB_COMBO_MAX
+        {
+            self.buf_attack = 0.0;
+            self.jab_chain = self.jab_chain.saturating_add(1).min(JAB_COMBO_MAX);
+            let dir = if self.body.face_right { 1.0 } else { -1.0 };
+            // Later jabs step in harder; the finisher lunges.
+            let step = 1.2 + self.jab_chain as f32 * 0.55;
+            self.body.velocity.x = dir * step;
+            let swing_id = self.alloc_swing_id();
+            self.action = Action::Attack {
+                kind: MoveKind::Jab,
+                timer: 0.0,
+                swing_id,
+            };
+            self.anim_time = 0.0;
+            self.sfx_swing = Some(self.jab_chain >= JAB_COMBO_MAX);
+            self.burst_dust = Some((self.body.position, -dir, 4 + self.jab_chain as u32));
+        } else if (can_act || (can_jab_cancel && (want_special || want_grab)))
+            && (want_special || want_grab)
+        {
             self.buf_attack = 0.0;
             self.buf_jump = 0.0;
             self.buf_special = 0.0;
@@ -1057,11 +1447,14 @@ impl Fighter {
             // lock the fighter into endlag with no recovery boost.
             let refuse_up = kind == MoveKind::SpecialU && self.special_up_used;
             if !refuse_up {
+                self.short_hop_timer = 0.0;
+                let faced_right = self.body.face_right;
                 if wish != 0.0 {
                     self.body.face_right = wish > 0.0;
                 }
                 self.attack_charge = 0.0;
                 let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                let pivoted = kind == MoveKind::Grab && self.body.face_right != faced_right;
                 match kind {
                     MoveKind::SpecialS => {
                         self.body.velocity.x = dir * self.spec.kit.dash_speed();
@@ -1075,7 +1468,15 @@ impl Fighter {
                         self.body.on_platform = false;
                         self.burst_ring = Some(self.body.position + Vec3::Y * 0.4);
                     }
-                    MoveKind::Grab => self.body.velocity.x *= 0.4,
+                    MoveKind::Grab => {
+                        if pivoted {
+                            // Pivot grab: flip and step into the opponent.
+                            self.body.velocity.x = dir * 3.2;
+                            self.burst_dust = Some((self.body.position, -dir, 9));
+                        } else {
+                            self.body.velocity.x *= 0.4;
+                        }
+                    }
                     _ => self.body.velocity.x *= 0.3,
                 }
                 let swing_id = self.alloc_swing_id();
@@ -1117,6 +1518,8 @@ impl Fighter {
             }
             if matches!(kind, MoveKind::Smash) && input.attack_held {
                 self.attack_charge = 0.0;
+                self.jab_chain = 0;
+                self.is_dash_attack = false;
                 self.body.velocity.x *= 0.25;
                 self.action = Action::ChargeSmash { timer: 0.0 };
                 self.anim_time = 0.0;
@@ -1124,11 +1527,21 @@ impl Fighter {
             } else {
                 self.attack_charge = 0.0;
                 let dir = if self.body.face_right { 1.0 } else { -1.0 };
+                self.jab_chain = if kind == MoveKind::Jab { 1 } else { 0 };
+                self.is_dash_attack = kind == MoveKind::Smash
+                    && self.body.grounded
+                    && self.body.velocity.x.abs() > 2.2
+                    && !input.attack_held;
                 match kind {
                     MoveKind::Jab => self.body.velocity.x = dir * 1.4,
                     MoveKind::Smash => {
-                        self.body.velocity.x = dir * 5.8;
-                        self.burst_dust = Some((self.body.position, -dir, 8));
+                        let speed = if self.is_dash_attack { 7.4 } else { 5.8 };
+                        self.body.velocity.x = dir * speed;
+                        self.burst_dust = Some((
+                            self.body.position,
+                            -dir,
+                            if self.is_dash_attack { 10 } else { 8 },
+                        ));
                     }
                     MoveKind::UpTilt | MoveKind::DownSweep => {
                         self.body.velocity.x = dir * 0.8;
@@ -1164,7 +1577,14 @@ impl Fighter {
                 wish * self.spec.walk_speed
             };
             let response = if self.body.grounded {
-                GROUND_RESPONSE
+                let reversing = wish != 0.0
+                    && self.body.velocity.x * wish < 0.0
+                    && self.body.velocity.x.abs() > 2.5;
+                if reversing {
+                    DASH_DANCE_RESPONSE
+                } else {
+                    GROUND_RESPONSE
+                }
             } else {
                 self.spec.air_accel
             };
@@ -1182,16 +1602,14 @@ impl Fighter {
                 self.action = Action::Fall;
             } else if want_jump {
                 if self.body.grounded {
+                    // Enter jumpsquat; takeoff happens when the timer ends.
                     self.buf_jump = 0.0;
-                    self.body.velocity.y = self.spec.jump_speed;
-                    self.body.grounded = false;
-                    self.body.on_platform = false;
-                    self.action = Action::Jump;
-                    self.anim_time = 0.0;
-                    self.burst_dust = Some((self.body.position, -wish, 7));
-                    self.sfx_jump = Some(false);
+                    self.jumpsquat = JUMP_SQUAT;
+                    self.body.velocity.x *= 0.55;
+                    self.burst_dust = Some((self.body.position, -wish, 5));
                 } else if self.body.air_jumps > 0 {
                     self.buf_jump = 0.0;
+                    self.short_hop_timer = 0.0;
                     self.body.air_jumps -= 1;
                     self.body.velocity.y = self.spec.jump_speed * 0.94;
                     if wish != 0.0 {
@@ -1214,10 +1632,41 @@ impl Fighter {
             let follow = 1.0 - (-9.5 * dt).exp();
             self.body.velocity.x *= 1.0 - follow;
         } else if in_stun {
-            let drag = if self.body.grounded { 7.5 } else { 1.4 };
+            let drag = if self.body.grounded {
+                7.5
+            } else {
+                STUN_AIR_DRAG
+            };
             self.body.velocity.x *= (-drag * dt).exp();
             if !self.body.grounded {
                 self.body.velocity.x += wish * 3.5 * dt;
+            }
+        }
+
+        // Jumpsquat: brief crouch, then leave the ground.
+        if self.jumpsquat > 0.0 {
+            self.jumpsquat -= dt;
+            self.body.velocity.x *= (-22.0 * dt).exp();
+            if self.jumpsquat <= 0.0 && !in_stun && !in_dodge {
+                self.jumpsquat = 0.0;
+                self.body.velocity.y = self.spec.jump_speed;
+                self.body.grounded = false;
+                self.body.on_platform = false;
+                self.action = Action::Jump;
+                self.anim_time = 0.0;
+                self.short_hop_timer = SHORT_HOP_WINDOW;
+                self.sfx_jump = Some(false);
+                self.burst_dust = Some((self.body.position, -self.body.velocity.x.signum(), 7));
+            }
+        }
+
+        // Short hop: the jump button is no longer held when the window closes.
+        if self.short_hop_timer > 0.0 {
+            self.short_hop_timer -= dt;
+            if self.body.grounded || self.body.velocity.y <= 0.0 || in_stun {
+                self.short_hop_timer = 0.0;
+            } else if self.short_hop_timer <= 0.0 && !input.jump_held {
+                self.body.velocity.y *= SHORT_HOP_KEEP;
             }
         }
 
@@ -1313,6 +1762,7 @@ impl Fighter {
                 self.body.grounded = true;
                 self.body.on_platform = is_plat;
                 self.body.air_jumps = 1;
+                self.wall_jumps = 1;
                 self.special_up_used = false;
                 self.body.air_dodges = 1;
                 if matches!(self.action, Action::Tumble { .. } | Action::Hitstun { .. }) {
@@ -1331,45 +1781,121 @@ impl Fighter {
                         self.burst_dust = Some((self.body.position, -tech_dir, 10));
                         self.sfx_tech = true;
                     } else {
-                        self.action = Action::Land { timer: 0.14 };
+                        self.getup_land = true;
+                        self.action = Action::Land { timer: 0.22 };
                         self.anim_time = 0.0;
                         self.burst_dust = Some((self.body.position, 0.0, 12));
                         self.sfx_land = Some(true);
                     }
+                } else if let Action::Attack { kind, timer, .. } = self.action {
+                    if let Some(lag) = kind.aerial_landing_lag() {
+                        self.getup_land = false;
+                        if kind.aerial_autocancels(timer) {
+                            // Autocancel: early/late aerials land clean with almost no lag.
+                            self.action = Action::Land { timer: 0.03 };
+                            self.anim_time = 0.0;
+                            self.burst_dust = Some((self.body.position, 0.0, 5));
+                            self.sfx_land = Some(false);
+                        } else {
+                            // Aerials and air specials cancel into landing lag. Buffering dodge /
+                            // shield (L-cancel) halves the freeze so you can keep pressure.
+                            let mut lag = lag;
+                            let l_cancel = input.dodge || self.buf_dodge > 0.0;
+                            if l_cancel {
+                                self.buf_dodge = 0.0;
+                                lag *= L_CANCEL;
+                                self.burst_ring = Some(self.body.position + Vec3::Y * 0.35);
+                            }
+                            self.action = Action::Land { timer: lag };
+                            self.anim_time = 0.0;
+                            self.burst_dust =
+                                Some((self.body.position, 0.0, if lag > 0.16 { 11 } else { 8 }));
+                            self.sfx_land = Some(lag > 0.16);
+                        }
+                    }
                 } else if matches!(self.action, Action::Dodge { air: true, .. }) {
-                    self.action = Action::Land { timer: 0.16 };
+                    // Waveland: keep the air-dodge slide with almost no landing lag.
+                    self.getup_land = false;
+                    let slide = self.body.velocity.x.clamp(-8.5, 8.5);
+                    self.action = Action::Land { timer: 0.05 };
+                    self.body.velocity.x = slide;
                     self.anim_time = 0.0;
-                    self.burst_dust = Some((self.body.position, 0.0, 10));
+                    self.burst_dust = Some((self.body.position, -slide.signum(), 9));
                     self.sfx_land = Some(false);
+                    self.sfx_waveland = true;
+                    self.burst_ring = Some(self.body.position + Vec3::Y * 0.25);
                 } else if !in_attack && !in_dodge && impact > 3.2 {
+                    self.getup_land = false;
                     self.action = Action::Land { timer: 0.09 };
                     self.anim_time = 0.0;
                     let heavy = impact > 7.0;
                     self.burst_dust = Some((self.body.position, 0.0, if heavy { 10 } else { 7 }));
                     self.sfx_land = Some(heavy);
                 }
-            } else if let (true, Some((dir, ledge_top))) = (stage.solid.is_some(), solid_wall) {
-                // Rock stages: pulling up over any ledge within reach of the fighter's hands.
-                let rise = ledge_top - self.body.position.y;
+            } else if stage.solid.is_some() {
+                if let Some((dir, ledge_top)) = solid_wall {
+                    self.wall_contact = Some(dir);
+                    self.wall_cling = 0.12;
+                    // Wall tech: dodge into a wall during tumble to bounce off with brief invuln.
+                    if in_stun && (input.dodge || self.buf_dodge > 0.0) {
+                        self.buf_dodge = 0.0;
+                        self.wall_cling = 0.0;
+                        self.body.velocity.x = -dir * WALL_TECH_SPEED;
+                        self.body.velocity.y = self.body.velocity.y.abs().clamp(3.5, 8.0);
+                        self.invuln = self.invuln.max(0.22);
+                        self.action = Action::Dodge {
+                            timer: 0.0,
+                            air: true,
+                        };
+                        self.anim_time = 0.0;
+                        self.burst_ring = Some(self.body.position + Vec3::Y * 0.6);
+                        self.burst_dust = Some((self.body.position, dir, 10));
+                        self.sfx_tech = true;
+                    } else if !in_stun && !in_attack && self.ledge_cooldown <= 0.0 && {
+                        let rise = ledge_top - self.body.position.y;
+                        rise > 0.05 && rise <= 1.3
+                    } {
+                        let edge_x = self.body.position.x + dir * SOLID_HALF_WIDTH;
+                        self.body.position.y = ledge_top + 0.05;
+                        self.body.velocity = Vec3::new(dir * 3.8, 7.6, 0.0);
+                        self.body.face_right = dir > 0.0;
+                        self.body.air_jumps = 1;
+                        self.wall_jumps = 1;
+                        self.special_up_used = false;
+                        self.body.air_dodges = 1;
+                        self.invuln = self.invuln.max(0.28);
+                        self.ledge_cooldown = 0.65;
+                        self.wall_cling = 0.0;
+                        self.action = Action::Jump;
+                        self.anim_time = 0.0;
+                        self.burst_dust = Some((Vec3::new(edge_x, ledge_top, 0.0), -dir, 7));
+                        self.sfx_ledge = true;
+                    }
+                }
+                // Wall jump can still fire a few frames after the last contact so a jump
+                // pressed on the rebound frame still counts.
                 if !in_stun
                     && !in_attack
-                    && self.ledge_cooldown <= 0.0
-                    && rise > 0.05
-                    && rise <= 1.3
+                    && !in_dodge
+                    && !matches!(self.action, Action::Jump | Action::DoubleJump)
+                    && self.wall_jumps > 0
+                    && self.wall_cling > 0.0
+                    && (input.jump || self.buf_jump > 0.0)
                 {
-                    let edge_x = self.body.position.x + dir * SOLID_HALF_WIDTH;
-                    self.body.position.y = ledge_top + 0.05;
-                    self.body.velocity = Vec3::new(dir * 3.8, 7.6, 0.0);
-                    self.body.face_right = dir > 0.0;
-                    self.body.air_jumps = 1;
-                    self.special_up_used = false;
-                    self.body.air_dodges = 1;
-                    self.invuln = self.invuln.max(0.28);
-                    self.ledge_cooldown = 0.65;
-                    self.action = Action::Jump;
-                    self.anim_time = 0.0;
-                    self.burst_dust = Some((Vec3::new(edge_x, ledge_top, 0.0), -dir, 7));
-                    self.sfx_ledge = true;
+                    if let Some(dir) = self.wall_contact {
+                        self.buf_jump = 0.0;
+                        self.wall_jumps -= 1;
+                        self.wall_cling = 0.0;
+                        self.short_hop_timer = 0.0;
+                        self.body.velocity.x = -dir * WALL_JUMP_SPEED;
+                        self.body.velocity.y = self.spec.jump_speed * 0.92;
+                        self.body.face_right = -dir > 0.0;
+                        self.action = Action::DoubleJump;
+                        self.anim_time = 0.0;
+                        self.burst_dust = Some((self.body.position, dir, 8));
+                        self.burst_ring = Some(self.body.position + Vec3::Y * 0.5);
+                        self.sfx_jump = Some(true);
+                    }
                 }
             } else if stage.solid.is_none()
                 && !self.body.grounded
@@ -1399,6 +1925,7 @@ impl Fighter {
                     self.body.velocity = Vec3::new(inward * 3.8, 7.6, 0.0);
                     self.body.face_right = inward > 0.0;
                     self.body.air_jumps = 1;
+                    self.wall_jumps = 1;
                     self.special_up_used = false;
                     self.body.air_dodges = 1;
                     self.invuln = self.invuln.max(0.28);
@@ -1468,6 +1995,16 @@ impl Fighter {
         self.last_hit_swing = swing_id;
         self.percent = (self.percent + damage).min(999.0);
         self.peak_percent = self.peak_percent.max(self.percent);
+        let mut kb_velocity = kb_velocity;
+        let mut hitstun = hitstun;
+        let mut tumble = tumble;
+        // Crouch cancel: holding down on the ground softens the launch so you can act sooner.
+        if self.crouching && self.body.grounded && kb_velocity.y < 6.5 {
+            kb_velocity *= CROUCH_KB;
+            hitstun *= CROUCH_STUN;
+            tumble = false;
+            self.burst_dust = Some((self.body.position, 0.0, 5));
+        }
         self.body.velocity = kb_velocity;
         if kb_velocity.y > 0.8 {
             self.body.grounded = false;
@@ -1476,6 +2013,11 @@ impl Fighter {
         self.hitlag = hitlag;
         self.flash_timer = hitlag + 0.06;
         self.attack_charge = 0.0;
+        self.short_hop_timer = 0.0;
+        self.jumpsquat = 0.0;
+        self.parry_window = 0.0;
+        self.getup_land = false;
+        self.di_pending = hitlag > 0.0;
         self.buf_attack = 0.0;
         self.buf_jump = 0.0;
         self.buf_dodge = 0.0;
@@ -1500,6 +2042,44 @@ impl Fighter {
     /// Whether the fighter still has their up special for this airtime.
     pub fn can_up_special(&self) -> bool {
         !self.special_up_used
+    }
+
+    /// Whether a wall jump is still available this airtime.
+    pub fn can_wall_jump(&self) -> bool {
+        self.wall_jumps > 0
+    }
+
+    /// Records a move that dealt damage so repeating it deals less.
+    pub fn note_connecting_move(&mut self, kind: MoveKind) {
+        self.move_history[self.move_hist_i % STALE_WINDOW] = Some(kind);
+        self.move_hist_i = self.move_hist_i.wrapping_add(1);
+    }
+
+    /// Damage / knockback multiplier from recent repeats of `kind` (1.0 = fresh).
+    pub fn stale_mult(&self, kind: MoveKind) -> f32 {
+        let n = self
+            .move_history
+            .iter()
+            .filter(|m| **m == Some(kind))
+            .count();
+        match n {
+            0 => 1.0,
+            1 => 0.92,
+            2 => 0.84,
+            3 => 0.78,
+            _ => 0.72,
+        }
+    }
+
+    /// Extra damage/kb for the third jab in a chain.
+    pub fn jab_finisher_mult(&self) -> f32 {
+        if self.jab_chain >= JAB_COMBO_MAX {
+            1.35
+        } else if self.jab_chain == 2 {
+            1.08
+        } else {
+            1.0
+        }
     }
 
     /// True during the active window of a counter stance, which negates melee hits.
@@ -1576,18 +2156,79 @@ impl Fighter {
         (self.shield_hp / SHIELD_MAX).clamp(0.0, 1.0)
     }
 
-    /// Takes a hit on the shield: no percent damage, a small push, and the shield drains.
-    /// Returns true when the shield breaks; the fighter is then stunned and must wait to recover.
-    pub fn absorb_shield_hit(&mut self, swing_id: u32, damage: f32, push_dir_x: f32) -> bool {
+    /// Directional influence: the direction held as hitlag ends bends the launch by up to
+    /// `DI_MAX_DEG`. Only the part of the stick across the launch counts, so holding along
+    /// the launch does nothing, and the launch speed never changes.
+    /// Shifts the fighter a short distance during hitlag. Holding into the blast zone
+    /// makes a borderline KO connect; holding away can save a stock.
+    fn apply_asdi(&mut self, input: Input) {
+        let stick = Vec2::new(
+            input.move_x.clamp(-1.0, 1.0),
+            (input.up as i8 - input.down as i8) as f32,
+        )
+        .clamp_length_max(1.0);
+        if stick.length_squared() < 0.04 {
+            return;
+        }
+        self.body.position.x += stick.x * ASDI_RANGE;
+        if !self.body.grounded {
+            self.body.position.y += stick.y * ASDI_RANGE;
+        }
+    }
+
+    fn apply_di(&mut self, input: Input) {
+        if self.body.grounded
+            || !matches!(self.action, Action::Hitstun { .. } | Action::Tumble { .. })
+        {
+            return;
+        }
+        let stick = Vec2::new(input.move_x, (input.up as i8 - input.down as i8) as f32);
+        self.body.velocity = di_bend(self.body.velocity, stick);
+    }
+
+    /// True right after the shield is released: a hit landing now is parried.
+    pub fn can_parry(&self) -> bool {
+        self.parry_window > 0.0
+            && self.body.grounded
+            && matches!(self.action, Action::Idle | Action::Walk | Action::Run)
+    }
+
+    /// Parries a hit (perfect shield): no damage, no shield wear and no pushback. Returns
+    /// false when this swing has already been dealt with.
+    pub fn parry(&mut self, swing_id: u32) -> bool {
         if swing_id == self.last_hit_swing {
             return false;
         }
         self.last_hit_swing = swing_id;
+        self.parry_window = 0.0;
+        self.shield_lock = 0.0;
+        self.flash_timer = 0.12;
+        self.hitlag = 0.05;
+        self.invuln = self.invuln.max(0.12);
+        self.burst_ring = Some(self.body.position + Vec3::Y * 0.9);
+        true
+    }
+
+    /// Takes a hit on the shield: no percent damage, a small push, and the shield drains.
+    /// Returns `None` when this swing already hit the shield. On `Broke` the fighter is
+    /// stunned and must wait for the shield to recover.
+    pub fn absorb_shield_hit(
+        &mut self,
+        swing_id: u32,
+        damage: f32,
+        push_dir_x: f32,
+    ) -> Option<ShieldOutcome> {
+        if swing_id == self.last_hit_swing {
+            return None;
+        }
+        self.last_hit_swing = swing_id;
         self.shield_hp = (self.shield_hp - damage * SHIELD_DRAIN - 1.0).max(0.0);
         self.body.velocity.x += push_dir_x * 2.2;
-        self.flash_timer = 0.05;
+        // Shield stun: freeze both the block frames and any drop/grab attempt for a beat.
+        self.hitlag = (0.05 + damage * 0.005).clamp(0.05, 0.2);
+        self.flash_timer = self.hitlag.max(0.05);
         if self.shield_hp > 0.0 {
-            return false;
+            return Some(ShieldOutcome::Blocked);
         }
         self.shield_broken = true;
         self.shielding = false;
@@ -1601,7 +2242,7 @@ impl Fighter {
         self.buf_grab = 0.0;
         self.action = Action::Hitstun { timer: 0.9 };
         self.anim_time = 0.0;
-        true
+        Some(ShieldOutcome::Broke)
     }
 
     /// Rebounds cleanly out of a simultaneous hitbox clash without dealing damage.
@@ -1651,7 +2292,14 @@ impl Fighter {
             Action::Dodge { timer, .. } => clips.dodge.sample(timer * 1.4, &mut target),
             Action::Attack { kind, timer, .. } => match kind {
                 MoveKind::Jab => clips.jab.sample(timer, &mut target),
-                MoveKind::Smash => clips.smash.sample(timer, &mut target),
+                MoveKind::Smash => {
+                    let t = if self.is_dash_attack {
+                        timer * 1.35
+                    } else {
+                        timer
+                    };
+                    clips.smash.sample(t, &mut target);
+                }
                 MoveKind::UpTilt | MoveKind::Uair => clips.up_atk.sample(timer * 1.45, &mut target),
                 MoveKind::DownSweep => clips.down_atk.sample(timer * 1.45, &mut target),
                 MoveKind::Nair => clips.nair.sample(timer, &mut target),
@@ -1819,7 +2467,7 @@ impl Fighter {
         else {
             return None;
         };
-        let data = kind.data();
+        let data = kind.data_ex(self.is_dash_attack);
         if timer < data.startup || timer > data.startup + data.active {
             return None;
         }
@@ -2065,19 +2713,21 @@ mod tests {
             true,
         )
         .unwrap();
+        // Holding the button through the rise makes the first jump a full hop.
+        let held = Input {
+            jump_held: true,
+            ..Default::default()
+        };
         f.step(
             &avatar,
             &clips,
             &stage,
-            Input {
-                jump: true,
-                ..Default::default()
-            },
+            Input { jump: true, ..held },
             STEP,
             true,
         );
         for _ in 0..14 {
-            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            f.step(&avatar, &clips, &stage, held, STEP, true);
         }
         f.step(
             &avatar,
@@ -2913,11 +3563,17 @@ mod tests {
     fn shield_absorbs_damage_without_percent_and_breaks_when_drained() {
         let (mut f, _stage) = shield_fighter();
         f.shielding = true;
-        assert!(!f.absorb_shield_hit(3, 10.0, 1.0));
+        assert_eq!(
+            f.absorb_shield_hit(3, 10.0, 1.0),
+            Some(ShieldOutcome::Blocked)
+        );
         assert_eq!(f.percent, 0.0);
         assert!(f.shield_fraction() < 1.0);
         assert!(!matches!(f.action, Action::Hitstun { .. }));
-        assert!(f.absorb_shield_hit(4, 500.0, 1.0));
+        assert_eq!(
+            f.absorb_shield_hit(4, 500.0, 1.0),
+            Some(ShieldOutcome::Broke)
+        );
         assert!(matches!(f.action, Action::Hitstun { .. }));
         assert!(f.shield_broken);
         assert!(!f.is_shielding());
@@ -3092,7 +3748,7 @@ mod tests {
                 STEP,
                 &mut bursts,
             );
-            landed += hits.len();
+            landed += hits.hits.len();
         }
         assert_eq!(landed, 1);
         assert!(fighters[1].percent > 0.0);
@@ -3287,13 +3943,13 @@ mod tests {
         let mut fighters = [att, def];
         let mut bursts = Vec::new();
         for _ in 0..20 {
+            // Stick alone must not free the grab; mashing buttons is the escape route.
             fighters[1].step(
                 &avatar,
                 &clips,
                 &stage,
                 Input {
                     move_x: 1.0,
-                    attack: true,
                     ..Default::default()
                 },
                 STEP,
@@ -3317,6 +3973,1424 @@ mod tests {
                 assert!(!kit.move_name(kind).is_empty());
             }
             assert!(kit.projectile().damage > 0.0);
+        }
+    }
+
+    fn test_fighter(avatar: &Avatar, x: f32, face_right: bool) -> Fighter {
+        Fighter::new(
+            avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            x,
+            face_right,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn jab_chains_into_a_three_hit_combo() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.jab_chain = 1;
+        let data = MoveKind::Jab.data();
+        f.action = Action::Attack {
+            kind: MoveKind::Jab,
+            timer: data.startup + data.active + 0.01,
+            swing_id: 1,
+        };
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                attack: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert_eq!(f.jab_chain, 2);
+        assert!(
+            matches!(f.action, Action::Attack { kind: MoveKind::Jab, timer, .. } if timer < 0.02)
+        );
+
+        f.action = Action::Attack {
+            kind: MoveKind::Jab,
+            timer: data.startup + data.active + 0.01,
+            swing_id: 2,
+        };
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                attack: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert_eq!(f.jab_chain, 3);
+        assert!(f.jab_finisher_mult() > 1.2);
+    }
+
+    #[test]
+    fn stale_moves_deal_less_after_repeating() {
+        let avatar = dummy_avatar();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        assert_eq!(f.stale_mult(MoveKind::Smash), 1.0);
+        for _ in 0..3 {
+            f.note_connecting_move(MoveKind::Smash);
+        }
+        assert!(f.stale_mult(MoveKind::Smash) < 0.85);
+        assert_eq!(f.stale_mult(MoveKind::Jab), 1.0);
+    }
+
+    #[test]
+    fn air_dodge_landing_is_a_waveland() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.grounded = false;
+        f.body.position = Vec3::new(0.0, 0.12, 0.0);
+        f.body.velocity = Vec3::new(6.0, -8.0, 0.0);
+        f.action = Action::Dodge {
+            timer: 0.1,
+            air: true,
+        };
+        f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        let Action::Land { timer } = f.action else {
+            panic!("expected waveland land, got {:?}", f.action);
+        };
+        assert!(timer <= 0.06, "waveland lag was {timer}");
+        assert!(
+            f.body.velocity.x.abs() > 4.0,
+            "waveland should keep slide, vx={}",
+            f.body.velocity.x
+        );
+    }
+
+    #[test]
+    fn down_dodge_on_the_ground_is_a_spot_dodge() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                dodge: true,
+                down: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(matches!(f.action, Action::Dodge { air: false, .. }));
+        assert!(
+            f.body.velocity.x.abs() < 0.1,
+            "spot dodge should not slide, vx={}",
+            f.body.velocity.x
+        );
+    }
+
+    #[test]
+    fn mashing_shortens_a_grab() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut held = test_fighter(&avatar, 1.0, false);
+        held.get_grabbed(1.5);
+        let before = held.grabbed_timer;
+        held.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                attack: true,
+                jump: true,
+                dodge: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            held.grabbed_timer < before - 0.2,
+            "mash should cut grab time: {before} -> {}",
+            held.grabbed_timer
+        );
+    }
+
+    #[test]
+    fn running_tap_a_is_a_dash_attack() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.velocity.x = 5.5;
+        f.action = Action::Run;
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                attack: true,
+                move_x: 1.0,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(f.is_dash_attack, "expected dash attack from a run tap");
+        assert!(matches!(
+            f.action,
+            Action::Attack {
+                kind: MoveKind::Smash,
+                ..
+            }
+        ));
+        let dash = MoveKind::Smash.data_ex(true);
+        let full = MoveKind::Smash.data();
+        assert!(dash.startup < full.startup);
+        assert!(dash.damage < full.damage);
+    }
+
+    #[test]
+    fn dash_dance_reverses_faster_than_normal() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut dash = test_fighter(&avatar, 0.0, true);
+        let mut crawl = test_fighter(&avatar, 0.0, true);
+        dash.body.velocity.x = 5.0;
+        crawl.body.velocity.x = 1.5; // under the dash-dance speed gate
+        let d0 = dash.body.velocity.x;
+        let c0 = crawl.body.velocity.x;
+        let rev = Input {
+            move_x: -1.0,
+            ..Default::default()
+        };
+        dash.step(&avatar, &clips, &stage, rev, STEP, true);
+        crawl.step(&avatar, &clips, &stage, rev, STEP, true);
+        let dash_cut = d0 - dash.body.velocity.x;
+        let crawl_cut = c0 - crawl.body.velocity.x;
+        assert!(
+            dash_cut > crawl_cut + 1.5,
+            "dash dance should snatch velocity harder: dash_cut={dash_cut} crawl_cut={crawl_cut}"
+        );
+    }
+
+    #[test]
+    fn waveland_sets_sfx_flag() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.grounded = false;
+        f.body.position = Vec3::new(0.0, 0.12, 0.0);
+        f.body.velocity = Vec3::new(6.0, -8.0, 0.0);
+        f.action = Action::Dodge {
+            timer: 0.1,
+            air: true,
+        };
+        f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        assert!(f.sfx_waveland, "waveland should raise the SFX/popup flag");
+    }
+
+    #[test]
+    fn grounded_jump_uses_jumpsquat_before_leaving() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                jump: true,
+                jump_held: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(f.body.grounded, "first frame should still be on the ground");
+        assert!(f.jumpsquat > 0.0);
+        for _ in 0..6 {
+            f.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input {
+                    jump_held: true,
+                    ..Default::default()
+                },
+                STEP,
+                true,
+            );
+        }
+        assert!(!f.body.grounded, "jumpsquat should have taken off");
+        assert!(matches!(f.action, Action::Jump));
+        assert_eq!(f.jumpsquat, 0.0);
+    }
+
+    #[test]
+    fn early_aerial_autocancels_on_landing() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.position = Vec3::new(0.0, 0.12, 0.0);
+        f.body.velocity = Vec3::new(0.0, -8.0, 0.0);
+        f.body.grounded = false;
+        f.action = Action::Attack {
+            kind: MoveKind::Nair,
+            timer: 0.02,
+            swing_id: 3,
+        };
+        assert!(MoveKind::Nair.aerial_autocancels(0.02));
+        f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        let Action::Land { timer } = f.action else {
+            panic!("expected autocancel land, got {:?}", f.action);
+        };
+        assert!(timer <= 0.04, "autocancel lag was {timer}");
+    }
+
+    #[test]
+    fn pivot_grab_flips_and_steps_in() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        assert!(f.body.face_right);
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                grab: true,
+                move_x: -1.0,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(!f.body.face_right, "pivot grab should turn around");
+        assert!(matches!(
+            f.action,
+            Action::Attack {
+                kind: MoveKind::Grab,
+                ..
+            }
+        ));
+        assert!(
+            f.body.velocity.x < -1.0,
+            "pivot grab should step into the turn, vx={}",
+            f.body.velocity.x
+        );
+    }
+
+    #[test]
+    fn crouch_cancel_softens_a_grounded_hit() {
+        let avatar = dummy_avatar();
+        let mut standing = test_fighter(&avatar, 0.0, true);
+        let mut crouching = test_fighter(&avatar, 0.0, true);
+        crouching.crouching = true;
+        let launch = Vec3::new(10.0, 4.0, 0.0);
+        assert!(standing.apply_hit(1, 12.0, launch, 0.08, 0.5, true));
+        assert!(crouching.apply_hit(1, 12.0, launch, 0.08, 0.5, true));
+        assert!(
+            crouching.body.velocity.length() < standing.body.velocity.length() * 0.7,
+            "crouch kb {} vs stand {}",
+            crouching.body.velocity.length(),
+            standing.body.velocity.length()
+        );
+        assert!(matches!(crouching.action, Action::Hitstun { .. }));
+        assert!(matches!(standing.action, Action::Tumble { .. }));
+    }
+
+    #[test]
+    fn special_n_b_reverses_during_startup() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.grounded = false;
+        f.body.face_right = true;
+        f.action = Action::Attack {
+            kind: MoveKind::SpecialN,
+            timer: 0.02,
+            swing_id: 3,
+        };
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                move_x: -1.0,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(!f.body.face_right, "B-reverse should flip facing");
+        assert!(f.body.velocity.x < 0.0, "B-reverse should kick left");
+    }
+
+    #[test]
+    fn tumble_landing_can_getup_attack() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.getup_land = true;
+        f.action = Action::Land { timer: 0.2 };
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                attack: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(
+                f.action,
+                Action::Attack {
+                    kind: MoveKind::Jab,
+                    ..
+                }
+            ),
+            "getup should jab, got {:?}",
+            f.action
+        );
+        assert!(f.invuln > 0.0);
+        assert!(!f.getup_land);
+    }
+
+    #[test]
+    fn charging_smash_cancels_into_shield() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.action = Action::ChargeSmash { timer: 0.2 };
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                shield: true,
+                attack_held: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(f.is_shielding(), "charge should cancel into shield");
+        assert!(matches!(
+            f.action,
+            Action::Idle | Action::Walk | Action::Run
+        ));
+    }
+
+    #[test]
+    fn jab_cancels_into_a_grab() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.action = Action::Attack {
+            kind: MoveKind::Jab,
+            timer: 0.05,
+            swing_id: 2,
+        };
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                grab: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(
+                f.action,
+                Action::Attack {
+                    kind: MoveKind::Grab,
+                    ..
+                }
+            ),
+            "jab should cancel into grab, got {:?}",
+            f.action
+        );
+    }
+
+    #[test]
+    fn wall_tech_bounces_off_the_island_hull() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = island_fighter(0.0);
+        let solid = stage.solid.as_ref().unwrap();
+        // Place just outside the left hull facing into it while tumbling.
+        let tip = solid.min_x();
+        f.body.grounded = false;
+        f.body.position = Vec3::new(tip - 0.55, -3.0, 0.0);
+        f.body.velocity = Vec3::new(6.0, -1.0, 0.0);
+        f.action = Action::Tumble { timer: 0.8 };
+        f.buf_dodge = 0.1;
+        for _ in 0..30 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            if f.sfx_tech {
+                break;
+            }
+        }
+        assert!(f.sfx_tech, "expected a wall tech");
+        assert!(
+            f.body.velocity.x < -1.0,
+            "tech should bounce left away from the hull, vx={}",
+            f.body.velocity.x
+        );
+        assert!(f.invuln > 0.0);
+    }
+
+    #[test]
+    fn wall_jump_kicks_off_the_island_hull() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let (mut f, stage) = island_fighter(0.0);
+        let solid = stage.solid.as_ref().unwrap();
+        let tip = solid.min_x();
+        f.body.grounded = false;
+        f.body.air_jumps = 0;
+        f.wall_jumps = 1;
+        f.action = Action::Fall;
+        f.body.position = Vec3::new(tip - 0.55, -3.0, 0.0);
+        f.body.velocity = Vec3::new(5.0, -2.0, 0.0);
+        // Drive into the hull until contact sticks, then jump.
+        let mut saw_wall = false;
+        for _ in 0..20 {
+            f.step(
+                &avatar,
+                &clips,
+                &stage,
+                Input {
+                    move_x: 1.0,
+                    ..Default::default()
+                },
+                STEP,
+                true,
+            );
+            if f.wall_contact.is_some() {
+                saw_wall = true;
+                break;
+            }
+        }
+        assert!(
+            saw_wall,
+            "never touched the hull (pos={:?})",
+            f.body.position
+        );
+        f.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                move_x: 1.0,
+                jump: true,
+                ..Default::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(f.action, Action::DoubleJump),
+            "expected wall jump, got {:?} wall={:?} wj={} aj={} pos={:?}",
+            f.action,
+            f.wall_contact,
+            f.wall_jumps,
+            f.body.air_jumps,
+            f.body.position
+        );
+        assert_eq!(f.wall_jumps, 0);
+        assert!(f.body.velocity.x < 0.0, "wall jump should kick outward");
+    }
+
+    #[test]
+    fn landing_an_aerial_puts_you_in_lag_and_l_cancel_halves_it() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let land = |l_cancel: bool| {
+            let mut f = test_fighter(&avatar, 0.0, true);
+            f.body.position = Vec3::new(0.0, 0.12, 0.0);
+            f.body.velocity = Vec3::new(0.0, -8.0, 0.0);
+            f.body.grounded = false;
+            f.action = Action::Attack {
+                kind: MoveKind::Nair,
+                timer: 0.15,
+                swing_id: 9,
+            };
+            if l_cancel {
+                f.buf_dodge = 0.1;
+            }
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            f
+        };
+        let full = land(false);
+        let Action::Land { timer: full_lag } = full.action else {
+            panic!("expected landing lag, got {:?}", full.action);
+        };
+        assert!(
+            (full_lag - 0.18).abs() < 0.001,
+            "nair landing lag was {full_lag}"
+        );
+
+        let cancel = land(true);
+        let Action::Land { timer: cancel_lag } = cancel.action else {
+            panic!("expected L-cancelled landing, got {:?}", cancel.action);
+        };
+        assert!(
+            (cancel_lag - full_lag * L_CANCEL).abs() < 0.001,
+            "L-cancel {cancel_lag} should be half of {full_lag}"
+        );
+    }
+
+    #[test]
+    fn asdi_shifts_position_during_hitlag_without_changing_launch_speed() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        f.body.grounded = false;
+        assert!(f.apply_hit(1, 10.0, Vec3::new(12.0, 8.0, 0.0), 0.1, 0.5, true));
+        let speed = f.body.velocity.length();
+        let input = Input {
+            move_x: -1.0,
+            up: true,
+            ..Default::default()
+        };
+        // Drain hitlag so ASDI + DI fire.
+        while f.hitlag > 0.0 {
+            f.step(&avatar, &clips, &stage, input, STEP, true);
+        }
+        assert!(
+            f.body.position.x < -0.15,
+            "ASDI should have shifted left, got x={}",
+            f.body.position.x
+        );
+        assert!(
+            (f.body.velocity.length() - speed).abs() < 0.02,
+            "DI/ASDI must keep launch speed"
+        );
+    }
+
+    #[test]
+    fn edge_latch_keeps_a_press_until_a_step_takes_it() {
+        let mut latch = EdgeLatch::default();
+        let pressed = latch.merge(Input {
+            attack: true,
+            move_x: 1.0,
+            ..Default::default()
+        });
+        assert!(pressed.attack);
+        // The next rendered frame no longer reports the press, and no step has run yet.
+        let pending = latch.merge(Input::default());
+        assert!(pending.attack, "the press is still waiting for a step");
+        assert!(!pending.jump && !pending.special && !pending.grab && !pending.dodge);
+        assert_eq!(pending.move_x, 0.0, "directions are never latched");
+        latch.clear();
+        assert!(!latch.merge(Input::default()).attack);
+    }
+
+    #[test]
+    fn tapping_jump_is_a_short_hop_and_holding_it_a_full_hop() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let peak_when_held_for = |steps: usize| {
+            let mut f = test_fighter(&avatar, 0.0, true);
+            let mut peak = 0.0f32;
+            for i in 0..120 {
+                let input = Input {
+                    jump: i == 0,
+                    jump_held: i < steps,
+                    ..Default::default()
+                };
+                f.step(&avatar, &clips, &stage, input, STEP, true);
+                peak = peak.max(f.body.position.y);
+            }
+            assert!(f.body.grounded);
+            peak
+        };
+        let tap = peak_when_held_for(2);
+        let full = peak_when_held_for(40);
+        // v^2 / 2g = 9.6^2 / 56 for the default fighter.
+        assert!((full - 1.65).abs() < 0.12, "full hop height {full}");
+        assert!(
+            tap > 0.6 && tap < full * 0.62,
+            "short hop {tap} vs full hop {full}"
+        );
+        // Letting go after the window has closed no longer cuts the jump.
+        let late = peak_when_held_for(8);
+        assert!((late - full).abs() < 0.01, "late release {late} vs {full}");
+    }
+
+    /// Velocity the moment hitlag ends, with `input` held throughout the freeze.
+    fn launch_with(input: Input, launch: Vec3) -> Vec3 {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        assert!(f.apply_hit(7, 10.0, launch, 0.1, 0.5, true));
+        while f.hitlag > 0.0 {
+            f.step(&avatar, &clips, &stage, input, STEP, true);
+        }
+        f.body.velocity
+    }
+
+    #[test]
+    fn held_direction_bends_the_launch_without_changing_its_speed() {
+        let up = Vec3::new(0.0, 15.0, 0.0);
+        let none = launch_with(Input::default(), up);
+        assert_eq!(none, up, "no direction, no change");
+
+        // Along the launch does nothing.
+        let along = launch_with(
+            Input {
+                up: true,
+                ..Default::default()
+            },
+            up,
+        );
+        assert!((along - up).length() < 1.0e-4, "{along}");
+
+        // Across the launch bends it the full 18 degrees that way.
+        for side in [1.0f32, -1.0] {
+            let bent = launch_with(
+                Input {
+                    move_x: side,
+                    ..Default::default()
+                },
+                up,
+            );
+            assert!((bent.length() - 15.0).abs() < 1.0e-3, "speed kept: {bent}");
+            let from_vertical = bent.x.atan2(bent.y).to_degrees();
+            assert!(
+                (from_vertical - side * DI_MAX_DEG).abs() < 0.05,
+                "bent {from_vertical} degrees toward {side}"
+            );
+        }
+
+        // A sideways launch held upward climbs; held downward it flattens.
+        let side = Vec3::new(12.0, 9.0, 0.0);
+        let raised = launch_with(
+            Input {
+                up: true,
+                ..Default::default()
+            },
+            side,
+        );
+        let lowered = launch_with(
+            Input {
+                down: true,
+                ..Default::default()
+            },
+            side,
+        );
+        assert!(raised.y > 9.5 && raised.x < 12.0, "{raised}");
+        assert!(lowered.y < 8.5 && lowered.x > 12.0, "{lowered}");
+        assert!((raised.length() - 15.0).abs() < 1.0e-3);
+    }
+
+    /// Defender that held the shield for a moment and let go on the last step.
+    fn fighter_that_just_released_shield(avatar: &Avatar, x: f32) -> Fighter {
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut def = test_fighter(avatar, x, false);
+        let hold = Input {
+            shield: true,
+            ..Default::default()
+        };
+        for _ in 0..6 {
+            def.step(avatar, &clips, &stage, hold, STEP, true);
+        }
+        assert!(def.is_shielding());
+        def.step(avatar, &clips, &stage, Input::default(), STEP, true);
+        assert!(!def.is_shielding());
+        def
+    }
+
+    fn jab_into(def: Fighter, avatar: &Avatar) -> ([Fighter; 2], Vec<crate::combat::CombatEvent>) {
+        let stage = StageGeometry::default();
+        let mut att = test_fighter(avatar, 0.0, true);
+        att.action = Action::Attack {
+            kind: MoveKind::Jab,
+            timer: MoveKind::Jab.data().startup + 0.02,
+            swing_id: 9,
+        };
+        att.update_world(avatar, 0.0);
+        let mut fighters = [att, def];
+        fighters[1].update_world(avatar, 0.0);
+        let (mut events, mut bursts) = (Vec::new(), Vec::new());
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [avatar, avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        (fighters, events)
+    }
+
+    #[test]
+    fn releasing_the_shield_just_before_a_hit_parries_it() {
+        use crate::combat::{CombatEvent, PARRY_FREEZE};
+        let avatar = dummy_avatar();
+        let def = fighter_that_just_released_shield(&avatar, 0.65);
+        assert!(def.can_parry());
+        let (fighters, events) = jab_into(def, &avatar);
+        assert!(
+            matches!(events.as_slice(), [CombatEvent::Parry { defender: 1, .. }]),
+            "{events:?}"
+        );
+        assert_eq!(fighters[1].percent, 0.0);
+        assert_eq!(
+            fighters[1].shield_fraction(),
+            1.0,
+            "a parry costs no shield"
+        );
+        assert_eq!(fighters[1].body.velocity.x, 0.0, "and no pushback");
+        assert!(matches!(fighters[1].action, Action::Idle));
+        // The attacker is frozen much longer than the defender: that is the punish window.
+        assert_eq!(fighters[0].hitlag, PARRY_FREEZE);
+        assert!(fighters[1].hitlag < PARRY_FREEZE * 0.3);
+    }
+
+    #[test]
+    fn the_parry_window_closes_quickly() {
+        use crate::combat::CombatEvent;
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut def = fighter_that_just_released_shield(&avatar, 0.65);
+        for _ in 0..6 {
+            def.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+        }
+        assert!(!def.can_parry());
+        let (fighters, events) = jab_into(def, &avatar);
+        assert!(matches!(events.as_slice(), [CombatEvent::Hit { .. }]));
+        assert!(fighters[1].percent > 0.0);
+    }
+
+    #[test]
+    fn a_held_shield_blocks_without_parrying_and_one_swing_wears_it_once() {
+        use crate::combat::CombatEvent;
+        let avatar = dummy_avatar();
+        let stage = StageGeometry::default();
+        let mut def = test_fighter(&avatar, 0.65, false);
+        def.shielding = true;
+        let (mut fighters, events) = jab_into(def, &avatar);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [CombatEvent::Shield { broke: false, .. }]
+            ),
+            "{events:?}"
+        );
+        let worn = fighters[1].shield_fraction();
+        assert!(worn < 1.0);
+        // The jab stays active for several frames; the same swing must not hit the shield,
+        // spark or sound again.
+        let (mut events, mut bursts) = (Vec::new(), Vec::new());
+        crate::combat::resolve_combat(
+            &mut fighters,
+            [&avatar, &avatar],
+            &stage,
+            &mut events,
+            &mut bursts,
+        );
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(fighters[1].shield_fraction(), worn);
+    }
+
+    #[test]
+    fn a_dropped_shield_cannot_come_straight_back_up() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let mut def = fighter_that_just_released_shield(&avatar, 0.65);
+        let hold = Input {
+            shield: true,
+            ..Default::default()
+        };
+        def.step(&avatar, &clips, &stage, hold, STEP, true);
+        assert!(!def.is_shielding(), "still in shield-drop lag");
+        for _ in 0..((SHIELD_DROP_LAG / STEP) as usize + 1) {
+            def.step(&avatar, &clips, &stage, hold, STEP, true);
+        }
+        assert!(def.is_shielding());
+        assert!(
+            !def.can_parry(),
+            "raising the shield closes the parry window"
+        );
+    }
+
+    #[test]
+    fn a_parry_sends_a_projectile_back() {
+        let avatar = dummy_avatar();
+        let att = test_fighter(&avatar, 0.0, true);
+        let def = fighter_that_just_released_shield(&avatar, 2.0);
+        let mut fighters = [att, def];
+        fighters[0].update_world(&avatar, 0.0);
+        fighters[1].update_world(&avatar, 0.0);
+        let mut projectiles = vec![Projectile::launch(
+            0,
+            &fighters[0],
+            Kit::Blade.projectile(),
+            77,
+        )];
+        projectiles[0].pos.x = 1.6;
+        let mut bursts = Vec::new();
+        let report = step_projectiles(
+            &mut projectiles,
+            &mut fighters,
+            [&avatar, &avatar],
+            STEP,
+            &mut bursts,
+        );
+        assert_eq!(report.parries.len(), 1);
+        assert!(report.hits.is_empty());
+        assert_eq!(fighters[1].percent, 0.0);
+        assert!(projectiles[0].owner == 1 && projectiles[0].vel.x < 0.0);
+    }
+
+    mod cpu {
+        use super::*;
+        use crate::ai::{CpuBrain, Difficulty};
+        use crate::specials::GRAB_HOLD;
+
+        #[derive(Debug, Default)]
+        struct MatchLog {
+            winner: Option<usize>,
+            seconds: f32,
+            kos: [u32; 2],
+            damage: [f32; 2],
+            blocks: u32,
+            parries: u32,
+            grabs: u32,
+            /// KOs of a fighter nobody had touched for four seconds, per victim.
+            self_destructs: [u32; 2],
+        }
+
+        /// Plays a whole CPU-vs-CPU stock match with the same step order as the game loop.
+        fn cpu_match(diffs: [Difficulty; 2], seed: u32, stage: &StageGeometry) -> MatchLog {
+            use crate::combat::{resolve_combat, CombatEvent};
+            let avatar = dummy_avatar();
+            let clips = dummy_clips();
+            let mut fighters = [
+                test_fighter(&avatar, -3.0, true),
+                test_fighter(&avatar, 3.0, false),
+            ];
+            fighters[1].spec.kit = Kit::Striker;
+            let mut brains = [
+                CpuBrain::with_seed(seed),
+                CpuBrain::with_seed(seed.wrapping_mul(0x9E37_79B9) ^ 0x5bd1_e995),
+            ];
+            let mut projectiles = Vec::new();
+            let mut swing = 0x4000_0000u32;
+            let (mut events, mut bursts) = (Vec::new(), Vec::new());
+            let mut log = MatchLog::default();
+            let mut last_hit_by: [Option<f32>; 2] = [None, None];
+            for step in 0..(180 * 60) {
+                log.seconds = step as f32 * STEP;
+                let i0 = brains[0].decide(&fighters[0], &fighters[1], stage, diffs[0], STEP);
+                let i1 = brains[1].decide(&fighters[1], &fighters[0], stage, diffs[1], STEP);
+                fighters[0].step(&avatar, &clips, stage, i0, STEP, true);
+                fighters[1].step(&avatar, &clips, stage, i1, STEP, true);
+                for (idx, f) in fighters.iter_mut().enumerate() {
+                    if let Some(spec) = f.pending_projectile.take() {
+                        swing += 1;
+                        projectiles.push(Projectile::launch(idx, f, spec, swing));
+                    }
+                }
+                events.clear();
+                bursts.clear();
+                resolve_combat(
+                    &mut fighters,
+                    [&avatar, &avatar],
+                    stage,
+                    &mut events,
+                    &mut bursts,
+                );
+                for f in &mut fighters {
+                    log.grabs += std::mem::take(&mut f.sfx_grab) as u32;
+                }
+                resolve_grabs(&mut fighters, &mut bursts, STEP);
+                let report = step_projectiles(
+                    &mut projectiles,
+                    &mut fighters,
+                    [&avatar, &avatar],
+                    STEP,
+                    &mut bursts,
+                );
+                log.parries += report.parries.len() as u32;
+                for hit in &report.hits {
+                    last_hit_by[1 - hit.owner] = Some(log.seconds);
+                }
+                for ev in &events {
+                    match ev {
+                        CombatEvent::Hit { defender, .. } => {
+                            last_hit_by[*defender] = Some(log.seconds)
+                        }
+                        CombatEvent::Shield { .. } => log.blocks += 1,
+                        CombatEvent::Parry { .. } => log.parries += 1,
+                        CombatEvent::Ko { victim, killer, .. } => {
+                            log.kos[*killer] += 1;
+                            // Nobody touched them for a while: they went out on their own.
+                            let untouched =
+                                last_hit_by[*victim].is_none_or(|t| log.seconds - t > 4.0);
+                            log.self_destructs[*victim] += untouched as u32;
+                            last_hit_by[*victim] = None;
+                        }
+                        _ => {}
+                    }
+                }
+                for f in &fighters {
+                    assert!(
+                        f.body.position.is_finite() && f.body.velocity.is_finite(),
+                        "fighter state went non-finite at {}s",
+                        log.seconds
+                    );
+                }
+                if fighters[0].stocks == 0 || fighters[1].stocks == 0 {
+                    log.winner = Some(if fighters[0].stocks > 0 { 0 } else { 1 });
+                    break;
+                }
+            }
+            log.damage = [fighters[0].damage_dealt, fighters[1].damage_dealt];
+            log
+        }
+
+        /// Steps a CPU against a motionless opponent until `done`, returning the seconds taken.
+        fn cpu_seconds_until(
+            stage: &StageGeometry,
+            cpu_at: Vec3,
+            foe_at: Vec3,
+            limit: f32,
+            done: impl Fn(&Fighter, &Fighter) -> bool,
+        ) -> Option<f32> {
+            let avatar = dummy_avatar();
+            let clips = dummy_clips();
+            let mut cpu = test_fighter(&avatar, cpu_at.x, true);
+            let mut foe = test_fighter(&avatar, foe_at.x, false);
+            for (f, at) in [(&mut cpu, cpu_at), (&mut foe, foe_at)] {
+                f.body.position = at;
+                f.body.grounded = false;
+                // Let both fall onto whatever they were placed over.
+                for _ in 0..30 {
+                    f.step(&avatar, &clips, stage, Input::default(), STEP, true);
+                }
+            }
+            let mut brain = CpuBrain::with_seed(4242);
+            for step in 0..(limit / STEP) as u32 {
+                let input = brain.decide(&cpu, &foe, stage, Difficulty::Rival, STEP);
+                cpu.step(&avatar, &clips, stage, input, STEP, true);
+                foe.step(&avatar, &clips, stage, Input::default(), STEP, true);
+                if done(&cpu, &foe) {
+                    return Some(step as f32 * STEP);
+                }
+            }
+            None
+        }
+
+        #[test]
+        fn cpu_l_cancels_aerials_on_harder_levels() {
+            let avatar = dummy_avatar();
+            let stage = StageGeometry::default();
+            let foe = test_fighter(&avatar, 2.0, false);
+            let mut cancels = [0u32; 3];
+            for (i, diff) in [Difficulty::Chill, Difficulty::Normal, Difficulty::Rival]
+                .into_iter()
+                .enumerate()
+            {
+                let mut brain = CpuBrain::with_seed(7);
+                for _ in 0..80 {
+                    let mut me = test_fighter(&avatar, 0.0, true);
+                    me.body.grounded = false;
+                    me.body.position.y = 0.45;
+                    me.body.velocity.y = -5.0;
+                    me.action = Action::Attack {
+                        kind: MoveKind::Nair,
+                        timer: 0.2,
+                        swing_id: 4,
+                    };
+                    let input = brain.decide(&me, &foe, &stage, diff, STEP);
+                    cancels[i] += input.dodge as u32;
+                }
+            }
+            assert_eq!(cancels[0], 0, "Chill must not L-cancel");
+            assert!(cancels[1] > 5, "Normal L-cancelled {}", cancels[1]);
+            assert!(
+                cancels[2] > cancels[1],
+                "Rival {} should L-cancel more than Normal {}",
+                cancels[2],
+                cancels[1]
+            );
+        }
+
+        #[test]
+        fn cpu_climbs_to_an_opponent_on_the_top_platform() {
+            use crate::stage::StageKind;
+            for kind in [StageKind::Sanctum, StageKind::Island] {
+                let stage = StageGeometry::for_kind(kind);
+                let top = stage
+                    .platforms
+                    .iter()
+                    .max_by(|a, b| a.y.total_cmp(&b.y))
+                    .copied()
+                    .unwrap();
+                let foe_at = Vec3::new((top.min_x + top.max_x) * 0.5, top.y + 0.3, 0.0);
+                for start_x in [-6.5, 0.2, 6.5] {
+                    let took = cpu_seconds_until(
+                        &stage,
+                        Vec3::new(start_x, 0.6, 0.0),
+                        foe_at,
+                        12.0,
+                        |cpu, foe| {
+                            (cpu.body.position.y - foe.body.position.y).abs() < 0.9
+                                && (cpu.body.position.x - foe.body.position.x).abs() < 1.6
+                        },
+                    );
+                    assert!(
+                        took.is_some(),
+                        "{kind:?}: CPU starting at x={start_x} never got up to the top platform"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn cpu_jumps_off_a_low_island_shelf_back_toward_the_deck() {
+            use crate::stage::StageKind;
+            let stage = StageGeometry::for_kind(StageKind::Island);
+            let avatar = dummy_avatar();
+            let clips = dummy_clips();
+            let foe = test_fighter(&avatar, 0.0, false);
+            let mut me = test_fighter(&avatar, -8.4, true);
+            me.body.position = Vec3::new(-8.4, -0.9, 0.0);
+            me.body.grounded = true;
+            me.body.on_platform = false;
+            let mut brain = CpuBrain::with_seed(42);
+            let mut jumped = false;
+            for _ in 0..30 {
+                let input = brain.decide(&me, &foe, &stage, Difficulty::Normal, STEP);
+                if input.jump {
+                    jumped = true;
+                }
+                me.step(&avatar, &clips, &stage, input, STEP, true);
+                if me.body.position.y > 0.2 || me.body.position.x > -7.5 {
+                    break;
+                }
+            }
+            assert!(
+                jumped,
+                "CPU on a low Island shelf should jump toward the deck"
+            );
+        }
+
+        #[test]
+        fn cpu_comes_down_from_a_platform_to_an_opponent_on_the_floor() {
+            use crate::stage::StageKind;
+            for kind in [StageKind::Sanctum, StageKind::Island] {
+                let stage = StageGeometry::for_kind(kind);
+                for plat in &stage.platforms {
+                    let mid = (plat.min_x + plat.max_x) * 0.5;
+                    let took = cpu_seconds_until(
+                        &stage,
+                        Vec3::new(mid, plat.y + 0.3, 0.0),
+                        Vec3::new(mid, 0.6, 0.0),
+                        8.0,
+                        |cpu, foe| {
+                            cpu.body.grounded
+                                && (cpu.body.position.y - foe.body.position.y).abs() < 0.6
+                        },
+                    );
+                    assert!(
+                        took.is_some(),
+                        "{kind:?}: CPU stayed on the platform at y={}",
+                        plat.y
+                    );
+                }
+            }
+        }
+
+        /// Whole CPU-vs-CPU matches on every arena: they end in a KO win well inside the
+        /// clock, nobody throws a stock away untouched, and the harder CPU wins more.
+        #[test]
+        fn cpu_matches_finish_and_the_harder_cpu_wins_more() {
+            use crate::stage::StageKind;
+            let stages = [
+                StageKind::Colosseum,
+                StageKind::Sanctum,
+                StageKind::Forge,
+                StageKind::Island,
+            ];
+            let mut rival_wins = 0;
+            let mut rival_games = 0;
+            let mut self_destructs = 0;
+            let mut games = 0;
+            for kind in stages {
+                let stage = StageGeometry::for_kind(kind);
+                for diffs in [
+                    [Difficulty::Rival, Difficulty::Chill],
+                    [Difficulty::Chill, Difficulty::Rival],
+                    [Difficulty::Rival, Difficulty::Rival],
+                    [Difficulty::Normal, Difficulty::Normal],
+                ] {
+                    for seed in 1..=6 {
+                        let log = cpu_match(diffs, seed * 7919, &stage);
+                        assert!(
+                            log.winner.is_some(),
+                            "{kind:?} {diffs:?} seed {seed} stalled: {log:?}"
+                        );
+                        games += 1;
+                        self_destructs += log.self_destructs[0] + log.self_destructs[1];
+                        if diffs[0] != diffs[1] {
+                            rival_games += 1;
+                            let rival = (diffs[1] == Difficulty::Rival) as usize;
+                            rival_wins += (log.winner == Some(rival)) as u32;
+                        }
+                    }
+                }
+            }
+            assert!(
+                self_destructs * 10 <= games,
+                "{self_destructs} untouched self-destructs in {games} matches"
+            );
+            assert!(
+                rival_wins * 3 >= rival_games * 2,
+                "Rival beat Chill only {rival_wins} times in {rival_games}"
+            );
+        }
+
+        /// Share of `trials` knockdowns the CPU techs, played out on the real fighter.
+        fn tech_rate(diff: Difficulty, trials: u32) -> f32 {
+            let avatar = dummy_avatar();
+            let clips = dummy_clips();
+            let stage = StageGeometry::default();
+            let foe = test_fighter(&avatar, -4.0, true);
+            let mut brain = CpuBrain::new();
+            let mut teched = 0;
+            for _ in 0..trials {
+                let mut me = test_fighter(&avatar, 1.0, false);
+                // Standing first, so the brain sees each knockdown as a new one.
+                brain.decide(&me, &foe, &stage, diff, STEP);
+                me.body.position.y = 1.6;
+                me.body.grounded = false;
+                me.body.velocity = Vec3::new(0.0, -3.0, 0.0);
+                me.action = Action::Tumble { timer: 1.0 };
+                for _ in 0..60 {
+                    let input = brain.decide(&me, &foe, &stage, diff, STEP);
+                    me.step(&avatar, &clips, &stage, input, STEP, true);
+                    if me.sfx_tech {
+                        teched += 1;
+                        break;
+                    }
+                    if me.body.grounded {
+                        break;
+                    }
+                }
+            }
+            teched as f32 / trials as f32
+        }
+
+        #[test]
+        fn cpu_techs_knockdowns_by_difficulty() {
+            assert_eq!(tech_rate(Difficulty::Chill, 60), 0.0);
+            let normal = tech_rate(Difficulty::Normal, 200);
+            let rival = tech_rate(Difficulty::Rival, 200);
+            assert!((0.2..0.5).contains(&normal), "normal techs {normal}");
+            assert!(rival > 0.7, "rival techs {rival}");
+        }
+
+        /// The launch a Rival CPU ends up with after steering the hit `launch`.
+        fn rival_steered_launch(launch: Vec3, stage: &StageGeometry) -> (Vec3, Vec3) {
+            let avatar = dummy_avatar();
+            let foe = test_fighter(&avatar, -4.0, true);
+            for seed in 1.. {
+                let mut brain = CpuBrain::with_seed(seed);
+                let mut me = test_fighter(&avatar, 0.0, false);
+                // Prime the brain so a stun plan is rolled on the next hit.
+                brain.decide(&me, &foe, stage, Difficulty::Rival, STEP);
+                assert!(me.apply_hit(3, 12.0, launch, 0.1, 0.72, true));
+                let input = brain.decide(&me, &foe, stage, Difficulty::Rival, STEP);
+                assert!(!input.attack && !input.jump && !input.special);
+                let stick = Vec2::new(input.move_x, (input.up as i8 - input.down as i8) as f32);
+                // Skip seeds that rolled "do not DI this hit".
+                if stick == Vec2::ZERO && seed <= 40 {
+                    continue;
+                }
+                return (me.body.position, di_bend(launch, stick));
+            }
+            unreachable!()
+        }
+
+        #[test]
+        fn cpu_steers_launches_away_from_the_blast_zones() {
+            use crate::combat::launch_is_lethal;
+            let stage = StageGeometry::default();
+            let lethal = |pos: Vec3, v: Vec3| launch_is_lethal(pos, v, 0.72, 8.2, &stage);
+            let mut saved = 0;
+            // Sideways, diagonal and straight-up launches of growing strength.
+            for angle in [20.0f32, 36.0, 55.0, 84.0] {
+                for speed in (14..=44).map(|s| s as f32) {
+                    let rad = angle.to_radians();
+                    let launch = Vec3::new(rad.cos(), rad.sin(), 0.0) * speed;
+                    let (pos, steered) = rival_steered_launch(launch, &stage);
+                    let survivable = [-1.0f32, 0.0, 1.0].iter().any(|&x| {
+                        [-1.0f32, 0.0, 1.0]
+                            .iter()
+                            .any(|&y| !lethal(pos, di_bend(launch, Vec2::new(x, y))))
+                    });
+                    assert_eq!(
+                        lethal(pos, steered),
+                        !survivable,
+                        "launch {angle} deg at {speed} m/s: the CPU's steer loses a stock it could keep"
+                    );
+                    saved += (lethal(pos, launch) && !lethal(pos, steered)) as u32;
+                }
+            }
+            assert!(saved >= 4, "steering only saved {saved} launches");
+        }
+
+        #[test]
+        fn cpu_picks_the_throw_from_position_and_damage() {
+            let avatar = dummy_avatar();
+            let stage = StageGeometry::default();
+            let floor = stage.main_floor;
+            let mut brain = CpuBrain::new();
+            let mut holder = |x: f32, face_right: bool, foe_pct: f32, diff: Difficulty| {
+                let mut me = test_fighter(&avatar, x, face_right);
+                let mut foe = test_fighter(&avatar, x + 0.85, !face_right);
+                me.start_holding(GRAB_HOLD);
+                me.holding_timer = 0.9;
+                foe.percent = foe_pct;
+                brain.decide(&me, &foe, &stage, diff, STEP)
+            };
+            // Fresh grab: pummel first.
+            {
+                let mut me = test_fighter(&avatar, 0.0, true);
+                let foe = test_fighter(&avatar, 0.85, false);
+                me.start_holding(GRAB_HOLD);
+                let mut early = CpuBrain::new();
+                let input = early.decide(&me, &foe, &stage, Difficulty::Rival, STEP);
+                assert!(input.attack && input.move_x == 0.0 && !input.up && !input.down);
+            }
+            let low = holder(0.0, true, 20.0, Difficulty::Rival);
+            assert!(low.down && !low.up, "low percent mid-stage: down throw");
+            let kill = holder(0.0, true, 130.0, Difficulty::Rival);
+            assert!(kill.up && !kill.down, "kill percent mid-stage: up throw");
+            // By the right edge facing inward: the edge is behind, so the stick goes right
+            // (a back throw off the stage).
+            let edge = holder(floor.max_x - 1.0, false, 70.0, Difficulty::Rival);
+            assert!(edge.move_x > 0.5 && !edge.up && !edge.down);
+            let easy = holder(floor.max_x - 1.0, false, 70.0, Difficulty::Chill);
+            assert!(easy.move_x < -0.5, "easy CPU always throws forward");
+        }
+
+        /// How often the CPU answers a fresh smash swing with (shield, dodge).
+        fn reactions(diff: Difficulty, trials: u32) -> (f32, f32) {
+            let avatar = dummy_avatar();
+            let stage = StageGeometry::default();
+            let me = test_fighter(&avatar, 1.2, false);
+            let mut foe = test_fighter(&avatar, 0.0, true);
+            let mut brain = CpuBrain::new();
+            let (mut shields, mut dodges) = (0, 0);
+            for swing_id in 1..=trials {
+                foe.action = Action::Attack {
+                    kind: MoveKind::Smash,
+                    timer: 0.02,
+                    swing_id,
+                };
+                // A long step runs every cooldown out, so each swing is judged fresh.
+                let input = brain.decide(&me, &foe, &stage, diff, 2.0);
+                shields += input.shield as u32;
+                dodges += input.dodge as u32;
+            }
+            (
+                shields as f32 / trials as f32,
+                dodges as f32 / trials as f32,
+            )
+        }
+
+        #[test]
+        fn cpu_shields_and_dodges_more_on_harder_levels() {
+            let (easy_shield, easy_dodge) = reactions(Difficulty::Chill, 400);
+            let (rival_shield, rival_dodge) = reactions(Difficulty::Rival, 400);
+            assert!(easy_shield < 0.12 && easy_dodge < 0.15);
+            assert!(rival_shield > 0.25, "rival shields {rival_shield}");
+            assert!(rival_dodge > 0.2, "rival dodges {rival_dodge}");
+        }
+
+        #[test]
+        fn cpu_holds_the_shield_until_the_attack_is_over() {
+            let avatar = dummy_avatar();
+            let stage = StageGeometry::default();
+            let me = test_fighter(&avatar, 1.2, false);
+            let mut foe = test_fighter(&avatar, 0.0, true);
+            let mut brain = CpuBrain::new();
+            let data = MoveKind::Smash.data();
+            // Find a swing the CPU decides to shield.
+            let mut swing_id = 0;
+            loop {
+                swing_id += 1;
+                assert!(swing_id < 200, "rival never shielded");
+                foe.action = Action::Attack {
+                    kind: MoveKind::Smash,
+                    timer: 0.02,
+                    swing_id,
+                };
+                if brain
+                    .decide(&me, &foe, &stage, Difficulty::Rival, 2.0)
+                    .shield
+                {
+                    break;
+                }
+            }
+            // It stays up for every remaining frame the swing can still hit.
+            let mut timer = 0.02;
+            while timer + STEP <= data.startup + data.active {
+                timer += STEP;
+                foe.action = Action::Attack {
+                    kind: MoveKind::Smash,
+                    timer,
+                    swing_id,
+                };
+                let input = brain.decide(&me, &foe, &stage, Difficulty::Rival, STEP);
+                assert!(input.shield, "shield dropped at {timer}s into the smash");
+            }
+            // And comes down soon after.
+            foe.action = Action::Idle;
+            let mut released = false;
+            for _ in 0..30 {
+                released |= !brain
+                    .decide(&me, &foe, &stage, Difficulty::Rival, STEP)
+                    .shield;
+            }
+            assert!(released);
         }
     }
 }

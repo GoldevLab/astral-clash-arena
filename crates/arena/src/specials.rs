@@ -8,7 +8,7 @@ use motor_core::{Avatar, Burst};
 use serde::{Deserialize, Serialize};
 
 use crate::combat::{capsules_overlap, smash_knockback};
-use crate::fighter::{Capsule, Fighter, MoveKind};
+use crate::fighter::{Capsule, Fighter, MoveKind, ShieldOutcome};
 use crate::fx;
 
 /// Seconds a grab holds before the opponent breaks free (and is thrown forward).
@@ -178,15 +178,23 @@ pub struct ProjectileHit {
     pub damage: f32,
 }
 
-/// Moves projectiles, trails them with sparks, and resolves hits, shields and counters.
+/// What the match loop needs to know about projectiles this step.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectileReport {
+    pub hits: Vec<ProjectileHit>,
+    /// `(fighter, contact)` for each projectile sent back by a parry.
+    pub parries: Vec<(usize, Vec3)>,
+}
+
+/// Moves projectiles, trails them with sparks, and resolves hits, shields, parries and counters.
 pub fn step_projectiles(
     projectiles: &mut Vec<Projectile>,
     fighters: &mut [Fighter; 2],
     avatars: [&Avatar; 2],
     dt: f32,
     bursts: &mut Vec<Burst>,
-) -> Vec<ProjectileHit> {
-    let mut hits = Vec::with_capacity(2);
+) -> ProjectileReport {
+    let mut report = ProjectileReport::default();
     let mut i = 0;
     while i < projectiles.len() {
         let mut remove = false;
@@ -240,9 +248,25 @@ pub fn step_projectiles(
                         ));
                     } else if fighters[def].is_dodging() || !fighters[def].is_vulnerable() {
                         // Passes through an invulnerable fighter.
+                    } else if fighters[def].can_parry() {
+                        // A parry sends the projectile back at its own speed.
+                        if fighters[def].parry(swing_id) {
+                            let p = &mut projectiles[i];
+                            p.owner = def;
+                            p.vel = -p.vel;
+                            p.life = p.life.max(0.8);
+                            p.swing_id = p.swing_id.wrapping_add(1);
+                            let gold = Vec3::new(1.0, 0.92, 0.55);
+                            bursts.push(Burst::hit_sparks(contact, Vec3::Y, 1.0, gold));
+                            bursts.push(Burst::shockwave_flash(contact, gold, 1.3));
+                            report.parries.push((def, contact));
+                        }
                     } else if fighters[def].is_shielding() {
-                        let broke = fighters[def].absorb_shield_hit(swing_id, damage, dir_x);
-                        fighters[def].sfx_shield = Some(broke);
+                        let outcome = fighters[def]
+                            .absorb_shield_hit(swing_id, damage, dir_x)
+                            .unwrap_or(ShieldOutcome::Blocked);
+                        let broke = outcome == ShieldOutcome::Broke;
+                        fighters[def].sfx_shield = Some(outcome);
                         bursts.push(Burst::hit_sparks(
                             contact,
                             Vec3::new(dir_x, 0.2, 0.0),
@@ -271,6 +295,7 @@ pub fn step_projectiles(
                             hitstun,
                             tumble,
                         ) {
+                            fighters[owner].note_connecting_move(MoveKind::SpecialN);
                             fighters[owner].damage_dealt += damage;
                             fx::hit(
                                 fighters[owner].spec.kit,
@@ -280,7 +305,7 @@ pub fn step_projectiles(
                                 false,
                                 bursts,
                             );
-                            hits.push(ProjectileHit {
+                            report.hits.push(ProjectileHit {
                                 owner,
                                 contact,
                                 damage,
@@ -297,7 +322,7 @@ pub fn step_projectiles(
             i += 1;
         }
     }
-    hits
+    report
 }
 
 /// Keeps a held fighter in the grabber's hands and carries out pummels and throws.
@@ -324,8 +349,9 @@ pub fn resolve_grabs(fighters: &mut [Fighter; 2], bursts: &mut Vec<Burst>, dt: f
         let pin = fighters[att].body.position + Vec3::new(dir * 0.85, 0.0, 0.0);
         fighters[def].body.position = pin;
         fighters[def].body.velocity = Vec3::ZERO;
-        fighters[att].holding_timer -= dt;
-        fighters[def].grabbed_timer -= dt;
+        let mash = std::mem::take(&mut fighters[def].mash_cut);
+        fighters[att].holding_timer = (fighters[att].holding_timer - dt - mash).max(0.0);
+        fighters[def].grabbed_timer = (fighters[def].grabbed_timer - dt).max(0.0);
         let accent = Vec3::from_array(fighters[att].spec.accent);
 
         if std::mem::take(&mut fighters[att].grab_pummel) {

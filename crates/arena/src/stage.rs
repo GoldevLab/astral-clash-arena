@@ -18,6 +18,9 @@ pub enum StageKind {
 }
 
 impl StageKind {
+    /// Number of selectable stages.
+    pub const COUNT: usize = 4;
+
     pub fn name(self) -> &'static str {
         match self {
             StageKind::Colosseum => "Astral Colosseum",
