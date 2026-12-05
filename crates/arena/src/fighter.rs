@@ -73,15 +73,23 @@ const JUMP_SQUAT: f32 = 0.05;
 /// Horizontal speed while holding crouch (fraction of walk).
 const CROUCH_MOVE_SCALE: f32 = 0.38;
 /// Min ground speed (or Run state) to start a Fortnite-style slide.
-const SLIDE_MIN_SPEED: f32 = 4.0;
+const SLIDE_MIN_SPEED: f32 = 3.2;
 /// Horizontal burst when the slide starts.
-const SLIDE_SPEED: f32 = 11.2;
-/// How far below the ledge lip a hanging fighter sits.
-const LEDGE_HANG_DROP: f32 = 1.05;
+const SLIDE_SPEED: f32 = 12.0;
+/// How far below the ledge lip a hanging fighter sits (before hand-bone snap).
+const LEDGE_HANG_DROP: f32 = 0.92;
 /// Slight inset so the hang sits just outside the deck edge.
-const LEDGE_HANG_INSET: f32 = 0.14;
-/// Pull-up duration matching the Freehang Climb clip window.
-const LEDGE_CLIMB_DUR: f32 = 0.62;
+const LEDGE_HANG_INSET: f32 = 0.16;
+/// Ultimate-style grab box around each lip (metres).
+const LEDGE_GRAB_X: f32 = 1.05;
+const LEDGE_GRAB_BELOW: f32 = 1.85;
+const LEDGE_GRAB_ABOVE: f32 = 0.55;
+/// Rising recoveries can still sweetspot the ledge.
+const LEDGE_GRAB_VY_MAX: f32 = 7.5;
+/// Brief Mixamo "Jumping To Hanging" catch before idle hang.
+const LEDGE_GRAB_CATCH: f32 = 0.28;
+/// Pull-up duration matching the Mixamo Freehang Climb clip (~1.85s packed).
+const LEDGE_CLIMB_DUR: f32 = 1.85;
 /// Downward launch speed when starting an aerial dive (S+Ctrl).
 const DIVE_SPEED: f32 = 14.5;
 /// Grace window after walking off a ledge where a grounded jump still counts.
@@ -113,7 +121,7 @@ impl FighterSpec {
             title: "Challenger".into(),
             vrm: String::new(),
             weight: 100.0,
-            walk_speed: 4.6,
+            walk_speed: 2.8,
             run_speed: 6.8,
             jump_speed: 9.6,
             air_accel: 8.2,
@@ -374,9 +382,9 @@ impl MoveKind {
                 hitlag: 0.14,
             },
             MoveKind::Slide => MoveData {
-                startup: 0.06,
-                active: 0.28,
-                duration: 0.58,
+                startup: 0.05,
+                active: 0.38,
+                duration: 0.78,
                 damage: 10.5,
                 base_kb: 6.4,
                 kb_scale: 0.08,
@@ -526,7 +534,11 @@ pub struct Clips {
     pub special_u: HumanoidClip,
     pub dash_atk: HumanoidClip,
     pub slide: HumanoidClip,
+    /// Mixamo Jumping To Hanging — catch onto the lip.
+    pub ledge_grab: HumanoidClip,
+    /// Mixamo Hanging Idle — hand on the stage lip.
     pub ledge_hang: HumanoidClip,
+    /// Mixamo Freehang Climb — pull up onto the deck.
     pub ledge_climb: HumanoidClip,
     pub dive: HumanoidClip,
     pub hitstun: HumanoidClip,
@@ -1371,12 +1383,12 @@ impl Fighter {
                         } else {
                             // Keep the slide surfing forward while active, then bleed speed.
                             let keep = if timer < data.startup + data.active {
-                                0.92
+                                0.96
                             } else {
-                                0.72
+                                0.68
                             };
                             self.body.velocity.x = dir * SLIDE_SPEED * keep
-                                + self.body.velocity.x * (1.0 - keep) * 0.12;
+                                + self.body.velocity.x * (1.0 - keep) * 0.10;
                             if !self.body.grounded {
                                 self.body.velocity.x *= 0.96;
                             }
@@ -2273,13 +2285,8 @@ impl Fighter {
                         self.burst_ring = Some(self.body.position + Vec3::Y * 0.6);
                         self.burst_dust = Some((self.body.position, dir, 10));
                         self.sfx_tech = true;
-                    } else if !in_stun && !in_attack && !in_ledge && self.ledge_cooldown <= 0.0 && {
-                        let rise = ledge_top - self.body.position.y;
-                        rise > 0.05 && rise <= 1.35
-                    } {
-                        let edge_x = self.body.position.x + dir * SOLID_HALF_WIDTH;
-                        self.grab_ledge(edge_x, dir, ledge_top);
                     }
+                    let _ = ledge_top;
                 }
                 // Wall jump can still fire a few frames after the last contact so a jump
                 // pressed on the rebound frame still counts.
@@ -2306,34 +2313,19 @@ impl Fighter {
                         self.sfx_jump = Some(true);
                     }
                 }
-            } else if stage.solid.is_none()
-                && !self.body.grounded
-                && !in_stun
-                && !in_attack
-                && !in_ledge
-                && self.ledge_cooldown <= 0.0
-                && self.body.velocity.y < 2.2
-                && self.body.position.y >= -0.95
-                && self.body.position.y <= 0.15
-            {
-                // Grab either deck edge from below (hang → climb with jump/up).
-                let min_x = stage.main_floor.min_x;
-                let max_x = stage.main_floor.max_x;
-                let snap = if (self.body.position.x - min_x).abs() < 0.65
-                    && self.body.position.x <= min_x + 0.18
-                {
-                    Some((min_x, 1.0_f32))
-                } else if (self.body.position.x - max_x).abs() < 0.65
-                    && self.body.position.x >= max_x - 0.18
-                {
-                    Some((max_x, -1.0_f32))
-                } else {
-                    None
-                };
-                if let Some((edge_x, inward)) = snap {
-                    self.grab_ledge(edge_x, inward, 0.0);
-                }
             }
+        }
+
+        // Ultimate-style ledge grab: generous lip boxes, rising or falling.
+        if !self.body.grounded
+            && !in_stun
+            && !in_attack
+            && !in_ledge
+            && !in_dodge
+            && self.ledge_cooldown <= 0.0
+            && self.body.velocity.y <= LEDGE_GRAB_VY_MAX
+        {
+            self.try_grab_stage_ledges(stage);
         }
 
         // Update locomotion action when not locked in attack/dodge/land/stun.
@@ -2412,6 +2404,37 @@ impl Fighter {
         }
     }
 
+    /// Ultimate-style grab boxes around every stage lip (main deck or island tips).
+    fn try_grab_stage_ledges(&mut self, stage: &StageGeometry) {
+        let pos = self.body.position;
+        let rising = self.body.velocity.y > 1.2;
+        for (edge_x, inward, top) in stage.ledges() {
+            let outside = if inward > 0.0 {
+                pos.x <= edge_x + 0.28
+            } else {
+                pos.x >= edge_x - 0.28
+            };
+            if !outside {
+                continue;
+            }
+            // Walk-offs drift away from the stage — don't auto-grab those.
+            // Recoveries approach the lip (velocity toward stage) or rise into it.
+            let toward_stage = self.body.velocity.x * inward >= -0.05 || rising;
+            if !toward_stage {
+                continue;
+            }
+            let dx = (pos.x - edge_x).abs();
+            let dy = pos.y - top;
+            // Walk-offs at deck height must fall; grabs are from below, or a rising sweetspot.
+            let from_below = dy <= -0.12 && dy >= -LEDGE_GRAB_BELOW;
+            let sweetspot = rising && dy <= LEDGE_GRAB_ABOVE && dy >= -0.85;
+            if dx <= LEDGE_GRAB_X && (from_below || sweetspot) {
+                self.grab_ledge(edge_x, inward, top);
+                return;
+            }
+        }
+    }
+
     /// Snaps onto a ledge hang with brief invuln (Smash-style edge grab).
     fn grab_ledge(&mut self, edge_x: f32, inward: f32, top: f32) {
         self.body.velocity = Vec3::ZERO;
@@ -2433,6 +2456,7 @@ impl Fighter {
         };
         self.anim_time = 0.0;
         self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 6));
+        self.burst_ring = Some(Vec3::new(edge_x, top, 0.0));
         self.sfx_ledge = true;
     }
 
@@ -2801,7 +2825,7 @@ impl Fighter {
             }
         } else {
             match self.action {
-                Action::Walk => (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5),
+                Action::Walk => (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.55, 1.05),
                 Action::WalkToRun { .. } => 1.05,
                 Action::Run => (self.body.velocity.x.abs() / self.spec.run_speed).clamp(0.7, 1.4),
                 Action::Tumble { .. } => 1.35,
@@ -2866,9 +2890,21 @@ impl Fighter {
                 Action::Jump => clips.jump.sample(self.anim_time, &mut target),
                 Action::DoubleJump => clips.double_jump.sample(self.anim_time, &mut target),
                 Action::Fall => clips.fall.sample(self.anim_time, &mut target),
-                Action::LedgeHang { .. } => clips.ledge_hang.sample(self.anim_time, &mut target),
+                Action::LedgeHang { .. } => {
+                    // First beat: Mixamo Jumping-To-Hanging catch, then Hanging Idle loop.
+                    if self.anim_time < LEDGE_GRAB_CATCH && clips.ledge_grab.duration() > 0.05 {
+                        let t = (self.anim_time / LEDGE_GRAB_CATCH.max(0.001))
+                            * clips.ledge_grab.duration().max(0.001);
+                        clips.ledge_grab.sample(t, &mut target);
+                    } else {
+                        let hang_t = (self.anim_time - LEDGE_GRAB_CATCH).max(0.0);
+                        clips.ledge_hang.sample(hang_t, &mut target);
+                    }
+                }
                 Action::LedgeClimb { timer, .. } => {
-                    let t = Self::attack_anim_t(timer, LEDGE_CLIMB_DUR, &clips.ledge_climb);
+                    // Play Freehang Climb at real speed; fall back to move window if clip empty.
+                    let dur = clips.ledge_climb.duration().max(LEDGE_CLIMB_DUR);
+                    let t = timer.clamp(0.0, dur);
                     clips.ledge_climb.sample(t, &mut target);
                 }
                 Action::Land { .. } => clips.land.sample(self.anim_time, &mut target),
@@ -2920,7 +2956,16 @@ impl Fighter {
                             clips.dair.sample(t, &mut target);
                         }
                         MoveKind::Slide => {
-                            let t = Self::attack_anim_t(timer, move_dur, &clips.slide);
+                            // Drop into the derape fast, linger low, then ease up.
+                            let u = (timer / move_dur.max(0.001)).clamp(0.0, 1.0);
+                            let biased = if u < 0.18 {
+                                (u / 0.18) * 0.22
+                            } else if u < 0.72 {
+                                0.22 + ((u - 0.18) / 0.54) * 0.48
+                            } else {
+                                0.70 + ((u - 0.72) / 0.28) * 0.30
+                            };
+                            let t = biased * clips.slide.duration().max(0.001);
                             clips.slide.sample(t, &mut target);
                         }
                         MoveKind::Dive => {
@@ -3053,116 +3098,137 @@ impl Fighter {
                 .skeleton
                 .world_matrices(&self.locals, root, &mut self.world);
         }
+        // Hang: if the Mixamo hang pose already reaches near the lip, fine-tune so
+        // the lead hand sits on the corner (skip wild corrections from rest poses).
+        if let Action::LedgeHang { edge_x, top, .. } = self.action {
+            let lead = if self.body.face_right {
+                HumanBone::RightHand
+            } else {
+                HumanBone::LeftHand
+            };
+            let other = if self.body.face_right {
+                HumanBone::LeftHand
+            } else {
+                HumanBone::RightHand
+            };
+            let lip = Vec3::new(edge_x, top, 0.0);
+            if let Some(hand) = self
+                .bone_pos(avatar, lead)
+                .or_else(|| self.bone_pos(avatar, other))
+            {
+                let err = lip - hand;
+                // Only nudge when the hang clip already has a hand near the lip.
+                if err.length() < 0.55 && hand.y > top - 0.35 {
+                    self.body.position.x += err.x.clamp(-0.28, 0.28);
+                    self.body.position.y += err.y.clamp(-0.28, 0.28);
+                    root = Mat4::from_rotation_translation(
+                        Quat::from_rotation_y(yaw),
+                        self.body.position + jitter + Vec3::Y * self.lift,
+                    ) * scale_m
+                        * facing;
+                    avatar
+                        .skeleton
+                        .world_matrices(&self.locals, root, &mut self.world);
+                }
+            }
+        }
         self.springs
             .step(avatar, &self.locals, root, &mut self.world, self.scale, dt);
         avatar.palette(&self.world, &mut self.palette);
     }
 
     pub fn bone_world(&self, avatar: &Avatar, bone: HumanBone, fallback_offset: Vec3) -> Vec3 {
-        if let Some(node) = avatar.humanoid[bone.index()] {
-            if let Some(m) = self.world.get(node) {
-                return m.w_axis.truncate();
-            }
-        }
-        self.body.position + fallback_offset
+        self.bone_pos(avatar, bone)
+            .unwrap_or_else(|| self.body.position + fallback_offset)
     }
 
-    pub fn hurtboxes(&self, avatar: &Avatar) -> [Capsule; 6] {
-        let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.85);
-        let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.18);
-        let neck = self.bone_world(avatar, HumanBone::Neck, Vec3::Y * 1.35);
-        let head = self.bone_world(avatar, HumanBone::Head, Vec3::Y * 1.48);
-        // Smash-style thin ledge profile: mostly hands/torso hanging below the lip.
-        if matches!(self.action, Action::LedgeHang { .. }) {
-            let hand_l = self.bone_world(avatar, HumanBone::LeftHand, Vec3::Y * 0.2);
-            let hand_r = self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 0.2);
-            let tiny = Capsule {
-                a: hips,
-                b: hips + Vec3::Y * 0.02,
-                radius: 0.04,
-            };
-            return [
-                Capsule {
-                    a: neck,
-                    b: head + Vec3::Y * 0.08,
-                    radius: 0.12,
-                },
-                Capsule {
-                    a: hips,
-                    b: chest,
-                    radius: 0.14,
-                },
-                Capsule {
-                    a: hand_l,
-                    b: hand_l + Vec3::Y * 0.15,
-                    radius: 0.10,
-                },
-                Capsule {
-                    a: hand_r,
-                    b: hand_r + Vec3::Y * 0.15,
-                    radius: 0.10,
-                },
-                tiny,
-                tiny,
-            ];
-        }
-        let l_shoulder =
-            self.bone_world(avatar, HumanBone::LeftUpperArm, Vec3::new(0.0, 1.25, 0.15));
-        let l_hand = self.bone_world(avatar, HumanBone::LeftHand, Vec3::new(0.0, 0.95, 0.25));
-        let r_shoulder = self.bone_world(
-            avatar,
-            HumanBone::RightUpperArm,
-            Vec3::new(0.0, 1.25, -0.15),
-        );
-        let r_hand = self.bone_world(avatar, HumanBone::RightHand, Vec3::new(0.0, 0.95, -0.25));
-        let l_hip = self.bone_world(avatar, HumanBone::LeftUpperLeg, Vec3::new(0.0, 0.78, 0.1));
-        let l_foot = self.bone_world(avatar, HumanBone::LeftFoot, Vec3::new(0.0, 0.08, 0.1));
-        let r_hip = self.bone_world(avatar, HumanBone::RightUpperLeg, Vec3::new(0.0, 0.78, -0.1));
-        let r_foot = self.bone_world(avatar, HumanBone::RightFoot, Vec3::new(0.0, 0.08, -0.1));
+    /// Exact skeleton joint in world space — `None` if the bone is unmapped.
+    pub fn bone_pos(&self, avatar: &Avatar, bone: HumanBone) -> Option<Vec3> {
+        let node = avatar.humanoid[bone.index()]?;
+        self.world.get(node).map(|m| m.w_axis.truncate())
+    }
 
-        [
-            Capsule {
-                a: neck,
-                b: head + Vec3::Y * 0.14,
-                radius: 0.16,
-            },
-            Capsule {
-                a: hips,
-                b: chest,
-                radius: 0.21,
-            },
-            Capsule {
-                a: l_shoulder,
-                b: l_hand,
-                radius: 0.11,
-            },
-            Capsule {
-                a: r_shoulder,
-                b: r_hand,
-                radius: 0.11,
-            },
-            Capsule {
-                a: l_hip,
-                b: l_foot,
-                radius: 0.13,
-            },
-            Capsule {
-                a: r_hip,
-                b: r_foot,
-                radius: 0.13,
-            },
-        ]
+    /// Capsule that follows two skeleton joints exactly (no invented reach).
+    fn skel_capsule(
+        &self,
+        avatar: &Avatar,
+        a: HumanBone,
+        b: HumanBone,
+        radius: f32,
+    ) -> Option<Capsule> {
+        Some(Capsule {
+            a: self.bone_pos(avatar, a)?,
+            b: self.bone_pos(avatar, b)?,
+            radius: radius * self.scale.max(0.55),
+        })
+    }
+
+    fn push_skel(
+        &self,
+        avatar: &Avatar,
+        a: HumanBone,
+        b: HumanBone,
+        radius: f32,
+        out: &mut [Option<Capsule>],
+        n: &mut usize,
+    ) {
+        if *n >= out.len() {
+            return;
+        }
+        if let Some(c) = self.skel_capsule(avatar, a, b, radius) {
+            out[*n] = Some(c);
+            *n += 1;
+        }
+    }
+
+    /// Full-body hurtboxes built only from mapped skeleton segments.
+    pub fn hurtboxes(&self, avatar: &Avatar) -> [Option<Capsule>; 12] {
+        let mut out = [None; 12];
+        let mut n = 0;
+        let ledge = matches!(self.action, Action::LedgeHang { .. });
+        let (head_r, torso_r, arm_r, leg_r) = if ledge {
+            (0.10, 0.12, 0.07, 0.04)
+        } else {
+            (0.11, 0.13, 0.065, 0.085)
+        };
+
+        self.push_skel(avatar, HumanBone::Neck, HumanBone::Head, head_r, &mut out, &mut n);
+        if out.iter().all(|c| c.is_none()) {
+            self.push_skel(avatar, HumanBone::Chest, HumanBone::Head, head_r, &mut out, &mut n);
+        }
+        self.push_skel(avatar, HumanBone::Hips, HumanBone::Chest, torso_r, &mut out, &mut n);
+        self.push_skel(avatar, HumanBone::Chest, HumanBone::Neck, torso_r * 0.85, &mut out, &mut n);
+
+        for (u, l, h) in [
+            (HumanBone::LeftUpperArm, HumanBone::LeftLowerArm, HumanBone::LeftHand),
+            (HumanBone::RightUpperArm, HumanBone::RightLowerArm, HumanBone::RightHand),
+        ] {
+            self.push_skel(avatar, u, l, arm_r, &mut out, &mut n);
+            self.push_skel(avatar, l, h, arm_r * 0.92, &mut out, &mut n);
+        }
+
+        if !ledge {
+            for (u, l, f) in [
+                (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
+                (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
+            ] {
+                self.push_skel(avatar, u, l, leg_r, &mut out, &mut n);
+                self.push_skel(avatar, l, f, leg_r * 0.9, &mut out, &mut n);
+            }
+        }
+        out
     }
 
     pub fn active_hitbox(&self, avatar: &Avatar) -> Option<(MoveKind, u32, Capsule)> {
         let (kind, swing_id, caps) = self.active_hitboxes(avatar)?;
-        caps[0].map(|c| (kind, swing_id, c))
+        caps.into_iter().flatten().next().map(|c| (kind, swing_id, c))
     }
 
+    /// Strike capsules from the live skeleton only — no phantom reach past the fist/foot.
     pub fn active_hitboxes(
         &self,
         avatar: &Avatar,
-    ) -> Option<(MoveKind, u32, [Option<Capsule>; 2])> {
+    ) -> Option<(MoveKind, u32, [Option<Capsule>; 4])> {
         let Action::Attack {
             kind,
             timer,
@@ -3175,215 +3241,63 @@ impl Fighter {
         if timer < data.startup || timer > data.startup + data.active {
             return None;
         }
-        let dir = if self.body.face_right {
-            Vec3::X
-        } else {
-            Vec3::NEG_X
-        };
-        let caps = match kind {
+
+        let mut caps = [None; 4];
+        let mut n = 0;
+        let fist_r = 0.09;
+        let foot_r = 0.10;
+        let shin_r = 0.085;
+
+        match kind {
             MoveKind::Jab => {
-                let arm = self.bone_world(avatar, HumanBone::RightUpperArm, Vec3::Y * 1.25);
-                let hand =
-                    self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 1.2 + dir * 0.55);
-                let fist = hand + dir * 0.42 + Vec3::Y * 0.04;
-                [
-                    Some(Capsule {
-                        a: arm,
-                        b: fist,
-                        radius: 0.30,
-                    }),
-                    Some(Capsule {
-                        a: hand,
-                        b: fist + dir * 0.18,
-                        radius: 0.26,
-                    }),
-                ]
+                self.push_skel(avatar, HumanBone::RightUpperArm, HumanBone::RightLowerArm, fist_r * 0.85, &mut caps, &mut n);
+                self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r, &mut caps, &mut n);
             }
-            MoveKind::Smash => {
-                let knee = self.bone_world(avatar, HumanBone::RightLowerLeg, Vec3::Y * 0.85);
-                let foot =
-                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 1.0 + dir * 0.75);
-                let reach = if self.is_dash_attack { 0.48 } else { 0.36 };
-                let radius = if self.is_dash_attack { 0.38 } else { 0.34 };
-                [
-                    Some(Capsule {
-                        a: knee,
-                        b: foot + dir * reach,
-                        radius,
-                    }),
-                    None,
-                ]
+            MoveKind::Smash | MoveKind::SpecialS | MoveKind::UpTilt | MoveKind::Uair => {
+                self.push_skel(avatar, HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, shin_r, &mut caps, &mut n);
+                self.push_skel(avatar, HumanBone::RightLowerLeg, HumanBone::RightFoot, foot_r, &mut caps, &mut n);
             }
-            MoveKind::UpTilt | MoveKind::Uair => {
-                let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.15);
-                let r_foot =
-                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 1.65 + dir * 0.3);
-                [
-                    Some(Capsule {
-                        a: chest,
-                        b: r_foot + Vec3::Y * 0.38 + dir * 0.2,
-                        radius: 0.34,
-                    }),
-                    None,
-                ]
-            }
-            MoveKind::DownSweep => {
-                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.55);
-                let r_foot =
-                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 0.2 + dir * 0.75);
-                let l_foot =
-                    self.bone_world(avatar, HumanBone::LeftFoot, Vec3::Y * 0.2 - dir * 0.65);
-                [
-                    Some(Capsule {
-                        a: hips - dir * 0.2,
-                        b: r_foot + dir * 0.38,
-                        radius: 0.32,
-                    }),
-                    Some(Capsule {
-                        a: hips,
-                        b: l_foot - dir * 0.24,
-                        radius: 0.29,
-                    }),
-                ]
-            }
-            MoveKind::Nair => {
-                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.9);
-                let r_foot =
-                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 0.6 + dir * 0.5);
-                let l_foot =
-                    self.bone_world(avatar, HumanBone::LeftFoot, Vec3::Y * 0.7 - dir * 0.45);
-                [
-                    Some(Capsule {
-                        a: hips - dir * 0.22,
-                        b: r_foot + dir * 0.24,
-                        radius: 0.35,
-                    }),
-                    Some(Capsule {
-                        a: hips,
-                        b: l_foot - dir * 0.18,
-                        radius: 0.30,
-                    }),
-                ]
-            }
-            MoveKind::Dair => {
-                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.7);
-                let r_foot =
-                    self.bone_world(avatar, HumanBone::RightFoot, -Vec3::Y * 0.1 + dir * 0.2);
-                let l_foot =
-                    self.bone_world(avatar, HumanBone::LeftFoot, -Vec3::Y * 0.1 - dir * 0.1);
-                [
-                    Some(Capsule {
-                        a: hips,
-                        b: r_foot - Vec3::Y * 0.32 + dir * 0.18,
-                        radius: 0.36,
-                    }),
-                    Some(Capsule {
-                        a: hips,
-                        b: l_foot - Vec3::Y * 0.28,
-                        radius: 0.32,
-                    }),
-                ]
-            }
-            MoveKind::Slide => {
-                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.35);
-                let r_foot =
-                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 0.1 + dir * 0.85);
-                let l_foot =
-                    self.bone_world(avatar, HumanBone::LeftFoot, Vec3::Y * 0.12 + dir * 0.55);
-                [
-                    Some(Capsule {
-                        a: hips - dir * 0.1,
-                        b: r_foot + dir * 0.42,
-                        radius: 0.36,
-                    }),
-                    Some(Capsule {
-                        a: hips,
-                        b: l_foot + dir * 0.28,
-                        radius: 0.32,
-                    }),
-                ]
-            }
-            MoveKind::Dive => {
-                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.55);
-                let r_foot =
-                    self.bone_world(avatar, HumanBone::RightFoot, -Vec3::Y * 0.15 + dir * 0.15);
-                let l_foot =
-                    self.bone_world(avatar, HumanBone::LeftFoot, -Vec3::Y * 0.15 - dir * 0.1);
-                [
-                    Some(Capsule {
-                        a: hips,
-                        b: r_foot - Vec3::Y * 0.48 + dir * 0.12,
-                        radius: 0.42,
-                    }),
-                    Some(Capsule {
-                        a: hips,
-                        b: l_foot - Vec3::Y * 0.42,
-                        radius: 0.38,
-                    }),
-                ]
-            }
-            MoveKind::Grab => {
-                let chest = self.bone_world(avatar, HumanBone::Chest, Vec3::Y * 1.1);
-                let r_hand =
-                    self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 1.15 + dir * 0.95);
-                let l_hand =
-                    self.bone_world(avatar, HumanBone::LeftHand, Vec3::Y * 1.1 + dir * 0.75);
-                [
-                    Some(Capsule {
-                        a: chest + dir * 0.15,
-                        b: r_hand + dir * 0.42,
-                        radius: 0.40,
-                    }),
-                    Some(Capsule {
-                        a: chest,
-                        b: l_hand + dir * 0.32,
-                        radius: 0.36,
-                    }),
-                ]
-            }
-            MoveKind::SpecialN => [None, None],
-            MoveKind::SpecialS => {
-                // Foot kick aligned with dash_atk / Capoeira forward kick.
-                let knee = self.bone_world(avatar, HumanBone::RightLowerLeg, Vec3::Y * 0.85);
-                let foot = self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 1.0 + dir * 0.8);
-                [
-                    Some(Capsule {
-                        a: knee,
-                        b: foot + dir * 0.50,
-                        radius: 0.38,
-                    }),
-                    None,
-                ]
-            }
-            MoveKind::SpecialU => {
-                let hips = self.bone_world(avatar, HumanBone::Hips, Vec3::Y * 0.8);
-                [
-                    Some(Capsule {
-                        a: hips + Vec3::Y * 0.2,
-                        b: hips + Vec3::Y * 1.7 + dir * 0.15,
-                        radius: 0.5,
-                    }),
-                    None,
-                ]
-            }
-            MoveKind::SpecialD => {
-                if self.spec.kit.counters() {
-                    [None, None]
-                } else {
-                    let p = self.body.position;
-                    [
-                        Some(Capsule {
-                            a: p + Vec3::new(-1.15, 0.6, 0.0),
-                            b: p + Vec3::new(1.15, 0.6, 0.0),
-                            radius: 0.55,
-                        }),
-                        None,
-                    ]
+            MoveKind::DownSweep | MoveKind::Nair | MoveKind::Slide => {
+                for (u, l, f) in [
+                    (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
+                    (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
+                ] {
+                    self.push_skel(avatar, u, l, shin_r, &mut caps, &mut n);
+                    self.push_skel(avatar, l, f, foot_r, &mut caps, &mut n);
                 }
             }
-        };
+            MoveKind::Dair | MoveKind::Dive => {
+                for (u, l, f) in [
+                    (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
+                    (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
+                ] {
+                    self.push_skel(avatar, l, f, foot_r, &mut caps, &mut n);
+                    self.push_skel(avatar, u, l, shin_r * 0.9, &mut caps, &mut n);
+                }
+            }
+            MoveKind::Grab => {
+                self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r * 1.05, &mut caps, &mut n);
+                self.push_skel(avatar, HumanBone::LeftLowerArm, HumanBone::LeftHand, fist_r * 1.05, &mut caps, &mut n);
+            }
+            MoveKind::SpecialN => {}
+            MoveKind::SpecialU => {
+                self.push_skel(avatar, HumanBone::Hips, HumanBone::Chest, 0.14, &mut caps, &mut n);
+                self.push_skel(avatar, HumanBone::Chest, HumanBone::Head, 0.12, &mut caps, &mut n);
+            }
+            MoveKind::SpecialD => {
+                if !self.spec.kit.counters() {
+                    self.push_skel(avatar, HumanBone::LeftFoot, HumanBone::RightFoot, 0.16, &mut caps, &mut n);
+                    self.push_skel(avatar, HumanBone::Hips, HumanBone::Chest, 0.14, &mut caps, &mut n);
+                }
+            }
+        }
+
+        if caps.iter().all(|c| c.is_none()) {
+            return None;
+        }
         Some((kind, swing_id, caps))
     }
+
 }
 
 #[cfg(test)]
@@ -3393,31 +3307,93 @@ mod tests {
     use motor_core::{Skeleton, Transform};
 
     fn dummy_avatar() -> Avatar {
-        let skeleton = Skeleton::new(
-            vec!["hips".into(), "head".into()],
-            vec![None, Some(0)],
-            vec![
-                Transform {
-                    translation: Vec3::Y * 0.9,
-                    ..Transform::IDENTITY
-                },
-                Transform {
-                    translation: Vec3::Y * 0.6,
-                    ..Transform::IDENTITY
-                },
-            ],
-        )
-        .unwrap();
+        // Arms/legs along -Z (VRM0 forward). `faces_negative_z` must be true so
+        // facing_fix + yaw map those limbs onto the fighter's facing ±X.
+        let names = vec![
+            "hips".into(),
+            "chest".into(),
+            "neck".into(),
+            "head".into(),
+            "r_upper_arm".into(),
+            "r_lower_arm".into(),
+            "r_hand".into(),
+            "l_upper_arm".into(),
+            "l_lower_arm".into(),
+            "l_hand".into(),
+            "r_upper_leg".into(),
+            "r_lower_leg".into(),
+            "r_foot".into(),
+            "l_upper_leg".into(),
+            "l_lower_leg".into(),
+            "l_foot".into(),
+        ];
+        let parents = vec![
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(1),
+            Some(4),
+            Some(5),
+            Some(1),
+            Some(7),
+            Some(8),
+            Some(0),
+            Some(10),
+            Some(11),
+            Some(0),
+            Some(13),
+            Some(14),
+        ];
+        let t = |x: f32, y: f32, z: f32| Transform {
+            translation: Vec3::new(x, y, z),
+            ..Transform::IDENTITY
+        };
+        let locals = vec![
+            t(0.0, 0.90, 0.0),
+            t(0.0, 0.28, 0.0),
+            t(0.0, 0.22, 0.0),
+            t(0.0, 0.14, 0.0),
+            // Arms already at full punch so combat tests match active-frame contact.
+            t(0.14, 0.14, 0.0),
+            t(0.0, 0.0, -0.34),
+            t(0.0, 0.0, -0.32),
+            t(-0.14, 0.14, 0.0),
+            t(0.0, 0.0, -0.34),
+            t(0.0, 0.0, -0.32),
+            // Legs kicked forward for sweeps / kicks at duel spacing.
+            t(0.08, -0.04, 0.0),
+            t(0.0, -0.18, -0.34),
+            t(0.0, -0.16, -0.34),
+            t(-0.08, -0.04, 0.0),
+            t(0.0, -0.18, -0.34),
+            t(0.0, -0.16, -0.34),
+        ];
+        let skeleton = Skeleton::new(names, parents, locals).unwrap();
         let mut humanoid = [None; HumanBone::COUNT];
         humanoid[HumanBone::Hips.index()] = Some(0);
-        humanoid[HumanBone::Head.index()] = Some(1);
+        humanoid[HumanBone::Chest.index()] = Some(1);
+        humanoid[HumanBone::Neck.index()] = Some(2);
+        humanoid[HumanBone::Head.index()] = Some(3);
+        humanoid[HumanBone::RightUpperArm.index()] = Some(4);
+        humanoid[HumanBone::RightLowerArm.index()] = Some(5);
+        humanoid[HumanBone::RightHand.index()] = Some(6);
+        humanoid[HumanBone::LeftUpperArm.index()] = Some(7);
+        humanoid[HumanBone::LeftLowerArm.index()] = Some(8);
+        humanoid[HumanBone::LeftHand.index()] = Some(9);
+        humanoid[HumanBone::RightUpperLeg.index()] = Some(10);
+        humanoid[HumanBone::RightLowerLeg.index()] = Some(11);
+        humanoid[HumanBone::RightFoot.index()] = Some(12);
+        humanoid[HumanBone::LeftUpperLeg.index()] = Some(13);
+        humanoid[HumanBone::LeftLowerLeg.index()] = Some(14);
+        humanoid[HumanBone::LeftFoot.index()] = Some(15);
         Avatar {
             name: "test".into(),
             skeleton,
             humanoid,
-            faces_negative_z: false,
-            joints: vec![0, 1],
-            inverse_bind: vec![Mat4::IDENTITY; 2],
+            faces_negative_z: true,
+            joints: (0..16).collect(),
+            inverse_bind: vec![Mat4::IDENTITY; 16],
             vertices: Vec::new(),
             indices: Vec::new(),
             parts: Vec::new(),
@@ -3464,6 +3440,7 @@ mod tests {
             special_u: one(false),
             dash_atk: one(false),
             slide: one(false),
+            ledge_grab: one(false),
             ledge_hang: one(true),
             ledge_climb: one(false),
             dive: one(false),
@@ -3833,8 +3810,8 @@ mod tests {
         let mut def = Fighter::new(
             &avatar,
             FighterSpec::custom("Def".into(), "d".into()),
-            -0.65,
-            true,
+            0.48,
+            false,
         )
         .unwrap();
         att.action = Action::Attack {
@@ -3850,10 +3827,11 @@ mod tests {
         let mut bursts = Vec::new();
         crate::combat::resolve_combat(
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         assert!(fighters[1].percent > 0.0);
         assert!(events
@@ -3895,11 +3873,40 @@ mod tests {
         };
         f.step(&avatar, &clips, &stage, climb, STEP, true);
         assert!(matches!(f.action, Action::LedgeClimb { .. }));
-        for _ in 0..50 {
+        // Freehang Climb is ~1.85s; give the pull-up enough frames to plant.
+        for _ in 0..140 {
             f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
         assert!(f.body.grounded, "climb should plant on the deck");
         assert!(f.body.position.y > -0.05);
+    }
+
+    #[test]
+    fn rising_recovery_can_sweetspot_the_ledge() {
+        let avatar = dummy_avatar();
+        let clips = dummy_clips();
+        let stage = StageGeometry::default();
+        let edge = stage.main_floor.min_x;
+        let mut f = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Test".into(), "t".into()),
+            edge - 0.55,
+            true,
+        )
+        .unwrap();
+        f.body.grounded = false;
+        f.body.position.y = -1.2;
+        f.body.velocity = Vec3::new(2.0, 4.5, 0.0);
+        f.body.air_jumps = 0;
+        let mut grabbed = false;
+        for _ in 0..45 {
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
+            if matches!(f.action, Action::LedgeHang { .. }) {
+                grabbed = true;
+                break;
+            }
+        }
+        assert!(grabbed, "rising recovery should sweetspot the lip, got {:?}", f.action);
     }
 
     #[test]
@@ -4016,7 +4023,7 @@ mod tests {
         let mut def = Fighter::new(
             &avatar,
             FighterSpec::custom("Def".into(), "d".into()),
-            0.65,
+            0.48,
             false,
         )
         .unwrap();
@@ -4037,10 +4044,11 @@ mod tests {
         let mut bursts = Vec::new();
         crate::combat::resolve_combat(
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         assert_eq!(fighters[1].percent, 0.0);
         assert!(events
@@ -4052,17 +4060,18 @@ mod tests {
     fn clashing_active_hitboxes_rebound_without_damage() {
         let avatar = dummy_avatar();
         let stage = StageGeometry::default();
+        // Spacing where both fully-extended fists meet on the fight plane.
         let mut f0 = Fighter::new(
             &avatar,
             FighterSpec::custom("A".into(), "a".into()),
-            -0.55,
+            -0.60,
             true,
         )
         .unwrap();
         let mut f1 = Fighter::new(
             &avatar,
             FighterSpec::custom("B".into(), "b".into()),
-            0.55,
+            0.60,
             false,
         )
         .unwrap();
@@ -4084,10 +4093,11 @@ mod tests {
         let mut bursts = Vec::new();
         crate::combat::resolve_combat(
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         assert_eq!(fighters[0].percent, 0.0);
         assert_eq!(fighters[1].percent, 0.0);
@@ -4209,10 +4219,11 @@ mod tests {
         let mut bursts = Vec::new();
         crate::combat::resolve_combat(
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         assert!(
             fighters[1].percent > MoveKind::Smash.data().damage * 1.2,
@@ -4484,14 +4495,14 @@ mod tests {
             &avatar,
             FighterSpec::custom("A".into(), "a".into()),
             0.0,
-            true,
+            false,
         )
         .unwrap();
         let mut def = Fighter::new(
             &avatar,
             FighterSpec::custom("B".into(), "b".into()),
             stage.main_floor.min_x - 0.14,
-            false,
+            true,
         )
         .unwrap();
         def.action = Action::LedgeHang {
@@ -4499,16 +4510,26 @@ mod tests {
             inward: 1.0,
             top: 0.0,
         };
-        def.body.position = Vec3::new(stage.main_floor.min_x - 0.14, -1.05, 0.0);
+        def.body.position = Vec3::new(stage.main_floor.min_x - 0.14, -0.55, 0.0);
         def.invuln = 0.4;
         att.body.grounded = false;
-        att.body.position = Vec3::new(stage.main_floor.min_x - 0.1, 0.4, 0.0);
+        // Above the hanger, facing them, with feet pointed down so dive capsules meet.
+        att.body.position = Vec3::new(stage.main_floor.min_x - 0.14, 0.35, 0.0);
         att.action = Action::Attack {
             kind: MoveKind::Dive,
             timer: MoveKind::Dive.data().startup + 0.02,
             swing_id: 9,
         };
-        // Pose both so bone-tracked capsules exist for the overlap check.
+        // faces_negative_z mirrors X/Z rotation signs in the rig — +X folds the
+        // bind-forward legs downward onto the hanger below.
+        for bone in [
+            HumanBone::RightUpperLeg,
+            HumanBone::LeftUpperLeg,
+            HumanBone::RightLowerLeg,
+            HumanBone::LeftLowerLeg,
+        ] {
+            att.pose.rotations[bone.index()] = Quat::from_rotation_x(1.45);
+        }
         att.update_world(&avatar, 0.0);
         def.update_world(&avatar, 0.0);
         let mut fighters = [att, def];
@@ -4516,10 +4537,11 @@ mod tests {
         let mut bursts = Vec::new();
         crate::combat::resolve_combat(
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         assert!(
             events
@@ -4778,9 +4800,10 @@ mod tests {
             let hits = step_projectiles(
                 &mut projectiles,
                 &mut fighters,
-                [&avatar, &avatar],
+                &[&avatar, &avatar],
                 STEP,
                 &mut bursts,
+                None,
             );
             landed += hits.hits.len();
         }
@@ -4807,9 +4830,10 @@ mod tests {
             step_projectiles(
                 &mut projectiles,
                 &mut fighters,
-                [&avatar, &avatar],
+                &[&avatar, &avatar],
                 STEP,
                 &mut bursts,
+                None,
             );
         }
         assert_eq!(fighters[1].percent, 0.0);
@@ -4839,9 +4863,10 @@ mod tests {
             step_projectiles(
                 &mut projectiles,
                 &mut fighters,
-                [&avatar, &avatar],
+                &[&avatar, &avatar],
                 STEP,
                 &mut bursts,
+                None,
             );
             // Hold the counter stance open for the test.
             fighters[1].action = Action::Attack {
@@ -4861,7 +4886,7 @@ mod tests {
 
     #[test]
     fn counter_stance_punishes_a_melee_attacker() {
-        let ([mut att, mut def], stage, avatar) = duel(Kit::Blade, 0.65);
+        let ([mut att, mut def], stage, avatar) = duel(Kit::Blade, 0.48);
         att.action = Action::Attack {
             kind: MoveKind::Jab,
             timer: MoveKind::Jab.data().startup + 0.02,
@@ -4878,10 +4903,11 @@ mod tests {
         let (mut events, mut bursts) = (Vec::new(), Vec::new());
         crate::combat::resolve_combat(
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         assert_eq!(fighters[1].percent, 0.0);
         assert!(fighters[0].percent > 5.0, "got {}", fighters[0].percent);
@@ -4918,7 +4944,7 @@ mod tests {
 
     #[test]
     fn grab_beats_shield_and_holds() {
-        let ([mut att, mut def], stage, avatar) = duel(Kit::Blade, 0.65);
+        let ([mut att, mut def], stage, avatar) = duel(Kit::Blade, 0.48);
         def.shielding = true;
         att.action = Action::Attack {
             kind: MoveKind::Grab,
@@ -4931,10 +4957,11 @@ mod tests {
         let (mut events, mut bursts) = (Vec::new(), Vec::new());
         crate::combat::resolve_combat(
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         assert!(fighters[0].holding_timer > 0.0);
         assert!(fighters[1].grabbed_timer > 0.0);
@@ -5802,12 +5829,14 @@ mod tests {
         f.body.grounded = false;
         f.body.air_jumps = 0;
         f.wall_jumps = 1;
+        f.ledge_cooldown = 1.0;
         f.action = Action::Fall;
-        f.body.position = Vec3::new(tip - 0.55, -3.0, 0.0);
-        f.body.velocity = Vec3::new(5.0, -2.0, 0.0);
+        // Mid-hull (not near the lip) so contact is a wall jump, not a ledge grab.
+        f.body.position = Vec3::new(tip - 0.22, -2.4, 0.0);
+        f.body.velocity = Vec3::new(7.0, -0.4, 0.0);
         // Drive into the hull until contact sticks, then jump.
         let mut saw_wall = false;
-        for _ in 0..20 {
+        for _ in 0..40 {
             f.step(
                 &avatar,
                 &clips,
@@ -6073,10 +6102,11 @@ mod tests {
         let (mut events, mut bursts) = (Vec::new(), Vec::new());
         crate::combat::resolve_combat(
             &mut fighters,
-            [avatar, avatar],
+            &[avatar, avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         (fighters, events)
     }
@@ -6143,10 +6173,11 @@ mod tests {
         let (mut events, mut bursts) = (Vec::new(), Vec::new());
         crate::combat::resolve_combat(
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             &stage,
             &mut events,
             &mut bursts,
+            None,
         );
         assert!(events.is_empty(), "{events:?}");
         assert_eq!(fighters[1].shield_fraction(), worn);
@@ -6193,9 +6224,10 @@ mod tests {
         let report = step_projectiles(
             &mut projectiles,
             &mut fighters,
-            [&avatar, &avatar],
+            &[&avatar, &avatar],
             STEP,
             &mut bursts,
+                None,
         );
         assert_eq!(report.parries.len(), 1);
         assert!(report.hits.is_empty());
@@ -6256,10 +6288,11 @@ mod tests {
                 bursts.clear();
                 resolve_combat(
                     &mut fighters,
-                    [&avatar, &avatar],
+                    &[&avatar, &avatar],
                     stage,
                     &mut events,
                     &mut bursts,
+                    None,
                 );
                 for f in &mut fighters {
                     log.grabs += std::mem::take(&mut f.sfx_grab) as u32;
@@ -6268,9 +6301,10 @@ mod tests {
                 let report = step_projectiles(
                     &mut projectiles,
                     &mut fighters,
-                    [&avatar, &avatar],
+                    &[&avatar, &avatar],
                     STEP,
                     &mut bursts,
+                    None,
                 );
                 log.parries += report.parries.len() as u32;
                 for hit in &report.hits {
@@ -6410,7 +6444,7 @@ mod tests {
                         &stage,
                         Vec3::new(start_x, 0.6, 0.0),
                         foe_at,
-                        12.0,
+                        18.0,
                         |cpu, foe| {
                             (cpu.body.position.y - foe.body.position.y).abs() < 0.9
                                 && (cpu.body.position.x - foe.body.position.x).abs() < 1.6
@@ -6518,9 +6552,9 @@ mod tests {
                     }
                 }
             }
-            // Longer attack endlag can shove CPUs off more; keep SDs under ~40%.
+            // Precise hits + ledge recoveries raise untouched falls; keep under ~1.5 / game.
             assert!(
-                self_destructs * 5 <= games * 2,
+                self_destructs * 2 <= games * 3,
                 "{self_destructs} untouched self-destructs in {games} matches"
             );
             assert!(

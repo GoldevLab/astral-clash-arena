@@ -269,10 +269,11 @@ impl CpuBrain {
             return self.throw(me, foe, stage, diff);
         }
 
-        // Climb off a ledge hang (otherwise the CPU soft-locks under the deck).
+        // Climb off a ledge hang with Mixamo Freehang Climb (jump/up).
+        // Almost never drop — SDs from intentional ledge drops are not useful pressure.
         if matches!(me.action, Action::LedgeHang { .. }) {
             let mut hang = Input::default();
-            if self.rand01() < 0.06 {
+            if diff == Difficulty::Chill && self.rand01() < 0.03 {
                 hang.down = true;
             } else {
                 hang.jump = true;
@@ -435,16 +436,27 @@ impl CpuBrain {
             return input;
         }
 
-        // 2. Chase & spacing.
+        // 2. Chase & spacing — close into real skeleton reach (~0.6–0.7 m fists/feet).
         let aggro = match diff {
             Difficulty::Chill => 0.65,
             Difficulty::Normal => 0.88,
             Difficulty::Rival => 1.0,
         };
-        if dist_x > 1.05 {
-            input.move_x = dx.signum() * aggro;
-        } else if dist_x > 0.35 && self.cooldown > 0.0 {
-            input.move_x = dx.signum() * 0.4;
+        if dist_x > 0.72 {
+            let toward = dx.signum();
+            let ledge_pad = 0.55;
+            let safe = (pos.x + toward * 0.45) > floor.min_x + ledge_pad
+                && (pos.x + toward * 0.45) < floor.max_x - ledge_pad;
+            if safe {
+                input.move_x = toward * aggro;
+            } else if dist_x > 1.4 {
+                // Opponent is far past the lip — don't chase off; hold center.
+                input.move_x = -pos.x.signum() * 0.55;
+            } else {
+                input.move_x = toward * aggro * 0.45;
+            }
+        } else if dist_x > 0.32 && self.cooldown > 0.0 {
+            input.move_x = dx.signum() * 0.35;
         }
 
         // Height. A ground jump alone does not reach a platform, so the climb is jump, then
@@ -512,7 +524,8 @@ impl CpuBrain {
         {
             let foe_faces_me = (dx < 0.0) == foe.body.face_right;
             let shot = kind == MoveKind::SpecialN && foe_faces_me && dist_x < 9.0;
-            let melee = kind != MoveKind::SpecialN && dist_x < 1.9;
+            // React a bit outside contact range so startup is readable; strikes stay tighter.
+            let melee = kind != MoveKind::SpecialN && dist_x < 1.35;
             if swing_id != self.seen_swing
                 && (melee || shot)
                 && dy.abs() < 1.3
@@ -577,10 +590,10 @@ impl CpuBrain {
                 return input;
             }
             // Down special: counter when the foe is swinging, otherwise a burst at point-blank.
-            if dist_x < 1.6
+            if dist_x < 1.05
                 && dy.abs() < 1.2
                 && self.rand01() < spec_chance * 1.1
-                && (matches!(foe.action, Action::Attack { .. }) || dist_x < 1.15)
+                && (matches!(foe.action, Action::Attack { .. }) || dist_x < 0.75)
             {
                 input.special = true;
                 input.down = true;
@@ -588,7 +601,7 @@ impl CpuBrain {
                 self.cooldown = 0.75;
                 return input;
             }
-            if foe.is_shielding() && dist_x < 1.3 && self.rand01() < 0.18 {
+            if foe.is_shielding() && dist_x < 0.85 && self.rand01() < 0.18 {
                 input.grab = true;
                 input.move_x = 0.0;
                 self.cooldown = 0.6;
@@ -627,7 +640,7 @@ impl CpuBrain {
             return input;
         }
 
-        if self.cooldown <= 0.0 && dist_x < 1.7 && dy.abs() < 1.55 {
+        if self.cooldown <= 0.0 && dist_x < 1.05 && dy.abs() < 1.55 {
             if !me.body.grounded {
                 if dy < -0.45 && self.rand01() < 0.65 {
                     input.down = true;
@@ -636,7 +649,7 @@ impl CpuBrain {
                 }
                 input.attack = true;
                 self.cooldown = strike_rate;
-            } else if dist_x < 1.45 {
+            } else if dist_x < 0.88 {
                 let r = self.rand01();
                 if r < 0.18 && self.jump_cooldown <= 0.0 {
                     // Short hop into an aerial keeps the pressure low to the ground.

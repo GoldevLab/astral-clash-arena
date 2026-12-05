@@ -189,11 +189,13 @@ pub struct ProjectileReport {
 /// Moves projectiles, trails them with sparks, and resolves hits, shields, parries and counters.
 pub fn step_projectiles(
     projectiles: &mut Vec<Projectile>,
-    fighters: &mut [Fighter; 2],
-    avatars: [&Avatar; 2],
+    fighters: &mut [Fighter],
+    avatars: &[&Avatar],
     dt: f32,
     bursts: &mut Vec<Burst>,
+    teams: Option<&[u8]>,
 ) -> ProjectileReport {
+    let n = fighters.len().min(avatars.len());
     let mut report = ProjectileReport::default();
     let mut i = 0;
     while i < projectiles.len() {
@@ -204,8 +206,9 @@ pub fn step_projectiles(
             p.life -= dt;
             p.age += dt;
             let frame = (p.age * 60.0) as u32;
+            let owner = p.owner.min(n.saturating_sub(1));
             fx::projectile(
-                fighters[p.owner].spec.kit,
+                fighters[owner].spec.kit,
                 p.pos,
                 p.vel,
                 p.radius,
@@ -217,103 +220,117 @@ pub fn step_projectiles(
             }
         }
         if !remove {
-            let owner = projectiles[i].owner;
-            let def = 1 - owner;
-            if fighters[def].is_alive() {
-                let hitbox = Capsule {
-                    a: projectiles[i].pos,
-                    b: projectiles[i].pos,
-                    radius: projectiles[i].radius,
-                };
-                let hurt = fighters[def].hurtboxes(avatars[def]);
-                let contact = hurt.iter().find_map(|hb| capsules_overlap(hitbox, *hb));
-                if let Some(contact) = contact {
-                    let (damage, swing_id, vel, base_kb, color) = {
-                        let p = &projectiles[i];
-                        (p.damage, p.swing_id, p.vel, p.base_kb, p.color)
-                    };
-                    let dir_x = vel.x.signum();
-                    if fighters[def].is_countering() {
-                        // Reflected back at the sender, faster and stronger.
-                        let p = &mut projectiles[i];
-                        p.owner = def;
-                        p.vel = -p.vel * 1.2;
-                        p.damage *= 1.3;
-                        p.life = p.life.max(0.8);
-                        p.swing_id = p.swing_id.wrapping_add(1);
-                        bursts.push(Burst::shockwave_flash(
-                            contact,
-                            Vec3::new(1.0, 0.9, 0.4),
-                            1.2,
-                        ));
-                    } else if fighters[def].is_dodging() || !fighters[def].is_vulnerable() {
-                        // Passes through an invulnerable fighter.
-                    } else if fighters[def].can_parry() {
-                        // A parry sends the projectile back at its own speed.
-                        if fighters[def].parry(swing_id) {
-                            let p = &mut projectiles[i];
-                            p.owner = def;
-                            p.vel = -p.vel;
-                            p.life = p.life.max(0.8);
-                            p.swing_id = p.swing_id.wrapping_add(1);
-                            let gold = Vec3::new(1.0, 0.92, 0.55);
-                            bursts.push(Burst::hit_sparks(contact, Vec3::Y, 1.0, gold));
-                            bursts.push(Burst::shockwave_flash(contact, gold, 1.3));
-                            report.parries.push((def, contact));
-                        }
-                    } else if fighters[def].is_shielding() {
-                        let outcome = fighters[def]
-                            .absorb_shield_hit(swing_id, damage, dir_x)
-                            .unwrap_or(ShieldOutcome::Blocked);
-                        let broke = outcome == ShieldOutcome::Broke;
-                        fighters[def].sfx_shield = Some(outcome);
-                        bursts.push(Burst::hit_sparks(
-                            contact,
-                            Vec3::new(dir_x, 0.2, 0.0),
-                            if broke { 1.1 } else { 0.7 },
-                            color,
-                        ));
-                        bursts.push(Burst::shockwave_flash(
-                            contact,
-                            color,
-                            if broke { 1.6 } else { 0.8 },
-                        ));
-                        remove = true;
-                    } else {
-                        let new_pct = fighters[def].percent + damage;
-                        let kb_speed =
-                            smash_knockback(new_pct, damage, fighters[def].spec.weight, base_kb);
-                        let rad = 32.0_f32.to_radians();
-                        let kb_dir = Vec3::new(dir_x * rad.cos(), rad.sin(), 0.0);
-                        let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
-                        let tumble = kb_speed >= 11.5;
-                        if fighters[def].apply_hit(
-                            swing_id,
-                            damage,
-                            kb_dir * kb_speed,
-                            0.08,
-                            hitstun,
-                            tumble,
-                        ) {
-                            fighters[owner].note_connecting_move(MoveKind::SpecialN);
-                            fighters[owner].damage_dealt += damage;
-                            fx::hit(
-                                fighters[owner].spec.kit,
-                                contact,
-                                kb_dir,
-                                1.0,
-                                false,
-                                bursts,
-                            );
-                            report.hits.push(ProjectileHit {
-                                owner,
-                                contact,
-                                damage,
-                            });
-                        }
-                        remove = true;
+            let owner = projectiles[i].owner.min(n.saturating_sub(1));
+            let hitbox = Capsule {
+                a: projectiles[i].pos,
+                b: projectiles[i].pos,
+                radius: projectiles[i].radius,
+            };
+            for def in 0..n {
+                if def == owner {
+                    continue;
+                }
+                if let Some(t) = teams {
+                    if def < t.len() && owner < t.len() && t[def] == t[owner] {
+                        continue;
                     }
                 }
+                if !fighters[def].is_alive() {
+                    continue;
+                }
+                let hurt = fighters[def].hurtboxes(avatars[def]);
+                let contact = hurt
+                    .iter()
+                    .copied()
+                    .flatten()
+                    .find_map(|hb| capsules_overlap(hitbox, hb));
+                let Some(contact) = contact else {
+                    continue;
+                };
+                let (damage, swing_id, vel, base_kb, color) = {
+                    let p = &projectiles[i];
+                    (p.damage, p.swing_id, p.vel, p.base_kb, p.color)
+                };
+                let dir_x = vel.x.signum();
+                if fighters[def].is_countering() {
+                    let p = &mut projectiles[i];
+                    p.owner = def;
+                    p.vel = -p.vel * 1.2;
+                    p.damage *= 1.3;
+                    p.life = p.life.max(0.8);
+                    p.swing_id = p.swing_id.wrapping_add(1);
+                    bursts.push(Burst::shockwave_flash(
+                        contact,
+                        Vec3::new(1.0, 0.9, 0.4),
+                        1.2,
+                    ));
+                } else if fighters[def].is_dodging() || !fighters[def].is_vulnerable() {
+                    // Passes through an invulnerable fighter.
+                } else if fighters[def].can_parry() {
+                    if fighters[def].parry(swing_id) {
+                        let p = &mut projectiles[i];
+                        p.owner = def;
+                        p.vel = -p.vel;
+                        p.life = p.life.max(0.8);
+                        p.swing_id = p.swing_id.wrapping_add(1);
+                        let gold = Vec3::new(1.0, 0.92, 0.55);
+                        bursts.push(Burst::hit_sparks(contact, Vec3::Y, 1.0, gold));
+                        bursts.push(Burst::shockwave_flash(contact, gold, 1.3));
+                        report.parries.push((def, contact));
+                    }
+                } else if fighters[def].is_shielding() {
+                    let outcome = fighters[def]
+                        .absorb_shield_hit(swing_id, damage, dir_x)
+                        .unwrap_or(ShieldOutcome::Blocked);
+                    let broke = outcome == ShieldOutcome::Broke;
+                    fighters[def].sfx_shield = Some(outcome);
+                    bursts.push(Burst::hit_sparks(
+                        contact,
+                        Vec3::new(dir_x, 0.2, 0.0),
+                        if broke { 1.1 } else { 0.7 },
+                        color,
+                    ));
+                    bursts.push(Burst::shockwave_flash(
+                        contact,
+                        color,
+                        if broke { 1.6 } else { 0.8 },
+                    ));
+                    remove = true;
+                } else {
+                    let new_pct = fighters[def].percent + damage;
+                    let kb_speed =
+                        smash_knockback(new_pct, damage, fighters[def].spec.weight, base_kb);
+                    let rad = 32.0_f32.to_radians();
+                    let kb_dir = Vec3::new(dir_x * rad.cos(), rad.sin(), 0.0);
+                    let hitstun = (0.16 + kb_speed * 0.028).clamp(0.18, 0.72);
+                    let tumble = kb_speed >= 11.5;
+                    if fighters[def].apply_hit(
+                        swing_id,
+                        damage,
+                        kb_dir * kb_speed,
+                        0.08,
+                        hitstun,
+                        tumble,
+                    ) {
+                        fighters[owner].note_connecting_move(MoveKind::SpecialN);
+                        fighters[owner].damage_dealt += damage;
+                        fx::hit(
+                            fighters[owner].spec.kit,
+                            contact,
+                            kb_dir,
+                            1.0,
+                            false,
+                            bursts,
+                        );
+                        report.hits.push(ProjectileHit {
+                            owner,
+                            contact,
+                            damage,
+                        });
+                    }
+                    remove = true;
+                }
+                break;
             }
         }
         if remove {
@@ -326,18 +343,34 @@ pub fn step_projectiles(
 }
 
 /// Keeps a held fighter in the grabber's hands and carries out pummels and throws.
-pub fn resolve_grabs(fighters: &mut [Fighter; 2], bursts: &mut Vec<Burst>, dt: f32) {
-    for idx in 0..2 {
-        if fighters[idx].grabbed_timer > 0.0 && fighters[1 - idx].holding_timer <= 0.0 {
+pub fn resolve_grabs(fighters: &mut [Fighter], bursts: &mut Vec<Burst>, dt: f32) {
+    let n = fighters.len();
+    for idx in 0..n {
+        let partner = if n == 2 {
+            1 - idx
+        } else {
+            // Grab partner is whoever is grabbed / holding opposite this slot.
+            (0..n)
+                .find(|&j| {
+                    j != idx
+                        && ((fighters[idx].grabbed_timer > 0.0 && fighters[j].holding_timer > 0.0)
+                            || (fighters[idx].holding_timer > 0.0
+                                && fighters[j].grabbed_timer > 0.0))
+                })
+                .unwrap_or(idx)
+        };
+        if fighters[idx].grabbed_timer > 0.0 && fighters[partner].holding_timer <= 0.0 {
             fighters[idx].release_grab();
         }
     }
-    for att in 0..2 {
-        let def = 1 - att;
+    for att in 0..n {
         if fighters[att].holding_timer <= 0.0 {
             continue;
         }
-        if fighters[def].grabbed_timer <= 0.0 || !fighters[def].is_alive() {
+        let def = (0..n)
+            .find(|&j| j != att && fighters[j].grabbed_timer > 0.0)
+            .unwrap_or(att);
+        if def == att || fighters[def].grabbed_timer <= 0.0 || !fighters[def].is_alive() {
             fighters[att].holding_timer = 0.0;
             continue;
         }

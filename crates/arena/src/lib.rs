@@ -10,6 +10,7 @@ pub mod fighter;
 pub mod fx;
 pub mod gamepad;
 pub mod island;
+pub mod net;
 pub mod session;
 pub mod solid;
 pub mod specials;
@@ -36,13 +37,15 @@ use crate::camera::CameraRig;
 use crate::combat::{resolve_combat, CombatEvent};
 use crate::fighter::{Action, Clips, EdgeLatch, Fighter, FighterSpec, Input, ShieldOutcome, STEP};
 use crate::gamepad::{GamepadManager, PadActions};
+use crate::net::{merge_inputs, unpack_input, NetClient};
 use crate::session::Session;
 use crate::specials::{resolve_grabs, step_projectiles, Kit, Projectile};
 use crate::stage::{build_epic_stage, StageGeometry, StageKind};
 use crate::ui_screens::{
-    build_ui, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton, TouchControl, UiAction,
-    UiModel,
+    build_ui, is_phone_viewport, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton,
+    TouchControl, UiAction, UiModel,
 };
+use arena_net::{FighterSnap, QueueMode};
 
 #[cfg(target_arch = "wasm32")]
 fn report_web_progress(progress: f32, message: &str) {
@@ -171,6 +174,7 @@ pub struct ArenaWorld {
     pub ui_list: UiList,
     pub sound: SoundEngine,
     pub gamepad: GamepadManager,
+    pub net: NetClient,
     pad_actions: [PadActions; 2],
     /// Presses read on rendered frames that ran no simulation step yet.
     edge_latch: [EdgeLatch; 2],
@@ -301,6 +305,7 @@ impl ArenaWorld {
             ui_list: UiList::new(),
             sound: SoundEngine::new(),
             gamepad: GamepadManager::new(),
+            net: NetClient::new(),
             pad_actions: [PadActions::default(); 2],
             edge_latch: [EdgeLatch::default(); 2],
             paused_from: Screen::Fight,
@@ -398,6 +403,85 @@ impl ArenaWorld {
         self.upload_character_visuals(engine, queue);
     }
 
+    fn boot_online_match(
+        &mut self,
+        engine: &mut Engine,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        self.net.session.matched = false;
+        self.net.session.frame = 0;
+        self.net.session.remote_input = [None; 4];
+        self.net.session.last_state = None;
+
+        let players = &self.net.session.players;
+        let (p1, p2) = match self.net.session.mode {
+            QueueMode::Ones => {
+                let a = players
+                    .iter()
+                    .find(|p| p.slot == 0)
+                    .map(|p| p.pick as usize)
+                    .unwrap_or(self.p1_pick);
+                let b = players
+                    .iter()
+                    .find(|p| p.slot == 1)
+                    .map(|p| p.pick as usize)
+                    .unwrap_or(self.p2_pick);
+                (a, b)
+            }
+            QueueMode::Twos => {
+                // Duo-share MVP: two bodies, team picks from first member of each side.
+                let a = players
+                    .iter()
+                    .find(|p| p.team == 0)
+                    .map(|p| p.pick as usize)
+                    .unwrap_or(self.p1_pick);
+                let b = players
+                    .iter()
+                    .find(|p| p.team == 1)
+                    .map(|p| p.pick as usize)
+                    .unwrap_or(self.p2_pick);
+                (a, b)
+            }
+        };
+        let n = self.specs.len().max(1);
+        self.p1_pick = p1 % n;
+        self.p2_pick = p2 % n;
+        self.mode = match self.net.session.mode {
+            QueueMode::Ones => MatchMode::Online1v1,
+            QueueMode::Twos => MatchMode::Online2v2,
+        };
+        self.set_toast(
+            format!("MATCH FOUND · {}", self.net.session.mode.label()),
+            [0.35, 0.94, 1.0, 1.0],
+            2.0,
+        );
+        self.begin_match(engine, device, queue, false);
+    }
+
+    fn online_host_inputs(&self, local: Input) -> (Input, Input) {
+        let my = self.net.session.slot as usize;
+        let mut slots = [Input::default(); 4];
+        if my < 4 {
+            slots[my] = local;
+        }
+        for (i, remote) in self.net.session.remote_input.iter().enumerate() {
+            if i == my {
+                continue;
+            }
+            if let Some((bits, mx)) = *remote {
+                slots[i] = unpack_input(bits, mx);
+            }
+        }
+        match self.net.session.mode {
+            QueueMode::Ones => (slots[0], slots[1]),
+            QueueMode::Twos => (
+                merge_inputs(slots[0], slots[1]),
+                merge_inputs(slots[2], slots[3]),
+            ),
+        }
+    }
+
     pub fn begin_match(
         &mut self,
         engine: &mut Engine,
@@ -430,8 +514,8 @@ impl ArenaWorld {
             Screen::Intro
         };
         self.show_controls = false;
-        // Mobile / PWA: battle HUD on by default (Free Fire style). Desktop can toggle off.
-        self.show_touch_pad = true;
+        // Phone-only Free Fire HUD; desktop/large screens stay keyboard/gamepad.
+        self.show_touch_pad = false;
         self.stick_touch_id = None;
         self.stick_vec = [0.0, 0.0];
         self.camera.snap_fight();
@@ -714,11 +798,9 @@ impl ArenaWorld {
         self.handle_menu_keys(engine, device, queue);
         self.refresh_safe_insets();
         self.sync_stick_from_touches();
-        // Keep the battle HUD up on phone / PWA fight screens.
-        if matches!(self.screen, Screen::Fight | Screen::Intro)
-            && (cfg!(target_arch = "wasm32") || width.min(height) <= 960)
-        {
-            self.show_touch_pad = true;
+        // Touch cluster only on phones (portrait + landscape). Never on large screens.
+        if matches!(self.screen, Screen::Fight | Screen::Intro) {
+            self.show_touch_pad = is_phone_viewport(width as f32, height as f32);
         }
         if self.screen == Screen::Fight {
             self.tick_touch_attack_autofire(dt);
@@ -738,14 +820,64 @@ impl ArenaWorld {
         }
         self.popups.retain(|p| p.age < p.ttl);
 
+        self.net.poll();
+        if matches!(
+            self.screen,
+            Screen::Queue | Screen::Intro | Screen::Fight | Screen::Pause
+        ) && self.mode.is_online()
+        {
+            self.net.tick_keepalive(dt);
+        }
+        if let Some(slot) = self.net.session.peer_left.take() {
+            self.set_toast(
+                format!("PLAYER {slot} DISCONNECTED"),
+                [1.0, 0.45, 0.35, 1.0],
+                2.8,
+            );
+            if matches!(self.screen, Screen::Fight | Screen::Intro | Screen::Pause)
+                && self.mode.is_online()
+            {
+                let team_of = |s: u8| -> usize {
+                    if self.net.session.mode == QueueMode::Twos {
+                        if s < 2 {
+                            0
+                        } else {
+                            1
+                        }
+                    } else {
+                        s as usize
+                    }
+                };
+                let my_team = team_of(self.net.session.slot);
+                let left_team = team_of(slot);
+                if left_team != my_team {
+                    self.finish_match(my_team.min(1));
+                }
+            }
+        }
+        if self.screen == Screen::Queue {
+            if self.net.session.matched {
+                self.boot_online_match(engine, device, queue);
+            } else if !self.net.session.searching
+                && self.net.session.status.contains("Disconnected")
+            {
+                // Soft-fail back so the player can requeue.
+                self.set_toast(self.net.session.status.clone(), [1.0, 0.45, 0.35, 1.0], 2.5);
+                self.screen = Screen::Title;
+            }
+        }
+
         self.sound.set_music(match self.screen {
             Screen::Intro | Screen::Fight => MusicLevel::Battle,
             Screen::Pause => MusicLevel::Ducked,
-            Screen::Title | Screen::Select | Screen::Victory => MusicLevel::Off,
+            Screen::Title | Screen::Select | Screen::Victory | Screen::Queue => MusicLevel::Off,
         });
         self.sound.tick_music();
 
         match self.screen {
+            Screen::Queue => {
+                self.camera.update_menu(self.time, dt);
+            }
             Screen::Title | Screen::Select => {
                 self.accum += dt;
                 while self.accum >= STEP {
@@ -859,13 +991,61 @@ impl ArenaWorld {
                                     self.cpu
                                         .decide_training(&self.fighters[1], &self.stage, STEP);
                             }
-                            MatchMode::Local2P => {}
+                            MatchMode::Local2P | MatchMode::Online1v1 | MatchMode::Online2v2 => {}
                         }
                         let av0 = &self.avatars[self.p1_pick];
                         let av1 = &self.avatars[self.p2_pick];
                         let ctrl_ok = self.finish_slowmo.is_none();
-                        self.fighters[0].step(av0, &self.clips, &self.stage, p1_in, STEP, ctrl_ok);
-                        self.fighters[1].step(av1, &self.clips, &self.stage, p2_in, STEP, ctrl_ok);
+                        if self.mode.is_online() {
+                            self.net.session.frame = self.net.session.frame.wrapping_add(1);
+                            self.net.send_input(self.net.session.frame, &p1_in);
+                            if self.net.session.host {
+                                let (h0, h1) = self.online_host_inputs(p1_in);
+                                self.fighters[0].step(
+                                    av0,
+                                    &self.clips,
+                                    &self.stage,
+                                    h0,
+                                    STEP,
+                                    ctrl_ok,
+                                );
+                                self.fighters[1].step(
+                                    av1,
+                                    &self.clips,
+                                    &self.stage,
+                                    h1,
+                                    STEP,
+                                    ctrl_ok,
+                                );
+                            } else if let Some((_, snaps, clock)) =
+                                self.net.session.last_state.clone()
+                            {
+                                self.match_clock = clock;
+                                for s in snaps {
+                                    let idx = s.slot as usize;
+                                    if idx < 2 {
+                                        apply_fighter_snap(&mut self.fighters[idx], &s);
+                                    }
+                                }
+                            }
+                        } else {
+                            self.fighters[0].step(
+                                av0,
+                                &self.clips,
+                                &self.stage,
+                                p1_in,
+                                STEP,
+                                ctrl_ok,
+                            );
+                            self.fighters[1].step(
+                                av1,
+                                &self.clips,
+                                &self.stage,
+                                p2_in,
+                                STEP,
+                                ctrl_ok,
+                            );
+                        }
                         for (idx, f) in self.fighters.iter_mut().enumerate() {
                             if let Some(spec) = f.pending_projectile.take() {
                                 self.next_projectile_swing =
@@ -974,31 +1154,48 @@ impl ArenaWorld {
                         self.events.clear();
                         self.bursts.clear();
                         let avs = [&self.avatars[self.p1_pick], &self.avatars[self.p2_pick]];
-                        resolve_combat(
-                            &mut self.fighters,
-                            avs,
-                            &self.stage,
-                            &mut self.events,
-                            &mut self.bursts,
-                        );
+                        let run_auth = !self.mode.is_online() || self.net.session.host;
+                        if run_auth {
+                            resolve_combat(
+                                &mut self.fighters,
+                                &avs,
+                                &self.stage,
+                                &mut self.events,
+                                &mut self.bursts,
+                                None,
+                            );
+                        }
                         for f in &mut self.fighters {
                             if std::mem::take(&mut f.sfx_grab) {
                                 self.sound.play_grab();
                             }
                         }
-                        resolve_grabs(&mut self.fighters, &mut self.bursts, STEP);
-                        for f in &mut self.fighters {
-                            if std::mem::take(&mut f.sfx_throw) {
-                                self.sound.play_throw();
+                        let proj = if run_auth {
+                            resolve_grabs(&mut self.fighters, &mut self.bursts, STEP);
+                            for f in &mut self.fighters {
+                                if std::mem::take(&mut f.sfx_throw) {
+                                    self.sound.play_throw();
+                                }
                             }
+                            step_projectiles(
+                                &mut self.projectiles,
+                                &mut self.fighters,
+                                &avs,
+                                STEP,
+                                &mut self.bursts,
+                                None,
+                            )
+                        } else {
+                            crate::specials::ProjectileReport::default()
+                        };
+                        if self.mode.is_online() && self.net.session.host {
+                            let snaps = [
+                                fighter_to_snap(0, &self.fighters[0]),
+                                fighter_to_snap(1, &self.fighters[1]),
+                            ];
+                            self.net
+                                .send_state(self.net.session.frame, &snaps, self.match_clock);
                         }
-                        let proj = step_projectiles(
-                            &mut self.projectiles,
-                            &mut self.fighters,
-                            avs,
-                            STEP,
-                            &mut self.bursts,
-                        );
                         for hit in &proj.hits {
                             self.camera.add_trauma(0.18);
                             self.sound.play_hit(false, false);
@@ -1286,6 +1483,11 @@ impl ArenaWorld {
                 .map(|(m, c, t)| (m.as_str(), *c, *t)),
             frame: &frame,
             stage: &self.stage,
+            queue_status: &self.net.session.status,
+            queue_waiting: self.net.session.waiting,
+            queue_need: self.net.session.need,
+            online_slot: self.net.session.slot,
+            online_host: self.net.session.host,
         };
         let out = build_ui(
             &model,
@@ -1310,7 +1512,7 @@ impl ArenaWorld {
                 self.edge_latch = [EdgeLatch::default(); 2];
             }
             Screen::Pause => self.screen = self.paused_from,
-            Screen::Title | Screen::Select | Screen::Victory => {}
+            Screen::Title | Screen::Select | Screen::Victory | Screen::Queue => {}
         }
     }
 
@@ -1461,6 +1663,11 @@ impl ArenaWorld {
                     self.apply_action(UiAction::PlayVsCpu, engine, device, queue);
                 }
             }
+            Screen::Queue => {
+                if esc {
+                    self.apply_action(UiAction::CancelQueue, engine, device, queue);
+                }
+            }
             Screen::Select => {
                 if esc {
                     self.apply_action(UiAction::BackToTitle, engine, device, queue);
@@ -1495,7 +1702,7 @@ impl ArenaWorld {
                     );
                 } else if self.just_pressed_keys.contains(&KeyCode::KeyG) {
                     self.apply_action(UiAction::CycleStage, engine, device, queue);
-                } else if self.just_pressed_keys.contains(&KeyCode::Tab) {
+                } else if self.just_pressed_keys.contains(&KeyCode::Tab) && !self.mode.is_online() {
                     self.active_slot = 1 - self.active_slot;
                 } else if confirm {
                     self.apply_action(UiAction::StartMatch, engine, device, queue);
@@ -1579,6 +1786,8 @@ impl ArenaWorld {
             action,
             UiAction::PlayVsCpu
                 | UiAction::Play2P
+                | UiAction::Queue1v1
+                | UiAction::Queue2v2
                 | UiAction::StartMatch
                 | UiAction::Rematch
                 | UiAction::RestartMatch
@@ -1593,6 +1802,34 @@ impl ArenaWorld {
                 self.mode = MatchMode::Local2P;
                 self.active_slot = 0;
                 self.screen = Screen::Select;
+            }
+            UiAction::Queue1v1 => {
+                self.mode = MatchMode::Online1v1;
+                self.active_slot = 0;
+                self.screen = Screen::Select;
+                self.set_toast(
+                    "PICK YOUR PILOT · THEN FIND MATCH",
+                    [1.0, 0.78, 0.18, 1.0],
+                    2.2,
+                );
+                let _ = self.sync_active_fighters(engine, device, queue);
+                self.pose_for_menu(queue, engine);
+            }
+            UiAction::Queue2v2 => {
+                self.mode = MatchMode::Online2v2;
+                self.active_slot = 0;
+                self.screen = Screen::Select;
+                self.set_toast(
+                    "PICK YOUR PILOT · THEN FIND 2V2",
+                    [1.0, 0.78, 0.18, 1.0],
+                    2.2,
+                );
+                let _ = self.sync_active_fighters(engine, device, queue);
+                self.pose_for_menu(queue, engine);
+            }
+            UiAction::CancelQueue => {
+                self.net.cancel();
+                self.screen = Screen::Title;
             }
             UiAction::OpenSelect => {
                 self.screen = Screen::Select;
@@ -1705,10 +1942,37 @@ impl ArenaWorld {
                     self.pose_for_menu(queue, engine);
                 }
             }
-            UiAction::StartMatch | UiAction::Rematch | UiAction::RestartMatch => {
-                self.begin_match(engine, device, queue, false);
+            UiAction::StartMatch => {
+                if self.mode.is_online() {
+                    let mode = match self.mode {
+                        MatchMode::Online2v2 => QueueMode::Twos,
+                        _ => QueueMode::Ones,
+                    };
+                    self.screen = Screen::Queue;
+                    self.net
+                        .connect_and_queue(mode, "Pilot", self.p1_pick as u8);
+                } else {
+                    self.begin_match(engine, device, queue, false);
+                }
+            }
+            UiAction::Rematch | UiAction::RestartMatch => {
+                if self.mode.is_online() {
+                    // Rematch = back into the same mode queue.
+                    let mode = match self.mode {
+                        MatchMode::Online2v2 => QueueMode::Twos,
+                        _ => QueueMode::Ones,
+                    };
+                    self.screen = Screen::Queue;
+                    self.net
+                        .connect_and_queue(mode, "Pilot", self.p1_pick as u8);
+                } else {
+                    self.begin_match(engine, device, queue, false);
+                }
             }
             UiAction::BackToTitle => {
+                if self.mode.is_online() {
+                    self.net.cancel();
+                }
                 self.show_controls = false;
                 self.screen = Screen::Title;
                 let _ = self.sync_active_fighters(engine, device, queue);
@@ -1727,6 +1991,85 @@ impl ArenaWorld {
                 self.sound.toggle_mute();
             }
         }
+    }
+}
+
+fn fighter_to_snap(slot: u8, f: &Fighter) -> FighterSnap {
+    FighterSnap {
+        slot,
+        x: f.body.position.x,
+        y: f.body.position.y,
+        vx: f.body.velocity.x,
+        vy: f.body.velocity.y,
+        percent: f.percent,
+        stocks: f.stocks,
+        face: if f.body.face_right { 1 } else { -1 },
+        alive: f.is_alive(),
+        action: action_to_u8(f.action),
+        anim: 0.0,
+    }
+}
+
+fn apply_fighter_snap(f: &mut Fighter, s: &FighterSnap) {
+    f.body.position.x = s.x;
+    f.body.position.y = s.y;
+    f.body.velocity.x = s.vx;
+    f.body.velocity.y = s.vy;
+    f.percent = s.percent;
+    f.stocks = s.stocks;
+    f.body.face_right = s.face >= 0;
+    let _ = s.anim;
+    // Guests follow coarse action so the clip doesn't freeze on Idle.
+    if !matches!(
+        f.action,
+        Action::Attack { .. } | Action::Hitstun { .. } | Action::Tumble { .. }
+    ) {
+        f.action = action_from_u8(s.action);
+    }
+}
+
+fn action_to_u8(a: Action) -> u8 {
+    match a {
+        Action::Idle => 0,
+        Action::Walk | Action::WalkToRun { .. } => 1,
+        Action::Run => 2,
+        Action::Jump | Action::DoubleJump => 3,
+        Action::Fall => 4,
+        Action::Land { .. } => 5,
+        Action::Attack { .. } | Action::ChargeSmash { .. } => 6,
+        Action::Dodge { .. } => 7,
+        Action::Hitstun { .. } => 8,
+        Action::Tumble { .. } => 9,
+        Action::RespawnWait { .. } => 10,
+        Action::Win => 11,
+        Action::Defeat => 12,
+        Action::LedgeHang { .. } | Action::LedgeClimb { .. } => 13,
+    }
+}
+
+fn action_from_u8(v: u8) -> Action {
+    match v {
+        1 => Action::Walk,
+        2 => Action::Run,
+        3 => Action::Jump,
+        4 => Action::Fall,
+        5 => Action::Land { timer: 0.08 },
+        6 => Action::Attack {
+            kind: crate::fighter::MoveKind::Jab,
+            timer: 0.12,
+            swing_id: 0,
+        },
+        7 => Action::Dodge {
+            timer: 0.12,
+            air: false,
+        },
+        8 => Action::Hitstun { timer: 0.1 },
+        9 => Action::Tumble { timer: 0.2 },
+        10 => Action::RespawnWait { timer: 0.5 },
+        11 => Action::Win,
+        12 => Action::Defeat,
+        13 => Action::Fall,
+        _ => Action::Idle,
     }
 }
 
@@ -2007,7 +2350,10 @@ impl ApplicationHandler<InitEvent> for AppRunner {
             }
             WindowEvent::Touch(touch) => {
                 if let (Some(w), Some(s)) = (&mut self.world, &mut self.session) {
-                    w.show_touch_pad = true;
+                    let size = s.window().inner_size();
+                    if is_phone_viewport(size.width as f32, size.height as f32) {
+                        w.show_touch_pad = true;
+                    }
                     let x = touch.location.x as f32;
                     let y = touch.location.y as f32;
                     match touch.phase {

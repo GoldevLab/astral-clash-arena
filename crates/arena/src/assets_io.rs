@@ -16,10 +16,10 @@ pub struct LoadedAssets {
     pub clips: Clips,
 }
 
-fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 32]) -> Result<Clips> {
+fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 33]) -> Result<Clips> {
     let mut iter = clip_bytes.into_iter();
     let mut next = || -> Result<motor_core::HumanoidClip> {
-        let (name, bytes) = iter.next().expect("32 clips");
+        let (name, bytes) = iter.next().expect("33 clips");
         parse_mclip(&bytes).with_context(|| format!("loading clip '{name}'"))
     };
     Ok(Clips {
@@ -48,6 +48,7 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 32]) -> Result<Clips> {
         special_u: next()?,
         dash_atk: next()?,
         slide: next()?,
+        ledge_grab: next()?,
         ledge_hang: next()?,
         ledge_climb: next()?,
         dive: next()?,
@@ -58,7 +59,7 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 32]) -> Result<Clips> {
     })
 }
 
-const CLIP_FILES: [&str; 32] = [
+const CLIP_FILES: [&str; 33] = [
     "clips/idle.mclip",
     "clips/walk.mclip",
     "clips/walk_to_run.mclip",
@@ -84,6 +85,7 @@ const CLIP_FILES: [&str; 32] = [
     "clips/special_u.mclip",
     "clips/dash_atk.mclip",
     "clips/slide.mclip",
+    "clips/ledge_grab.mclip",
     "clips/ledge_hang.mclip",
     "clips/ledge_climb.mclip",
     "clips/dive.mclip",
@@ -132,9 +134,9 @@ pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<L
             Ok((*rel, bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    let clip_arr: [(&str, Vec<u8>); 32] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 33] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 32 clip entries"))?;
+        .map_err(|_| anyhow!("expected 33 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);
@@ -201,9 +203,9 @@ pub async fn load_all_assets(on_progress: &mut dyn FnMut(f32, &str)) -> Result<L
         let bytes = fetch_bytes(&format!("assets/{rel}")).await?;
         clip_vec.push((*rel, bytes));
     }
-    let clip_arr: [(&str, Vec<u8>); 32] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 33] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 32 clip entries"))?;
+        .map_err(|_| anyhow!("expected 33 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);

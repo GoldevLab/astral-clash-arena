@@ -17,6 +17,7 @@ path = "src/main.rs"
 motor-core = { path = "../motor-core" }
 motor-assets = { path = "../motor-assets" }
 motor-gpu = { path = "../motor-gpu" }
+arena-net = { path = "../arena-net" }
 anyhow.workspace = true
 glam.workspace = true
 log.workspace = true
@@ -42,6 +43,7 @@ web-sys = { version = "0.3", features = [
     "AudioDestinationNode",
     "AudioNode",
     "AudioParam",
+    "BinaryType",
     "BiquadFilterNode",
     "BiquadFilterType",
     "console",
@@ -57,6 +59,8 @@ web-sys = { version = "0.3", features = [
     "HtmlCanvasElement",
     "HtmlElement",
     "HtmlInputElement",
+    "Location",
+    "MessageEvent",
     "Navigator",
     "OscillatorNode",
     "OscillatorType",
@@ -64,6 +68,9 @@ web-sys = { version = "0.3", features = [
     "RequestInit",
     "RequestMode",
     "Response",
+    "Url",
+    "CloseEvent",
+    "WebSocket",
     "Window",
 ] }
 

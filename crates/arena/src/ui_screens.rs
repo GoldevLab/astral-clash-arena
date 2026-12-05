@@ -13,6 +13,7 @@ use crate::stage::{StageGeometry, StageKind};
 pub enum Screen {
     Title,
     Select,
+    Queue,
     Intro,
     Fight,
     Pause,
@@ -25,6 +26,8 @@ pub enum MatchMode {
     VsCpu,
     Local2P,
     Training,
+    Online1v1,
+    Online2v2,
 }
 
 impl MatchMode {
@@ -32,8 +35,14 @@ impl MatchMode {
         match self {
             MatchMode::VsCpu => MatchMode::Local2P,
             MatchMode::Local2P => MatchMode::Training,
-            MatchMode::Training => MatchMode::VsCpu,
+            MatchMode::Training => MatchMode::Online1v1,
+            MatchMode::Online1v1 => MatchMode::Online2v2,
+            MatchMode::Online2v2 => MatchMode::VsCpu,
         }
+    }
+
+    pub fn is_online(self) -> bool {
+        matches!(self, MatchMode::Online1v1 | MatchMode::Online2v2)
     }
 }
 
@@ -41,6 +50,9 @@ impl MatchMode {
 pub enum UiAction {
     PlayVsCpu,
     Play2P,
+    Queue1v1,
+    Queue2v2,
+    CancelQueue,
     OpenSelect,
     ToggleControls,
     ToggleDifficulty,
@@ -146,11 +158,18 @@ pub struct UiModel<'a> {
     pub status_toast: Option<(&'a str, [f32; 4], f32)>,
     pub frame: &'a FrameView,
     pub stage: &'a StageGeometry,
+    /// Matchmaking / lobby status line for the Queue screen.
+    pub queue_status: &'a str,
+    pub queue_waiting: usize,
+    pub queue_need: usize,
+    /// Online slot (0..) and whether this client is the room host.
+    pub online_slot: u8,
+    pub online_host: bool,
 }
 
 impl UiModel<'_> {
     pub fn p2_is_cpu(&self) -> bool {
-        self.mode == MatchMode::VsCpu
+        matches!(self.mode, MatchMode::VsCpu | MatchMode::Training)
     }
 }
 
@@ -446,10 +465,15 @@ fn layout_chrome(w: f32, h: f32, s: f32, safe: [f32; 4]) -> LayoutChrome {
     }
 }
 
-fn short_side_is_phone(w: f32, h: f32) -> bool {
+/// True for phone-class viewports in portrait or landscape (not desktop / large tablets).
+pub(crate) fn is_phone_viewport(w: f32, h: f32) -> bool {
     let short = w.min(h);
     let long = w.max(h);
     short <= 500.0 || (long <= 960.0 && short <= 480.0)
+}
+
+fn short_side_is_phone(w: f32, h: f32) -> bool {
+    is_phone_viewport(w, h)
 }
 
 fn hovered(r: UiRect, cursor: [f32; 2]) -> bool {
@@ -773,6 +797,7 @@ pub fn build_ui(
         match model.screen {
             Screen::Title => draw_title(model, s, list, &mut regions),
             Screen::Select => draw_select(model, s, measure, list, &mut regions),
+            Screen::Queue => draw_queue(model, s, list, &mut regions),
             Screen::Intro => draw_intro(model, s, list),
             Screen::Fight => draw_fight(
                 model,
@@ -1010,56 +1035,70 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     let gap = if chrome.short { 8.0 * s } else { 11.0 * s };
     let mut by = rule_y + 36.0 * s;
 
+    let btn_h = if chrome.short { 44.0 * s } else { bh };
     button(
         list,
         regions,
         model.cursor,
         model.time,
-        UiRect::new(bx, by, bw, bh),
-        "VS CPU",
-        21.0 * s,
+        UiRect::new(bx, by, bw, btn_h),
+        "ONLINE 1V1",
+        18.0 * s,
         true,
         GOLD,
-        UiAction::PlayVsCpu,
+        UiAction::Queue1v1,
     );
-    by += bh + gap;
+    by += btn_h + gap;
     button(
         list,
         regions,
         model.cursor,
         model.time,
-        UiRect::new(bx, by, bw, bh),
-        "LOCAL 2P",
-        19.0 * s,
-        false,
-        P1_COL,
-        UiAction::Play2P,
-    );
-    by += bh + gap;
-    button(
-        list,
-        regions,
-        model.cursor,
-        model.time,
-        UiRect::new(bx, by, bw, bh),
-        "SELECT FIGHTER",
+        UiRect::new(bx, by, bw, btn_h),
+        "ONLINE 2V2",
         18.0 * s,
-        false,
-        [0.45, 0.95, 0.78, 1.0],
-        UiAction::OpenSelect,
+        true,
+        [1.0, 0.55, 0.82, 1.0],
+        UiAction::Queue2v2,
     );
-    by += bh + gap;
+    by += btn_h + gap;
     button(
         list,
         regions,
         model.cursor,
         model.time,
-        UiRect::new(bx, by, bw, 50.0 * s),
-        "CONTROLS",
+        UiRect::new(bx, by, bw, btn_h),
+        "VS CPU",
         17.0 * s,
         false,
+        P1_COL,
+        UiAction::PlayVsCpu,
+    );
+    by += btn_h + gap;
+    button(
+        list,
+        regions,
+        model.cursor,
+        model.time,
+        UiRect::new(bx, by, bw, btn_h),
+        "LOCAL 2P",
+        16.0 * s,
+        false,
+        [0.45, 0.95, 0.78, 1.0],
+        UiAction::Play2P,
+    );
+    by += btn_h + gap;
+    button(
+        list,
+        regions,
+        model.cursor,
+        model.time,
+        UiRect::new(bx, by, bw, btn_h * 0.9),
+        "SELECT / CONTROLS",
+        15.0 * s,
+        false,
         MUTED,
-        UiAction::ToggleControls,
+        UiAction::OpenSelect,
     );
 
     // Bottom match tip strip
@@ -1239,6 +1278,20 @@ fn draw_select(
                 "TRAINING"
             } else {
                 "MODE: TRAINING"
+            }
+        }
+        MatchMode::Online1v1 => {
+            if narrow {
+                "ONLINE 1V1"
+            } else {
+                "MODE: ONLINE 1V1"
+            }
+        }
+        MatchMode::Online2v2 => {
+            if narrow {
+                "ONLINE 2V2"
+            } else {
+                "MODE: ONLINE 2V2"
             }
         }
     };
@@ -1600,6 +1653,7 @@ fn draw_select(
                     MatchMode::VsCpu => "CPU",
                     MatchMode::Local2P => "P2",
                     MatchMode::Training => "BOT",
+                    MatchMode::Online1v1 | MatchMode::Online2v2 => "P2",
                 },
                 P2_COL,
             )
@@ -1648,6 +1702,7 @@ fn draw_select(
                     MatchMode::VsCpu => "CPU",
                     MatchMode::Local2P => "P2",
                     MatchMode::Training => "BOT",
+                    MatchMode::Online1v1 | MatchMode::Online2v2 => "P2",
                 },
             );
         }
@@ -1715,21 +1770,33 @@ fn draw_select(
         }
         let info_x = px + psize + 18.0 * s;
         let tag = if slot == 0 {
-            "P1"
+            if model.mode.is_online() {
+                "YOU"
+            } else {
+                "P1"
+            }
         } else {
             match model.mode {
                 MatchMode::VsCpu => "CPU",
                 MatchMode::Local2P => "P2",
                 MatchMode::Training => "DUMMY",
+                MatchMode::Online1v1 => "RIVAL",
+                MatchMode::Online2v2 => "ENEMY",
             }
         };
         let full_tag = if slot == 0 {
-            "PLAYER 1"
+            if model.mode.is_online() {
+                "YOUR PILOT"
+            } else {
+                "PLAYER 1"
+            }
         } else {
             match model.mode {
                 MatchMode::VsCpu => "PLAYER 2 (CPU)",
                 MatchMode::Local2P => "PLAYER 2",
                 MatchMode::Training => "TRAINING DUMMY",
+                MatchMode::Online1v1 => "RIVAL (ONLINE)",
+                MatchMode::Online2v2 => "ENEMY TEAM",
             }
         };
         let shown_tag = if narrow { tag } else { full_tag };
@@ -1848,17 +1915,156 @@ fn draw_select(
         let fw = (w - m * 4.0 - panel_w * 2.0).clamp(180.0 * s, 280.0 * s);
         ((w - fw) * 0.5, panel_y + (panel_h - fight_h) * 0.5, fw)
     };
+    let cta = if model.mode.is_online() {
+        if model.mode == MatchMode::Online2v2 {
+            "FIND 2V2"
+        } else {
+            "FIND 1V1"
+        }
+    } else {
+        "START MATCH"
+    };
     button(
         list,
         regions,
         model.cursor,
         model.time,
         UiRect::new(fx, fy, fw, fight_h),
-        "START MATCH",
+        cta,
         if narrow { 20.0 * s } else { 24.0 * s },
         true,
         GOLD,
         UiAction::StartMatch,
+    );
+}
+
+fn draw_queue(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
+    let w = model.width;
+    let h = model.height;
+    let chrome = layout_chrome(w, h, s, model.safe_inset);
+    list.rect(0.0, 0.0, w, h, [0.0, 0.02, 0.05, 0.72]);
+    let mw = (440.0 * s).min(w - chrome.inset_left - chrome.inset_right);
+    let mh = (310.0 * s).min(h - chrome.inset_top - chrome.inset_bottom - 24.0);
+    let mx = (w - mw) * 0.5;
+    let my = (h - mh) * 0.5;
+    arena_panel(
+        list,
+        mx,
+        my,
+        mw,
+        mh,
+        with_alpha(GOLD, 0.55 + pulse(model.time, 3.0) * 0.35),
+        s,
+    );
+    let title = match model.mode {
+        MatchMode::Online2v2 => "FINDING 2V2",
+        _ => "FINDING 1V1",
+    };
+    arcade_text(
+        list,
+        w * 0.5,
+        my + 22.0 * s,
+        28.0 * s,
+        GOLD,
+        [0.0, 0.0, 0.0, 0.95],
+        Align::Center,
+        title,
+    );
+    let dots = match ((model.time * 2.4) as usize) % 4 {
+        0 => "",
+        1 => ".",
+        2 => "..",
+        _ => "...",
+    };
+    list.text(
+        w * 0.5,
+        my + 68.0 * s,
+        15.0 * s,
+        WHITE,
+        Align::Center,
+        &format!("{}{}", model.queue_status, dots),
+    );
+    let need = model.queue_need.max(2);
+    let waiting = model.queue_waiting.min(need);
+    let bar_w = mw - 64.0 * s;
+    let fill = (waiting as f32 / need as f32).clamp(0.06, 1.0);
+    list.rect(
+        mx + 32.0 * s,
+        my + 108.0 * s,
+        bar_w,
+        14.0 * s,
+        [0.08, 0.1, 0.16, 0.9],
+    );
+    list.rect(
+        mx + 32.0 * s,
+        my + 108.0 * s,
+        bar_w * fill,
+        14.0 * s,
+        with_alpha(P1_COL, 0.85),
+    );
+    // Slot pip row — LoL-style lobby fill.
+    let pip = 14.0 * s;
+    let gap = 10.0 * s;
+    let row_w = need as f32 * pip + (need.saturating_sub(1) as f32) * gap;
+    let mut px = w * 0.5 - row_w * 0.5;
+    let py = my + 140.0 * s;
+    for i in 0..need {
+        let filled = i < waiting;
+        let col = if filled {
+            if model.mode == MatchMode::Online2v2 && i >= 2 {
+                P2_COL
+            } else {
+                P1_COL
+            }
+        } else {
+            [0.18, 0.22, 0.30, 0.95]
+        };
+        list.rounded_rect(px, py, pip, pip, pip * 0.5, col, 0.0, [0.0; 4]);
+        if filled {
+            list.rounded_rect(
+                px + 3.0 * s,
+                py + 3.0 * s,
+                pip - 6.0 * s,
+                pip - 6.0 * s,
+                (pip - 6.0 * s) * 0.5,
+                WHITE,
+                0.0,
+                [0.0; 4],
+            );
+        }
+        px += pip + gap;
+    }
+    list.text(
+        w * 0.5,
+        my + 168.0 * s,
+        14.0 * s,
+        MUTED,
+        Align::Center,
+        &format!("LOBBY  {waiting} / {need}"),
+    );
+    list.text(
+        w * 0.5,
+        my + 196.0 * s,
+        12.5 * s,
+        MUTED,
+        Align::Center,
+        if model.mode == MatchMode::Online2v2 {
+            "4 pilots · duo share per team — same queue locks the match"
+        } else {
+            "Stay here — next 1V1 queue joins you instantly"
+        },
+    );
+    button(
+        list,
+        regions,
+        model.cursor,
+        model.time,
+        UiRect::new(mx + 40.0 * s, my + mh - 64.0 * s, mw - 80.0 * s, 44.0 * s),
+        "CANCEL",
+        16.0 * s,
+        false,
+        MUTED,
+        UiAction::CancelQueue,
     );
 }
 
@@ -1917,6 +2123,7 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
                     MatchMode::VsCpu => "CPU",
                     MatchMode::Local2P => "PLAYER 2",
                     MatchMode::Training => "TRAINING DUMMY",
+                    MatchMode::Online1v1 | MatchMode::Online2v2 => "PLAYER 2",
                 }
             };
             list.text(x + 98.0 * s, y + 16.0 * s, 13.0 * s, col, Align::Left, tag);
@@ -2083,6 +2290,45 @@ fn draw_fight(
             Align::Center,
             &info,
         );
+    } else if model.mode.is_online() {
+        let info = if model.online_host {
+            if model.mode == MatchMode::Online2v2 {
+                "ONLINE 2V2  ·  HOST"
+            } else {
+                "ONLINE 1V1  ·  HOST"
+            }
+        } else if model.mode == MatchMode::Online2v2 {
+            "ONLINE 2V2  ·  LINKED"
+        } else {
+            "ONLINE 1V1  ·  LINKED"
+        };
+        let pill_y = bar_y
+            + if chrome.narrow || pods_on_top {
+                88.0 * s
+            } else {
+                48.0 * s
+            };
+        let max_pw = w - chrome.inset_left - chrome.inset_right - 8.0 * s;
+        let pill_w = (measure(12.0 * s, info) + 28.0 * s).min(max_pw);
+        list.gradient_rect(
+            w * 0.5 - pill_w * 0.5,
+            pill_y,
+            pill_w,
+            24.0 * s,
+            10.0,
+            [0.12, 0.10, 0.22, 0.62],
+            [0.04, 0.03, 0.08, 0.82],
+            1.2,
+            with_alpha(GOLD, 0.55),
+        );
+        list.text(
+            w * 0.5,
+            pill_y + 6.0 * s,
+            11.5 * s,
+            [1.0, 0.90, 0.55, 1.0],
+            Align::Center,
+            info,
+        );
     }
 
     let pause_w = if chrome.narrow { 84.0 * s } else { 96.0 * s };
@@ -2178,28 +2424,31 @@ fn draw_fight(
             UiAction::TrainingCycleDummyPct,
         );
     }
-    let touch_w = if chrome.narrow { 100.0 * s } else { 118.0 * s };
-    button(
-        list,
-        regions,
-        model.cursor,
-        model.time,
-        UiRect::new(
-            w - chrome.inset_right - touch_w,
-            bar_y + 2.0 * s,
-            touch_w,
-            34.0 * s,
-        ),
-        if model.show_touch_pad {
-            "TOUCH ON"
-        } else {
-            "TOUCH"
-        },
-        13.0 * s,
-        false,
-        P1_COL,
-        UiAction::ToggleTouchPad,
-    );
+    // Manual TOUCH toggle only on phones — desktop never shows the cluster.
+    if chrome.phone {
+        let touch_w = if chrome.narrow { 100.0 * s } else { 118.0 * s };
+        button(
+            list,
+            regions,
+            model.cursor,
+            model.time,
+            UiRect::new(
+                w - chrome.inset_right - touch_w,
+                bar_y + 2.0 * s,
+                touch_w,
+                34.0 * s,
+            ),
+            if model.show_touch_pad {
+                "TOUCH ON"
+            } else {
+                "TOUCH"
+            },
+            13.0 * s,
+            false,
+            P1_COL,
+            UiAction::ToggleTouchPad,
+        );
+    }
 
     // 2. Off-screen pointer bubbles when a fighter ventures near blast zones.
     for (idx, f) in model.fighters.iter().enumerate() {
@@ -2364,12 +2613,37 @@ fn draw_fight(
 
         let name_x = rx + portrait + 14.0 * s;
         let role = if idx == 0 {
-            "P1"
+            if model.mode.is_online() {
+                // Body 0 is "your" side for host/slot0; guests still see left HUD as YOU
+                // when their team maps to fighter 0.
+                let you_on_left = match model.mode {
+                    MatchMode::Online2v2 => model.online_slot < 2,
+                    _ => model.online_slot == 0,
+                };
+                if you_on_left {
+                    "YOU"
+                } else {
+                    "RIVAL"
+                }
+            } else {
+                "P1"
+            }
         } else {
             match model.mode {
                 MatchMode::VsCpu => "CPU",
                 MatchMode::Local2P => "P2",
                 MatchMode::Training => "DUMMY",
+                MatchMode::Online1v1 | MatchMode::Online2v2 => {
+                    let you_on_left = match model.mode {
+                        MatchMode::Online2v2 => model.online_slot < 2,
+                        _ => model.online_slot == 0,
+                    };
+                    if you_on_left {
+                        "RIVAL"
+                    } else {
+                        "YOU"
+                    }
+                }
             }
         };
         list.text_shadow(
@@ -3367,6 +3641,11 @@ mod tests {
                         status_toast: Some(("READY", GOLD, 2.0)),
                         frame: &frame,
                         stage: &stage,
+                        queue_status: "Searching 1V1… 1/2",
+                        queue_waiting: 1,
+                        queue_need: 2,
+                        online_slot: 0,
+                        online_host: true,
                     };
                     let out = build_ui(&model, &|px, txt| txt.len() as f32 * px * 0.55, &mut list);
                     for (i, r) in out.regions.iter().enumerate() {

@@ -242,15 +242,24 @@ fn main() -> Result<()> {
             range: Some((1.20, 2.40)),
         },
         ClipSpec {
-            // Mixamo Running Slide — Fortnite-style sprint slide (Ctrl).
+            // Mixamo Soccer Slide Tackle — leaner feet-first derape (Ctrl while sprinting).
+            // Window keeps the low surfing pose; cuts the long get-up.
             out_name: "slide",
-            src: "mu:slide.fbx",
+            src: "mu:soccer_slide.fbx",
             looping: false,
             hold_height: false,
-            range: Some((0.05, 1.15)),
+            range: Some((0.38, 1.18)),
         },
         ClipSpec {
-            // Mixamo Hanging Idle — grab the floating-island ledge.
+            // Mixamo Jumping To Hanging — Ledge Hit To Hanging Braced (catch).
+            out_name: "ledge_grab",
+            src: "mu:ledge_grab.fbx",
+            looping: false,
+            hold_height: false,
+            range: Some((0.05, 0.85)),
+        },
+        ClipSpec {
+            // Mixamo Hanging Idle — hand gripping the stage lip.
             out_name: "ledge_hang",
             src: "mu:ledge_hang.fbx",
             looping: true,
@@ -258,7 +267,7 @@ fn main() -> Result<()> {
             range: None,
         },
         ClipSpec {
-            // Mixamo Freehang Climb — pull up from a ledge hang.
+            // Mixamo Freehang Climb — pull up from a ledge hang onto the deck.
             out_name: "ledge_climb",
             src: "mu:ledge_climb.fbx",
             looping: false,

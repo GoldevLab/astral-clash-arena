@@ -167,27 +167,47 @@ pub fn segment_distance_sq(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> f32 {
 }
 
 pub fn capsules_overlap(a: Capsule, b: Capsule) -> Option<Vec3> {
+    // Arena is a 2.5D fighter: skeleton capsules keep exact X/Y bone positions,
+    // but depth (Z) from shoulder width / stance must not invent misses or hits.
+    let flat = |p: Vec3| Vec3::new(p.x, p.y, 0.0);
     let r = a.radius + b.radius;
-    if segment_distance_sq(a.a, a.b, b.a, b.b) <= r * r {
+    if segment_distance_sq(flat(a.a), flat(a.b), flat(b.a), flat(b.b)) <= r * r {
         Some((a.a + a.b + b.a + b.b) * 0.25)
     } else {
         None
     }
 }
 
+fn same_team(teams: Option<&[u8]>, a: usize, b: usize) -> bool {
+    match teams {
+        Some(t) if a < t.len() && b < t.len() => t[a] == t[b],
+        _ => false,
+    }
+}
+
 pub fn resolve_combat(
-    fighters: &mut [Fighter; 2],
-    avatars: [&Avatar; 2],
+    fighters: &mut [Fighter],
+    avatars: &[&Avatar],
     stage: &StageGeometry,
     events: &mut Vec<CombatEvent>,
     bursts: &mut Vec<Burst>,
+    teams: Option<&[u8]>,
 ) {
-    // 0. Check for simultaneous hitbox-vs-hitbox weapon/strike Clash!
-    if fighters[0].is_alive() && fighters[1].is_alive() {
-        if let (Some((k0, _s0, hb0)), Some((k1, _s1, hb1))) = (
-            fighters[0].active_hitboxes(avatars[0]),
-            fighters[1].active_hitboxes(avatars[1]),
-        ) {
+    let n = fighters.len().min(avatars.len());
+    debug_assert!(n >= 2);
+
+    // 0. Hitbox-vs-hitbox clashes between opposing fighters.
+    for a in 0..n {
+        for b in (a + 1)..n {
+            if same_team(teams, a, b) || !fighters[a].is_alive() || !fighters[b].is_alive() {
+                continue;
+            }
+            let (Some((k0, _s0, hb0)), Some((k1, _s1, hb1))) = (
+                fighters[a].active_hitboxes(avatars[a]),
+                fighters[b].active_hitboxes(avatars[b]),
+            ) else {
+                continue;
+            };
             let mut clash_pos = None;
             for c0 in hb0.into_iter().flatten() {
                 for c1 in hb1.into_iter().flatten() {
@@ -200,7 +220,6 @@ pub fn resolve_combat(
                     break;
                 }
             }
-            // Only clash evenly when attacks are in comparable weight classes (or equal kind).
             let heavy0 = matches!(
                 k0,
                 MoveKind::Smash | MoveKind::Dair | MoveKind::Dive | MoveKind::Slide
@@ -211,13 +230,13 @@ pub fn resolve_combat(
             );
             if let Some(pos) = clash_pos {
                 if heavy0 == heavy1 && k0 != MoveKind::Grab && k1 != MoveKind::Grab {
-                    let dir0 = if fighters[0].body.position.x <= fighters[1].body.position.x {
+                    let dir0 = if fighters[a].body.position.x <= fighters[b].body.position.x {
                         -1.0
                     } else {
                         1.0
                     };
-                    fighters[0].apply_clash(dir0, 0.13);
-                    fighters[1].apply_clash(-dir0, 0.13);
+                    fighters[a].apply_clash(dir0, 0.13);
+                    fighters[b].apply_clash(-dir0, 0.13);
                     let gold = Vec3::new(1.0, 0.86, 0.28);
                     bursts.push(Burst::hit_sparks(pos, Vec3::Y, 1.5, gold));
                     bursts.push(Burst::shockwave_flash(pos, gold, 1.7));
@@ -227,51 +246,53 @@ pub fn resolve_combat(
         }
     }
 
-    // 1. Check attacks in both directions before applying knockback so simultaneous hits trade cleanly.
-    // At most a handful of overlapping hitboxes across two fighters.
-    let mut hits: Vec<(usize, usize, MoveKind, u32, Vec3)> = Vec::with_capacity(8);
-    for att in 0..2 {
-        let def = 1 - att;
-        if !fighters[att].is_alive() || !fighters[def].is_alive() {
+    // 1. Collect hits across all opposing pairs before applying knockback.
+    let mut hits: Vec<(usize, usize, MoveKind, u32, Vec3)> = Vec::with_capacity(16);
+    for att in 0..n {
+        if !fighters[att].is_alive() {
             continue;
         }
         let Some((kind, swing_id, hitboxes)) = fighters[att].active_hitboxes(avatars[att]) else {
             continue;
         };
-        let hurtboxes = fighters[def].hurtboxes(avatars[def]);
-        let mut first_overlap = None;
-        for hitbox in hitboxes.into_iter().flatten() {
-            for hb in &hurtboxes {
-                if let Some(contact) = capsules_overlap(hitbox, *hb) {
-                    first_overlap = Some(contact);
+        for def in 0..n {
+            if att == def || same_team(teams, att, def) || !fighters[def].is_alive() {
+                continue;
+            }
+            let hurtboxes = fighters[def].hurtboxes(avatars[def]);
+            let mut first_overlap = None;
+            for hitbox in hitboxes.iter().copied().flatten() {
+                for hb in hurtboxes.iter().copied().flatten() {
+                    if let Some(contact) = capsules_overlap(hitbox, hb) {
+                        first_overlap = Some(contact);
+                        break;
+                    }
+                }
+                if first_overlap.is_some() {
                     break;
                 }
             }
-            if first_overlap.is_some() {
-                break;
+            if fighters[def].is_dodging() {
+                if fighters[def].last_evaded_swing != swing_id && first_overlap.is_some() {
+                    fighters[def].last_evaded_swing = swing_id;
+                    fighters[def].invuln = fighters[def].invuln.max(0.14);
+                    let contact = fighters[def].body.position + Vec3::Y * 0.95;
+                    bursts.push(Burst::spawn_ring(contact, Vec3::new(0.24, 0.94, 1.0)));
+                    events.push(CombatEvent::Evade {
+                        evader: def,
+                        pos: contact,
+                    });
+                }
+                continue;
             }
-        }
-        if fighters[def].is_dodging() {
-            if fighters[def].last_evaded_swing != swing_id && first_overlap.is_some() {
-                fighters[def].last_evaded_swing = swing_id;
-                fighters[def].invuln = fighters[def].invuln.max(0.14);
-                let contact = fighters[def].body.position + Vec3::Y * 0.95;
-                bursts.push(Burst::spawn_ring(contact, Vec3::new(0.24, 0.94, 1.0)));
-                events.push(CombatEvent::Evade {
-                    evader: def,
-                    pos: contact,
-                });
+            let dive_pops_hang = matches!(kind, MoveKind::Dive)
+                && matches!(fighters[def].action, Action::LedgeHang { .. });
+            if !fighters[def].is_vulnerable() && !dive_pops_hang {
+                continue;
             }
-            continue;
-        }
-        // Dive stomps trump ledge hang even during grab invuln (Smash edgeguard).
-        let dive_pops_hang = matches!(kind, MoveKind::Dive)
-            && matches!(fighters[def].action, Action::LedgeHang { .. });
-        if !fighters[def].is_vulnerable() && !dive_pops_hang {
-            continue;
-        }
-        if let Some(contact) = first_overlap {
-            hits.push((att, def, kind, swing_id, contact));
+            if let Some(contact) = first_overlap {
+                hits.push((att, def, kind, swing_id, contact));
+            }
         }
     }
 
@@ -497,7 +518,7 @@ pub fn resolve_combat(
     }
 
     // 2. Consume movement dust/ring/tumble bursts + check blast zones.
-    for idx in 0..2 {
+    for idx in 0..n {
         let color = Vec3::from_array(fighters[idx].spec.accent);
         if let Some((pos, dir_x, count)) = fighters[idx].burst_dust.take() {
             // Bigger clouds for dash starts / skids (count >= 5); quieter trail puffs otherwise.
@@ -549,8 +570,16 @@ pub fn resolve_combat(
             fighters[idx].combo_hits = 0;
             fighters[idx].combo_damage = 0.0;
             fighters[idx].combo_timer = 0.0;
-            let killer = 1 - idx;
-            fighters[killer].kos += 1;
+            let killer = if n == 2 {
+                1 - idx
+            } else {
+                (0..n)
+                    .find(|&k| k != idx && !same_team(teams, k, idx))
+                    .unwrap_or(idx)
+            };
+            if killer < n && killer != idx {
+                fighters[killer].kos += 1;
+            }
             let ko_pos = Vec3::new(
                 p.x.clamp(b.left + 0.4, b.right - 0.4),
                 p.y.clamp(b.bottom + 0.4, b.top - 0.4),
