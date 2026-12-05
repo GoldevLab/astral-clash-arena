@@ -1,8 +1,7 @@
 //! Procedural Web Audio API synthesizer for arcade combat & UI sound effects.
 //! Produces punchy hit impacts, meteor spikes, blast-zone explosions, jumps, dodges,
 //! ledge snaps, countdown ticks, and victory chimes with zero external audio assets.
-//! The battle loop is synthesized the same way: a 4-bar minor-key sequence scheduled
-//! ahead of time on the Web Audio clock.
+//! Battle music is a rotating set of epic synthesized tracks scheduled on the Web Audio clock.
 
 /// How loud the battle loop should be. The game sets this from the current screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,31 +22,127 @@ mod imp {
         OscillatorType,
     };
 
-    /// Tempo of the battle loop, in quarter notes per minute.
-    const MUSIC_BPM: f64 = 140.0;
-    /// One sixteenth note.
-    const MUSIC_STEP: f64 = 60.0 / MUSIC_BPM / 4.0;
-    /// One bar is 16 steps; the loop is 4 bars.
+    /// One bar is 16 sixteenths; each track loops 4 bars.
     const MUSIC_STEPS: usize = 64;
     /// How far ahead of the audio clock notes are queued.
-    const MUSIC_LOOKAHEAD: f64 = 0.25;
-    const MUSIC_BATTLE_GAIN: f32 = 0.5;
+    const MUSIC_LOOKAHEAD: f64 = 0.28;
+    const MUSIC_BATTLE_GAIN: f32 = 0.52;
     const MUSIC_DUCKED_GAIN: f32 = 0.14;
+    /// Full 4-bar cycles before rotating to the next battle track mid-match.
+    const LOOPS_PER_TRACK: u8 = 2;
 
-    /// Bass root per bar (MIDI): A2, F2, C3, G2 for Am - F - C - G.
-    const BASS: [u8; 4] = [45, 41, 48, 43];
-    /// Pad chord per bar (MIDI): Am, F, C, G voicings.
-    const CHORDS: [[u8; 3]; 4] = [[57, 60, 64], [53, 57, 60], [60, 64, 67], [55, 59, 62]];
-    /// Lead melody per bar as (sixteenth position, MIDI note, length in sixteenths).
-    const LEAD: [&[(u8, u8, u8)]; 4] = [
-        &[(0, 69, 4), (4, 72, 4), (8, 76, 4), (12, 81, 4)],
-        &[(0, 77, 4), (4, 76, 4), (8, 72, 4), (12, 69, 4)],
-        &[(0, 67, 6), (6, 72, 2), (8, 76, 4), (12, 79, 4)],
-        &[(0, 77, 4), (4, 76, 4), (8, 74, 4), (12, 71, 4)],
+    #[derive(Clone, Copy)]
+    enum DrumKit {
+        /// Classic rock: kick on beats, snare on 2/4, hats on offbeats.
+        Drive,
+        /// Metal gallop: double-kick pulse with backbeat snares.
+        Gallop,
+        /// Half-time stadium stomp with open hats.
+        Stomp,
+        /// Syncopated battle march.
+        March,
+    }
+
+    /// One epic battle arrangement (tempo + harmony + lead + drum feel).
+    struct BattleTrack {
+        bpm: f64,
+        kit: DrumKit,
+        /// Bass root MIDI per bar.
+        bass: [u8; 4],
+        /// Power/pad chord MIDI per bar.
+        chords: [[u8; 3]; 4],
+        /// Lead phrases: (sixteenth in bar, MIDI, length in sixteenths).
+        lead: [&'static [(u8, u8, u8)]; 4],
+        /// High harmony layer (optional soaring fifths/octaves).
+        harmony: [&'static [(u8, u8, u8)]; 4],
+    }
+
+    /// Rotating set — each match and mid-fight cycle picks the next one.
+    const TRACKS: [BattleTrack; 4] = [
+        // 0 — Dark ascent (Am → F → Dm → E)
+        BattleTrack {
+            bpm: 148.0,
+            kit: DrumKit::Drive,
+            bass: [45, 41, 38, 40],
+            chords: [[57, 60, 64], [53, 57, 60], [50, 53, 57], [52, 56, 59]],
+            lead: [
+                &[(0, 69, 2), (2, 72, 2), (4, 76, 4), (8, 81, 4), (12, 79, 4)],
+                &[(0, 77, 4), (4, 76, 2), (6, 74, 2), (8, 72, 4), (12, 69, 4)],
+                &[(0, 74, 4), (4, 77, 4), (8, 81, 4), (12, 84, 4)],
+                &[(0, 83, 4), (4, 81, 2), (6, 79, 2), (8, 76, 4), (12, 71, 4)],
+            ],
+            harmony: [
+                &[(0, 76, 8), (8, 81, 8)],
+                &[(0, 72, 8), (8, 69, 8)],
+                &[(0, 77, 8), (8, 81, 8)],
+                &[(0, 76, 8), (8, 71, 8)],
+            ],
+        },
+        // 1 — Emerald gallop (Em → C → G → D)
+        BattleTrack {
+            bpm: 158.0,
+            kit: DrumKit::Gallop,
+            bass: [40, 36, 43, 38],
+            chords: [[55, 59, 62], [48, 52, 55], [55, 59, 62], [50, 54, 57]],
+            lead: [
+                &[(0, 71, 2), (2, 74, 2), (4, 79, 4), (8, 83, 4), (12, 86, 4)],
+                &[(0, 84, 4), (4, 83, 2), (6, 79, 2), (8, 76, 4), (12, 71, 4)],
+                &[(0, 74, 2), (2, 76, 2), (4, 79, 4), (8, 83, 4), (12, 86, 4)],
+                &[(0, 88, 4), (4, 86, 2), (6, 83, 2), (8, 81, 4), (12, 74, 4)],
+            ],
+            harmony: [
+                &[(4, 79, 4), (12, 86, 4)],
+                &[(0, 76, 8), (8, 71, 8)],
+                &[(4, 79, 4), (12, 86, 4)],
+                &[(0, 83, 8), (8, 74, 8)],
+            ],
+        },
+        // 2 — Crimson stomp (Fm → Db → Ab → Eb)
+        BattleTrack {
+            bpm: 132.0,
+            kit: DrumKit::Stomp,
+            bass: [41, 37, 44, 39],
+            chords: [[53, 56, 60], [49, 53, 56], [56, 60, 63], [51, 55, 58]],
+            lead: [
+                &[(0, 68, 6), (6, 72, 2), (8, 77, 4), (12, 80, 4)],
+                &[(0, 75, 4), (4, 73, 4), (8, 68, 4), (12, 65, 4)],
+                &[(0, 68, 2), (2, 72, 2), (4, 75, 4), (8, 80, 4), (12, 84, 4)],
+                &[(0, 82, 4), (4, 80, 2), (6, 77, 2), (8, 75, 4), (12, 70, 4)],
+            ],
+            harmony: [
+                &[(0, 60, 16)],
+                &[(0, 56, 16)],
+                &[(0, 63, 16)],
+                &[(0, 58, 16)],
+            ],
+        },
+        // 3 — Storm march (Bm → G → Em → F#)
+        BattleTrack {
+            bpm: 152.0,
+            kit: DrumKit::March,
+            bass: [47, 43, 40, 42],
+            chords: [[59, 62, 66], [55, 59, 62], [52, 55, 59], [54, 58, 61]],
+            lead: [
+                &[(0, 71, 4), (4, 74, 4), (8, 78, 4), (12, 83, 4)],
+                &[(0, 79, 4), (4, 78, 2), (6, 74, 2), (8, 71, 4), (12, 66, 4)],
+                &[(0, 67, 2), (2, 71, 2), (4, 74, 4), (8, 79, 4), (12, 83, 4)],
+                &[(0, 85, 4), (4, 83, 2), (6, 78, 2), (8, 74, 4), (12, 73, 4)],
+            ],
+            harmony: [
+                &[(0, 78, 8), (8, 83, 8)],
+                &[(0, 74, 8), (8, 71, 8)],
+                &[(0, 74, 8), (8, 79, 8)],
+                &[(0, 78, 8), (8, 73, 8)],
+            ],
+        },
     ];
 
     fn midi_hz(note: u8) -> f32 {
         440.0 * 2f32.powf((note as f32 - 69.0) / 12.0)
+    }
+
+    fn track_step(track: &BattleTrack) -> f64 {
+        60.0 / track.bpm / 4.0
     }
 
     pub struct SoundEngine {
@@ -60,6 +155,10 @@ mod imp {
         /// Audio-clock time at which the next sixteenth note is queued.
         music_next: f64,
         music_step: usize,
+        /// Index into [`TRACKS`].
+        music_track: usize,
+        /// Completed 4-bar loops on the current track.
+        music_loops: u8,
     }
 
     impl SoundEngine {
@@ -72,11 +171,24 @@ mod imp {
                 music_level: MusicLevel::Off,
                 music_next: 0.0,
                 music_step: 0,
+                // Pre-roll so the first Off→Battle advance lands on track 0.
+                music_track: TRACKS.len() - 1,
+                music_loops: 0,
             }
         }
 
+        fn advance_track(&mut self) {
+            self.music_track = (self.music_track + 1) % TRACKS.len();
+            self.music_step = 0;
+            self.music_loops = 0;
+        }
+
         /// Sets the battle loop level. Takes effect as the bus fades over ~0.25s.
+        /// Entering battle from silence rotates to the next epic track.
         pub fn set_music(&mut self, level: MusicLevel) {
+            if level == MusicLevel::Battle && self.music_level == MusicLevel::Off {
+                self.advance_track();
+            }
             self.music_level = level;
         }
 
@@ -95,21 +207,32 @@ mod imp {
             if target <= 0.0 {
                 // Idle: restart the sequence cleanly on the next start.
                 self.music_next = now;
+                self.music_step = 0;
                 return;
             }
             if self.music_next < now {
                 self.music_next = now + 0.05;
             }
             while self.music_next < now + MUSIC_LOOKAHEAD {
+                let track_i = self.music_track % TRACKS.len();
+                let step_dur = track_step(&TRACKS[track_i]);
                 schedule_music_step(
                     ctx,
                     bus,
                     self.noise.as_ref(),
+                    track_i,
                     self.music_step,
                     self.music_next,
                 );
-                self.music_next += MUSIC_STEP;
-                self.music_step = (self.music_step + 1) % MUSIC_STEPS;
+                self.music_next += step_dur;
+                let next = (self.music_step + 1) % MUSIC_STEPS;
+                if next == 0 {
+                    self.music_loops = self.music_loops.saturating_add(1);
+                    if self.music_loops >= LOOPS_PER_TRACK {
+                        self.advance_track();
+                    }
+                }
+                self.music_step = next;
             }
         }
 
@@ -875,81 +998,136 @@ mod imp {
         }
     }
 
-    /// Queues one sixteenth note of the battle loop at audio-clock time `t`.
+    /// Queues one sixteenth note of the active battle track at audio-clock time `t`.
     fn schedule_music_step(
         ctx: &AudioContext,
         bus: &GainNode,
         noise: Option<&AudioBuffer>,
+        track_i: usize,
         step: usize,
         t: f64,
     ) {
+        let track = &TRACKS[track_i % TRACKS.len()];
         let out: &AudioNode = bus;
         let bar = (step / 16) % 4;
         let pos = (step % 16) as u8;
-        let dur = MUSIC_STEP;
+        let dur = track_step(track);
+        let root = track.bass[bar];
 
-        // Bass: eighth notes on the bar's root.
-        if pos.is_multiple_of(2) {
-            let f = midi_hz(BASS[bar]);
-            tone_to(ctx, out, OscillatorType::Sawtooth, f, f, t, dur * 1.8, 0.05);
+        // Bass pulse — feel depends on the kit.
+        let bass_hit = match track.kit {
+            DrumKit::Drive => pos.is_multiple_of(2),
+            DrumKit::Gallop => matches!(pos % 8, 0 | 3 | 6),
+            DrumKit::Stomp => pos.is_multiple_of(4),
+            DrumKit::March => matches!(pos % 8, 0 | 2 | 4 | 7),
+        };
+        if bass_hit {
+            let octave = if matches!(track.kit, DrumKit::Gallop | DrumKit::March) && pos % 8 >= 4
+            {
+                root + 12
+            } else {
+                root
+            };
+            let f = midi_hz(octave);
+            tone_to(
+                ctx,
+                out,
+                OscillatorType::Sawtooth,
+                f,
+                f * 0.92,
+                t,
+                dur * 1.7,
+                0.055,
+            );
         }
-        // Kick on every beat.
-        if pos.is_multiple_of(4) {
-            tone_to(ctx, out, OscillatorType::Sine, 150.0, 42.0, t, 0.26, 0.26);
+
+        // Kick / snare / hats / crash.
+        let kick = match track.kit {
+            DrumKit::Drive => pos.is_multiple_of(4),
+            DrumKit::Gallop => matches!(pos % 8, 0 | 3 | 6),
+            DrumKit::Stomp => pos == 0 || pos == 8,
+            DrumKit::March => pos == 0 || pos == 6 || pos == 10,
+        };
+        if kick {
+            let punch = if matches!(track.kit, DrumKit::Stomp) {
+                0.32
+            } else {
+                0.26
+            };
+            tone_to(ctx, out, OscillatorType::Sine, 165.0, 38.0, t, 0.28, punch);
         }
         if let Some(buf) = noise {
-            // Snare on the backbeat and closed hats on the off-sixteenths.
-            if pos == 4 || pos == 12 {
+            let snare = match track.kit {
+                DrumKit::Drive | DrumKit::Gallop => pos == 4 || pos == 12,
+                DrumKit::Stomp => pos == 8,
+                DrumKit::March => pos == 4 || pos == 12 || pos == 14,
+            };
+            if snare {
                 noise_to(
                     ctx,
                     out,
                     buf,
                     BiquadFilterType::Bandpass,
-                    2000.0,
-                    900.0,
+                    2200.0,
+                    850.0,
                     t,
-                    0.16,
-                    0.13,
+                    0.18,
+                    0.15,
                 );
             }
-            if pos % 2 == 1 {
+            let hat = match track.kit {
+                DrumKit::Drive => pos % 2 == 1,
+                DrumKit::Gallop => pos % 2 == 0,
+                DrumKit::Stomp => pos == 2 || pos == 6 || pos == 10 || pos == 14,
+                DrumKit::March => pos % 2 == 1,
+            };
+            if hat {
+                let open = matches!(track.kit, DrumKit::Stomp) && (pos == 6 || pos == 14);
                 noise_to(
                     ctx,
                     out,
                     buf,
                     BiquadFilterType::Highpass,
-                    7000.0,
-                    6000.0,
+                    if open { 5500.0 } else { 7500.0 },
+                    if open { 4000.0 } else { 6200.0 },
                     t,
-                    0.04,
-                    0.03,
+                    if open { 0.12 } else { 0.035 },
+                    if open { 0.05 } else { 0.028 },
                 );
             }
-            // Cymbal crash at the top of the loop.
-            if step == 0 {
+            // Crash at the top of each 4-bar loop and on bar 3 for drama.
+            if step == 0 || step == 32 {
                 noise_to(
                     ctx,
                     out,
                     buf,
                     BiquadFilterType::Highpass,
-                    3500.0,
-                    2500.0,
+                    3800.0,
+                    2200.0,
                     t,
-                    0.6,
-                    0.10,
+                    0.7,
+                    0.12,
                 );
             }
         }
-        // Brass pad: one chord per bar.
+
+        // Power-chord pad each bar.
         if pos == 0 {
-            for note in CHORDS[bar] {
-                brass_to(ctx, out, midi_hz(note), t, dur * 15.0, 0.02);
+            for note in track.chords[bar] {
+                brass_to(ctx, out, midi_hz(note), t, dur * 15.5, 0.028);
+            }
+            // Low fifth under the chord for weight.
+            brass_to(ctx, out, midi_hz(root), t, dur * 15.5, 0.018);
+        }
+        // Lead + harmony brass.
+        for &(p, note, len) in track.lead[bar] {
+            if p == pos {
+                brass_to(ctx, out, midi_hz(note), t, dur * f64::from(len), 0.058);
             }
         }
-        // Lead melody.
-        for &(p, note, len) in LEAD[bar] {
+        for &(p, note, len) in track.harmony[bar] {
             if p == pos {
-                brass_to(ctx, out, midi_hz(note), t, dur * f64::from(len), 0.05);
+                brass_to(ctx, out, midi_hz(note), t, dur * f64::from(len), 0.022);
             }
         }
     }
