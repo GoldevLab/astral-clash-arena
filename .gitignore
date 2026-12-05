@@ -2,6 +2,7 @@
 /target-wasm/
 /dist/
 /web/pkg/
+/assets/clips_src/
 **/*.rs.bk
 .DS_Store
 *.log

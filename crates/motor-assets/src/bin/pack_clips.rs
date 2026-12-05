@@ -22,11 +22,12 @@ fn main() -> Result<()> {
 
     let fw = Path::new("/home/golfredo/Documentos/apps/falseworld/public/animaciones");
     let vr = Path::new("/home/golfredo/Documentos/apps/vrmedia/public/animaciones");
+    let mu = Path::new("assets/clips_src/mixamo_upgrade");
 
     let specs = [
         ClipSpec {
             out_name: "idle",
-            src: "vr:Bouncing Fight Idle With Guard Up.fbx",
+            src: "mu:boxing_idle.fbx",
             looping: true,
             range: None,
         },
@@ -56,15 +57,15 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "fall",
-            src: "fw:StandingJump.fbx",
-            looping: false,
-            range: Some((0.68, 1.05)),
+            src: "mu:fall_idle.fbx",
+            looping: true,
+            range: None,
         },
         ClipSpec {
             out_name: "land",
-            src: "vr:Landing From Jump.fbx",
+            src: "mu:hard_land.fbx",
             looping: false,
-            range: Some((0.0, 0.42)),
+            range: Some((0.0, 0.85)),
         },
         ClipSpec {
             out_name: "crouch",
@@ -74,15 +75,15 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "jab",
-            src: "vr:Boxing Jab Cross Combo.fbx",
+            src: "mu:jab.fbx",
             looping: false,
-            range: Some((0.08, 0.56)),
+            range: None,
         },
         ClipSpec {
             out_name: "smash",
-            src: "vr:Capoeira Thrust Kick.fbx",
+            src: "mu:smash.fbx",
             looping: false,
-            range: Some((0.05, 0.78)),
+            range: Some((0.05, 0.95)),
         },
         ClipSpec {
             out_name: "nair",
@@ -92,9 +93,9 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "hitstun",
-            src: "vr:Getting Shoved While Walking.fbx",
+            src: "mu:hit_reaction.fbx",
             looping: false,
-            range: Some((0.0, 0.55)),
+            range: Some((0.0, 0.70)),
         },
         ClipSpec {
             out_name: "tumble",
@@ -116,9 +117,9 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "up_atk",
-            src: "vr:Mma High Kick.fbx",
+            src: "mu:uppercut.fbx",
             looping: false,
-            range: Some((0.08, 0.72)),
+            range: None,
         },
         ClipSpec {
             out_name: "down_atk",
@@ -134,9 +135,9 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "dodge",
-            src: "vr:Capoeira Side Step Flip Escape.fbx",
+            src: "mu:dodge.fbx",
             looping: false,
-            range: Some((0.04, 0.56)),
+            range: None,
         },
     ];
 
@@ -145,6 +146,8 @@ fn main() -> Result<()> {
             fw.join(rel)
         } else if let Some(rel) = spec.src.strip_prefix("vr:") {
             vr.join(rel)
+        } else if let Some(rel) = spec.src.strip_prefix("mu:") {
+            mu.join(rel)
         } else {
             PathBuf::from(spec.src)
         };
