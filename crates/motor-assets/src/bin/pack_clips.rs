@@ -37,17 +37,27 @@ fn main() -> Result<()> {
         },
         ClipSpec {
             out_name: "walk",
-            src: "fw:Walking.fbx",
+            // Mixamo Walking — in-place loop for WASD stroll.
+            src: "mu:walk.fbx",
             looping: true,
             hold_height: true,
             range: None,
         },
         ClipSpec {
             out_name: "run",
-            src: "fw:FastRun.fbx",
+            // Mixamo Running Forward Quickly — Shift+WASD sprint loop.
+            src: "mu:run.fbx",
             looping: true,
             hold_height: true,
             range: None,
+        },
+        ClipSpec {
+            out_name: "walk_to_run",
+            // First strides of the run clip: walk → sprint acceleration.
+            src: "mu:run.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.0, 0.48)),
         },
         ClipSpec {
             out_name: "jump",

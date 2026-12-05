@@ -518,6 +518,7 @@ impl ArenaWorld {
                 shield: kbd.shield || pad.input.shield,
                 grab: kbd.grab || pad.input.grab,
                 special: kbd.special || pad.input.special,
+                sprint: kbd.sprint || pad.input.sprint,
             }
         };
 
@@ -553,6 +554,8 @@ impl ArenaWorld {
         let dodge1 = self.just_pressed_keys.contains(&KeyCode::KeyE)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
             || self.touch_dodge_pulse;
+        let sprint1 = self.held_keys.contains(&KeyCode::ShiftLeft)
+            || self.held_keys.contains(&KeyCode::ControlLeft);
         let k1 = Input {
             move_x: (right1 as i8 - left1 as i8) as f32,
             up: up1,
@@ -569,6 +572,7 @@ impl ArenaWorld {
             special: self.just_pressed_keys.contains(&KeyCode::KeyR)
                 || (p1_alt && self.just_pressed_keys.contains(&KeyCode::KeyJ))
                 || self.touch_special_pulse,
+            sprint: sprint1,
         };
         let i1 = merge(k1, pad0);
 
@@ -602,6 +606,7 @@ impl ArenaWorld {
                 shield: shield2,
                 grab: self.just_pressed_keys.contains(&KeyCode::KeyL),
                 special: self.just_pressed_keys.contains(&KeyCode::KeyJ),
+                sprint: self.held_keys.contains(&KeyCode::ControlRight),
             };
             merge(k2, pad1)
         };

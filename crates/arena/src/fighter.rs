@@ -142,6 +142,8 @@ pub struct Input {
     pub grab: bool,
     /// Just-pressed special button (R); direction picks neutral/side/up/down.
     pub special: bool,
+    /// Hold to sprint (Shift). WASD alone walks; Shift+WASD runs.
+    pub sprint: bool,
 }
 
 impl Input {
@@ -403,6 +405,10 @@ impl MoveKind {
 pub enum Action {
     Idle,
     Walk,
+    /// One-shot acceleration from a walk into a sprint.
+    WalkToRun {
+        timer: f32,
+    },
     Run,
     Jump,
     DoubleJump,
@@ -438,6 +444,7 @@ pub enum Action {
 pub struct Clips {
     pub idle: HumanoidClip,
     pub walk: HumanoidClip,
+    pub walk_to_run: HumanoidClip,
     pub run: HumanoidClip,
     pub jump: HumanoidClip,
     pub double_jump: HumanoidClip,
@@ -771,6 +778,7 @@ impl Fighter {
                 self.action,
                 Action::Idle
                     | Action::Walk
+                    | Action::WalkToRun { .. }
                     | Action::Run
                     | Action::Land { .. }
                     | Action::RespawnWait { .. }
@@ -1663,10 +1671,12 @@ impl Fighter {
             }
             let target_speed = if self.crouching {
                 wish * self.spec.walk_speed * CROUCH_MOVE_SCALE
-            } else if wish.abs() > 0.7 {
+            } else if input.sprint && wish.abs() > 0.2 {
                 wish * self.spec.run_speed
-            } else {
+            } else if wish.abs() > 0.2 {
                 wish * self.spec.walk_speed
+            } else {
+                0.0
             };
             let response = if self.body.grounded {
                 let reversing = wish != 0.0
@@ -2031,7 +2041,27 @@ impl Fighter {
         }
 
         // Update locomotion action when not locked in attack/dodge/land/stun.
-        if !matches!(
+        if let Action::WalkToRun { mut timer } = self.action {
+            timer += dt;
+            if !self.body.grounded {
+                self.action = if self.body.velocity.y > 0.4 {
+                    Action::Jump
+                } else {
+                    Action::Fall
+                };
+                self.anim_time = 0.0;
+            } else if self.crouching || wish.abs() <= 0.2 || !input.sprint {
+                self.action = if wish.abs() > 0.2 {
+                    Action::Walk
+                } else {
+                    Action::Idle
+                };
+                self.anim_time = 0.0;
+            } else {
+                // Clip end is finalized in `animate` once the walk_to_run sample finishes.
+                self.action = Action::WalkToRun { timer };
+            }
+        } else if !matches!(
             self.action,
             Action::ChargeSmash { .. }
                 | Action::Attack { .. }
@@ -2041,17 +2071,21 @@ impl Fighter {
                 | Action::Tumble { .. }
         ) {
             let next = if self.body.grounded {
-                let speed = self.body.velocity.x.abs();
+                let moving = wish.abs() > 0.2 || self.body.velocity.x.abs() > 0.35;
                 if self.crouching {
                     // Never promote to Run while crouched — keep Walk for crouch_walk.
-                    if speed > 0.2 {
+                    if moving {
                         Action::Walk
                     } else {
                         Action::Idle
                     }
-                } else if speed > self.spec.walk_speed * 0.85 {
-                    Action::Run
-                } else if speed > 0.35 {
+                } else if input.sprint && moving {
+                    if matches!(self.action, Action::Walk) {
+                        Action::WalkToRun { timer: 0.0 }
+                    } else {
+                        Action::Run
+                    }
+                } else if moving {
                     Action::Walk
                 } else {
                     Action::Idle
@@ -2066,12 +2100,13 @@ impl Fighter {
                 Action::Fall
             };
             if next != self.action {
-                if matches!(next, Action::Jump | Action::DoubleJump | Action::Fall)
-                    && !matches!(
-                        self.action,
-                        Action::Jump | Action::DoubleJump | Action::Fall
-                    )
-                {
+                if matches!(
+                    next,
+                    Action::Jump | Action::DoubleJump | Action::Fall | Action::WalkToRun { .. }
+                ) && !matches!(
+                    self.action,
+                    Action::Jump | Action::DoubleJump | Action::Fall | Action::WalkToRun { .. }
+                ) {
                     self.anim_time = 0.0;
                 }
                 self.action = next;
@@ -2293,7 +2328,10 @@ impl Fighter {
     pub fn can_parry(&self) -> bool {
         self.parry_window > 0.0
             && self.body.grounded
-            && matches!(self.action, Action::Idle | Action::Walk | Action::Run)
+            && matches!(
+                self.action,
+                Action::Idle | Action::Walk | Action::WalkToRun { .. } | Action::Run
+            )
     }
 
     /// Parries a hit (perfect shield): no damage, no shield wear and no pushback. Returns
@@ -2431,7 +2469,7 @@ impl Fighter {
     fn animate(&mut self, avatar: &Avatar, clips: &Clips, dt: f32) {
         let crouch_cap = self.spec.walk_speed * CROUCH_MOVE_SCALE;
         let rate = if self.crouching && self.body.grounded {
-            if matches!(self.action, Action::Walk | Action::Run) {
+            if matches!(self.action, Action::Walk | Action::WalkToRun { .. } | Action::Run) {
                 (self.body.velocity.x.abs() / crouch_cap.max(0.1)).clamp(0.55, 1.1)
             } else {
                 1.0
@@ -2441,6 +2479,7 @@ impl Fighter {
                 Action::Walk => {
                     (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5)
                 }
+                Action::WalkToRun { .. } => 1.05,
                 Action::Run => {
                     (self.body.velocity.x.abs() / self.spec.run_speed).clamp(0.7, 1.4)
                 }
@@ -2472,7 +2511,7 @@ impl Fighter {
         } else if self.crouching && self.body.grounded {
             // Always prefer the crouch clips while holding down on the ground —
             // do not require Idle/Walk so a leftover action cannot skip the squat.
-            if matches!(self.action, Action::Walk | Action::Run)
+            if matches!(self.action, Action::Walk | Action::WalkToRun { .. } | Action::Run)
                 && self.body.velocity.x.abs() > 0.18
             {
                 clips.crouch_walk.sample(self.anim_time, &mut target);
@@ -2488,6 +2527,15 @@ impl Fighter {
                     clips.idle.sample(self.anim_time, &mut target)
                 }
                 Action::Walk => clips.walk.sample(self.anim_time, &mut target),
+                Action::WalkToRun { .. } => {
+                    let dur = clips.walk_to_run.duration().max(0.12);
+                    let t = self.anim_time.min(dur);
+                    clips.walk_to_run.sample(t, &mut target);
+                    if self.anim_time >= dur {
+                        self.action = Action::Run;
+                        self.anim_time = 0.0;
+                    }
+                }
                 Action::Run => clips.run.sample(self.anim_time, &mut target),
                 Action::Jump => clips.jump.sample(self.anim_time, &mut target),
                 Action::DoubleJump => clips.double_jump.sample(self.anim_time, &mut target),
@@ -2981,6 +3029,7 @@ mod tests {
         Clips {
             idle: one(true),
             walk: one(true),
+            walk_to_run: one(false),
             run: one(true),
             jump: one(false),
             double_jump: one(false),
@@ -3074,6 +3123,7 @@ mod tests {
         .unwrap();
         let run = Input {
             move_x: 1.0,
+            sprint: true,
             ..Default::default()
         };
         let mut puffs = Vec::new();
@@ -3102,6 +3152,62 @@ mod tests {
         f.burst_dust = None;
         f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         assert!(f.burst_dust.is_none());
+    }
+
+    #[test]
+    fn wasd_walks_and_shift_sprints_with_walk_to_run() {
+        let avatar = dummy_avatar();
+        let mut clips = dummy_clips();
+        clips.walk_to_run = HumanoidClip {
+            name: "w2r".into(),
+            fps: 30.0,
+            rotations: vec![None; HumanBone::COUNT],
+            hips: vec![Vec3::Y; 12],
+            looping: false,
+        };
+        let stage = StageGeometry::default();
+        let mut f = test_fighter(&avatar, 0.0, true);
+        let walk = Input {
+            move_x: 1.0,
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            f.step(&avatar, &clips, &stage, walk, STEP, true);
+        }
+        assert!(
+            matches!(f.action, Action::Walk),
+            "WASD alone should walk, got {:?}",
+            f.action
+        );
+        assert!(
+            f.body.velocity.x.abs() <= f.spec.walk_speed + 0.35,
+            "walk speed too high: {}",
+            f.body.velocity.x
+        );
+        let sprint = Input {
+            move_x: 1.0,
+            sprint: true,
+            ..Default::default()
+        };
+        f.step(&avatar, &clips, &stage, sprint, STEP, true);
+        assert!(
+            matches!(f.action, Action::WalkToRun { .. } | Action::Run),
+            "Shift should enter walk-to-run or run, got {:?}",
+            f.action
+        );
+        for _ in 0..40 {
+            f.step(&avatar, &clips, &stage, sprint, STEP, true);
+        }
+        assert!(
+            matches!(f.action, Action::Run),
+            "after transition should run, got {:?}",
+            f.action
+        );
+        assert!(
+            f.body.velocity.x.abs() > f.spec.walk_speed + 0.4,
+            "sprint should exceed walk speed: {}",
+            f.body.velocity.x
+        );
     }
 
     #[test]
@@ -4689,6 +4795,7 @@ mod tests {
 
     #[test]
     fn running_tap_a_is_a_dash_attack() {
+        // Dash attack still requires being in a sprint/run state.
         let avatar = dummy_avatar();
         let clips = dummy_clips();
         let stage = StageGeometry::default();

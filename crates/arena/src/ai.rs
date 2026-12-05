@@ -108,6 +108,10 @@ impl CpuBrain {
             };
         }
         input.jump_held = self.jump_hold > 0.0;
+        // CPU chases at sprint when pushing hard on the stick.
+        if input.move_x.abs() > 0.55 {
+            input.sprint = true;
+        }
         input
     }
 

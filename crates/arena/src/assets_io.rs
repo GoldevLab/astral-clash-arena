@@ -34,15 +34,16 @@ pub fn load_custom_vrm_from_bytes(bytes: &[u8], file_name: &str) -> Result<(Figh
     Ok((spec, avatar))
 }
 
-fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 27]) -> Result<Clips> {
+fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 28]) -> Result<Clips> {
     let mut iter = clip_bytes.into_iter();
     let mut next = || -> Result<motor_core::HumanoidClip> {
-        let (name, bytes) = iter.next().expect("27 clips");
+        let (name, bytes) = iter.next().expect("28 clips");
         parse_mclip(&bytes).with_context(|| format!("loading clip '{name}'"))
     };
     Ok(Clips {
         idle: next()?,
         walk: next()?,
+        walk_to_run: next()?,
         run: next()?,
         jump: next()?,
         double_jump: next()?,
@@ -71,9 +72,10 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 27]) -> Result<Clips> {
     })
 }
 
-const CLIP_FILES: [&str; 27] = [
+const CLIP_FILES: [&str; 28] = [
     "clips/idle.mclip",
     "clips/walk.mclip",
+    "clips/walk_to_run.mclip",
     "clips/run.mclip",
     "clips/jump.mclip",
     "clips/double_jump.mclip",
@@ -144,9 +146,9 @@ pub async fn load_all_assets(
             Ok((*rel, bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    let clip_arr: [(&str, Vec<u8>); 27] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 28] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 27 clip entries"))?;
+        .map_err(|_| anyhow!("expected 28 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);
@@ -229,9 +231,9 @@ pub async fn load_all_assets(
         let bytes = fetch_bytes(&format!("assets/{rel}")).await?;
         clip_vec.push((*rel, bytes));
     }
-    let clip_arr: [(&str, Vec<u8>); 27] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 28] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 27 clip entries"))?;
+        .map_err(|_| anyhow!("expected 28 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);

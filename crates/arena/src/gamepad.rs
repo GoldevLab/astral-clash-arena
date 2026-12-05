@@ -109,6 +109,8 @@ pub fn step_pad(prev: &mut PadState, cur: PadState) -> PadActions {
             shield,
             grab,
             special,
+            // L3 (left stick click) sprints, same idea as keyboard Shift.
+            sprint: held(10),
         },
         confirm,
         cancel,

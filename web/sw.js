@@ -1,4 +1,4 @@
-const CACHE_NAME = "astral-clash-v40";
+const CACHE_NAME = "astral-clash-v41";
 
 const PRECACHE_URLS = [
   "./",
@@ -12,6 +12,7 @@ const PRECACHE_URLS = [
   "./assets/fighters.json",
   "./assets/clips/idle.mclip",
   "./assets/clips/walk.mclip",
+  "./assets/clips/walk_to_run.mclip",
   "./assets/clips/run.mclip",
   "./assets/clips/jump.mclip",
   "./assets/clips/double_jump.mclip",

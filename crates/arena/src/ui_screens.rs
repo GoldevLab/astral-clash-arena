@@ -2658,7 +2658,7 @@ fn draw_controls_modal(
     );
 
     let p1_lines = [
-        "A / D       Move & Run",
+        "A / D       Walk  ·  Shift+A/D Sprint",
         "W / S       Jump / Drop / Fast-Fall",
         "Q           Attack (Jab / Tilt / Air)",
         "E           Shield (hold) / Roll (E + dir)",
@@ -2666,7 +2666,7 @@ fn draw_controls_modal(
         "R           Special (neutral / side / up / down)",
     ];
     let p2_lines = [
-        "Left / Right   Move & Run",
+        "Left / Right   Walk  ·  Ctrl Sprint",
         "Up / Down      Jump / Drop / Fast-Fall",
         "K / Enter      Attack (Jab / Tilt / Air)",
         "RShift / /     Shield (hold) / Roll & Air Dodge",
@@ -2721,10 +2721,10 @@ fn draw_controls_modal(
             "MOVESET & TIPS",
         );
         for (i, tip) in [
-            "Hold Atk: Charge Smash · Run+tap Atk: Dash Attack · S+Atk: Spike",
+            "WASD Walk · Shift Sprint · Hold Atk: Smash · Sprint+tap Atk: Dash",
             "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
             "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
-            "Pad: A Jump · B Atk · X Special · Y Grab · LB Shield",
+            "Pad: Stick Move · L3 Sprint · A Jump · B Atk · X Special · Y Grab",
         ]
         .iter()
         .enumerate()
@@ -2787,10 +2787,10 @@ fn draw_controls_modal(
             "MOVESET, GAMEPAD & SHORTCUTS",
         );
         for (i, tip) in [
-            "Hold Atk: Charge Smash · Run+tap Atk: Dash Attack · S+Atk: Spike",
+            "WASD Walk · Shift Sprint · Hold Atk: Smash · Sprint+tap Atk: Dash",
             "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
             "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
-            "Pad: Stick Move · A Jump · B Atk · X Special · Y Grab · LB Shield",
+            "Pad: Stick Move · L3 Sprint · A Jump · B Atk · X Special · Y Grab",
         ]
         .iter()
         .enumerate()
