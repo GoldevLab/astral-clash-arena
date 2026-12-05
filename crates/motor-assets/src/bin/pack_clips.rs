@@ -210,13 +210,13 @@ fn main() -> Result<()> {
             range: Some((0.12, 0.72)),
         },
         ClipSpec {
-            // Smash-style brace: low crouch with the torso tucked (not the standing
-            // Inward Block). Arms get a procedural tuck in `apply_shield_brace`.
+            // Mixamo Bouncing Fight Idle With Guard Up — arms up, braced, looping.
+            // Shield bubble VFX stays; this is only the avatar pose while E is held.
             out_name: "shield",
-            src: "mu:crouch_low.fbx",
+            src: "mu:guard_idle.fbx",
             looping: true,
-            hold_height: false,
-            range: Some((0.35, 0.95)),
+            hold_height: true,
+            range: None,
         },
         ClipSpec {
             // Grab reach / clinch from Mixamo grab-and-twist.
