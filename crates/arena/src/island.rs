@@ -5,8 +5,8 @@
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 use motor_core::{
-    beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, Emitter, Mesh,
-    MeshBatch, Scene, SkyStyle, Sun, Vertex,
+    beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, Emitter, Instance,
+    Mesh, MeshBatch, Scene, SkyStyle, Sun, Vertex,
 };
 
 use crate::solid::SolidProfile;
@@ -124,7 +124,7 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
     let slab = beveled_slab_mesh(0.06, 0.2);
     let crystal = crystal_mesh();
     let cube = cube_mesh();
-    let cloud = sphere_mesh(8, 14);
+    let cloud = sphere_mesh(10, 18);
 
     let mut slab_instances = Vec::new();
     let mut crystal_instances = Vec::new();
@@ -206,49 +206,116 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
         ));
     }
 
-    // --- Sea of clouds below and behind the island. ---
+    // --- Layered cloud banks: multi-lobe volumes with shaded undersides. ---
     let mut cloud_instances = Vec::new();
-    for bank in 0..46_u32 {
+    let push_cloud = |out: &mut Vec<Instance>,
+                      mesh: &Mesh,
+                      pos: Vec3,
+                      scale: Vec3,
+                      yaw: f32,
+                      tint: Vec3,
+                      emissive: f32| {
+        out.push(mesh_instance(
+            mesh,
+            Mat4::from_scale_rotation_translation(scale, Quat::from_rotation_y(yaw), pos),
+            Vec4::new(tint.x, tint.y, tint.z, 1.0 + emissive),
+        ));
+    };
+    // Deep sea of soft cumulus under / behind the deck.
+    for bank in 0..58_u32 {
         let h = |k: u32| hash01(bank.wrapping_mul(131).wrapping_add(k));
-        let cx = (h(1) - 0.5) * 150.0;
-        let cz = -22.0 - h(2) * 90.0;
-        let cy = -13.0 - h(3) * 12.0 + cz * 0.04;
-        let puffs = 3 + (h(4) * 3.0) as u32;
+        let cx = (h(1) - 0.5) * 165.0;
+        let cz = -18.0 - h(2) * 105.0;
+        let cy = -14.5 - h(3) * 14.0 + cz * 0.035;
+        let puffs = 4 + (h(4) * 4.0) as u32;
+        let bank_cool = 0.78 + h(5) * 0.14;
         for p in 0..puffs {
-            let k = 10 + p * 7;
-            let w = 14.0 + h(k) * 18.0;
-            let model = Mat4::from_scale_rotation_translation(
-                Vec3::new(w, 3.0 + h(k + 1) * 4.5, w * (0.55 + h(k + 2) * 0.3)),
-                Quat::from_rotation_y(h(k + 3) * 3.0),
-                Vec3::new(
-                    cx + (h(k + 4) - 0.5) * w,
-                    cy + (h(k + 5) - 0.3) * 2.0,
-                    cz + (h(k + 6) - 0.5) * w * 0.5,
-                ),
-            );
-            cloud_instances.push(mesh_instance(
+            let k = 10 + p * 9;
+            let w = 11.0 + h(k) * 22.0;
+            let thick = 2.4 + h(k + 1) * 5.2;
+            let shade = 0.82 + h(k + 2) * 0.16;
+            // Lower lobes are cooler / dimmer so banks read as volumes, not white blobs.
+            let underside = p == 0;
+            let tint = if underside {
+                Vec3::new(0.62 * bank_cool, 0.70 * bank_cool, 0.84)
+            } else {
+                Vec3::new(0.88 * shade, 0.93 * shade, 1.0)
+            };
+            push_cloud(
+                &mut cloud_instances,
                 &cloud,
-                model,
-                Vec4::new(0.85, 0.92, 1.0, 1.1),
-            ));
+                Vec3::new(
+                    cx + (h(k + 3) - 0.5) * w * 0.85,
+                    cy + if underside {
+                        -thick * 0.35
+                    } else {
+                        (h(k + 4) - 0.25) * thick * 0.55
+                    },
+                    cz + (h(k + 5) - 0.5) * w * 0.45,
+                ),
+                Vec3::new(
+                    w * (0.75 + h(k + 6) * 0.45),
+                    thick * if underside { 0.7 } else { 1.0 },
+                    w * (0.45 + h(k + 7) * 0.35),
+                ),
+                h(k + 8) * 3.1,
+                tint,
+                if underside { 0.02 } else { 0.12 + h(k + 9) * 0.1 },
+            );
         }
     }
-    // A few drifting clouds high in the sky.
-    for (x, y, z, w) in [
-        (-38.0, 16.0, -70.0, 22.0),
-        (22.0, 24.0, -92.0, 28.0),
-        (50.0, 9.0, -64.0, 18.0),
-        (-8.0, 30.0, -110.0, 30.0),
+    // Mid-altitude ribbons between deck and skybox.
+    for bank in 0..18_u32 {
+        let h = |k: u32| hash01(9000u32.wrapping_add(bank.wrapping_mul(97)).wrapping_add(k));
+        let cx = (h(1) - 0.5) * 140.0;
+        let cz = -40.0 - h(2) * 90.0;
+        let cy = 6.0 + h(3) * 14.0;
+        let w = 16.0 + h(4) * 26.0;
+        for lobe in 0..3_u32 {
+            let k = 20 + lobe * 5;
+            push_cloud(
+                &mut cloud_instances,
+                &cloud,
+                Vec3::new(
+                    cx + (h(k) - 0.5) * w * 0.7,
+                    cy + (h(k + 1) - 0.5) * 2.2,
+                    cz + (h(k + 2) - 0.5) * w * 0.35,
+                ),
+                Vec3::new(w * (0.55 + h(k + 3) * 0.35), 2.0 + h(k + 4) * 2.8, w * 0.4),
+                h(k) * 2.4,
+                Vec3::new(0.94, 0.97, 1.0),
+                0.18,
+            );
+        }
+    }
+    // High thin pancakes catching sun (cirrus-like plates).
+    for (x, y, z, w, yaw) in [
+        (-42.0, 22.0, -78.0, 34.0, 0.4),
+        (18.0, 28.0, -98.0, 40.0, -0.7),
+        (56.0, 14.0, -70.0, 26.0, 1.1),
+        (-12.0, 34.0, -118.0, 48.0, 0.2),
+        (38.0, 26.0, -140.0, 36.0, -0.35),
+        (-68.0, 18.0, -108.0, 30.0, 0.85),
     ] {
-        cloud_instances.push(mesh_instance(
+        push_cloud(
+            &mut cloud_instances,
             &cloud,
-            Mat4::from_scale_rotation_translation(
-                Vec3::new(w, w * 0.18, w * 0.5),
-                Quat::IDENTITY,
-                Vec3::new(x, y, z),
-            ),
-            Vec4::new(1.0, 1.0, 1.0, 1.15),
-        ));
+            Vec3::new(x, y, z),
+            Vec3::new(w, w * 0.11, w * 0.42),
+            yaw,
+            Vec3::new(1.0, 0.99, 0.97),
+            0.22,
+        );
+        // Soft shadow plate underneath for thickness.
+        push_cloud(
+            &mut cloud_instances,
+            &cloud,
+            Vec3::new(x, y - w * 0.04, z + 2.0),
+            Vec3::new(w * 0.85, w * 0.07, w * 0.36),
+            yaw + 0.3,
+            Vec3::new(0.72, 0.78, 0.9),
+            0.04,
+        );
     }
 
     let island_instance = mesh_instance(&island, Mat4::IDENTITY, Vec4::new(1.0, 1.0, 1.0, 1.0));
@@ -313,15 +380,16 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
             },
         ],
         sun: Sun {
-            direction: Vec3::new(-0.30, 0.80, 0.52).normalize(),
-            color: Vec3::new(1.0, 0.95, 0.84),
-            intensity: 3.4,
+            direction: Vec3::new(-0.28, 0.78, 0.56).normalize(),
+            color: Vec3::new(1.0, 0.94, 0.82),
+            intensity: 3.55,
         },
         sky: SkyStyle {
-            horizon: Vec3::new(0.50, 0.72, 1.0),
-            zenith: Vec3::new(0.05, 0.22, 0.70),
-            abyss: Vec3::new(0.30, 0.52, 0.88),
-            sun_glow: 0.9,
+            // Warm horizon rim into a deeper overhead blue for clearer cloud silhouette.
+            horizon: Vec3::new(0.62, 0.78, 0.98),
+            zenith: Vec3::new(0.06, 0.28, 0.78),
+            abyss: Vec3::new(0.28, 0.48, 0.82),
+            sun_glow: 1.05,
             floor_fog: false,
         },
         emitters,

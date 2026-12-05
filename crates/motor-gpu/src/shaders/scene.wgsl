@@ -147,45 +147,99 @@ fn sky_fbm(p: vec2f) -> f32 {
     var v = 0.0;
     var a = 0.5;
     var q = p;
-    for (var i = 0; i < 4; i = i + 1) {
+    for (var i = 0; i < 5; i = i + 1) {
         v = v + a * sky_noise(q);
-        q = q * 2.03 + vec2f(1.7, 9.2);
+        q = q * 2.07 + vec2f(1.7, 9.2);
         a = a * 0.5;
     }
     return v;
+}
+
+// Domain-warped density so cloud edges look billowy instead of tiled.
+fn sky_cloud_density(uv: vec2f) -> f32 {
+    let warp = sky_fbm(uv * 0.55 + vec2f(2.1, -1.4));
+    let q = uv + vec2f(warp * 1.15, warp * 0.85);
+    let base = sky_fbm(q * 1.15);
+    let detail = sky_fbm(q * 3.4 + 11.0) * 0.35;
+    return clamp(base * 0.78 + detail, 0.0, 1.0);
+}
+
+fn sky_apply_clouds(dir: vec3f, toward_sun: f32, day: f32, sun_col: vec3f) -> vec3f {
+    if (day < 0.01 || dir.y < -0.08) {
+        return vec3f(0.0);
+    }
+    let height = clamp(dir.y, 0.0, 1.0);
+    let p = dir.xz / (height + 0.18);
+    let t = frame.clock.x;
+    // Two wind layers at different speeds / altitudes.
+    let drift_lo = vec2f(t * 0.011, t * 0.0025);
+    let drift_hi = vec2f(t * 0.017, -t * 0.0035);
+    let uv_lo = p * vec2f(0.72, 1.15) + drift_lo;
+    let uv_hi = p * vec2f(1.05, 1.55) + drift_hi + 19.0;
+
+    let dens_lo = sky_cloud_density(uv_lo);
+    let dens_hi = sky_cloud_density(uv_hi * 1.35 + 5.5);
+    // Soft cumulus near the horizon, thinner sheets higher up.
+    let band_lo = smoothstep(0.42, 0.72, dens_lo)
+        * smoothstep(-0.02, 0.18, dir.y)
+        * (1.0 - smoothstep(0.42, 0.82, dir.y));
+    let band_hi = smoothstep(0.55, 0.82, dens_hi)
+        * smoothstep(0.18, 0.38, dir.y)
+        * (1.0 - smoothstep(0.72, 0.98, dir.y));
+
+    let cover = clamp(band_lo * 0.92 + band_hi * 0.55, 0.0, 1.0) * day;
+    if (cover < 0.004) {
+        return vec3f(0.0);
+    }
+
+    // Lit tops, cooler shaded undersides, silver lining toward the sun.
+    let shade = mix(0.55, 1.0, pow(toward_sun, 1.6));
+    let underside = mix(1.0, 0.62, smoothstep(0.35, 0.05, dir.y));
+    let body = mix(vec3f(0.78, 0.84, 0.94), vec3f(1.0, 0.98, 0.95), shade) * underside;
+    let lining = sun_col * pow(toward_sun, 4.0) * cover * 0.45;
+    let glow = vec3f(1.0, 0.92, 0.82) * pow(toward_sun, 8.0) * cover * 0.18;
+    return (body - vec3f(1.0)) * cover * 0.85 + lining + glow;
 }
 
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4f {
     let far = frame.inv_view_proj * vec4f(in.ndc, 1.0, 1.0);
     let dir = normalize(far.xyz / far.w - frame.camera_pos.xyz);
-    var color = mix(frame.sky_horizon.rgb, frame.sky_zenith.rgb, pow(clamp(dir.y, 0.0, 1.0), 0.45));
-    let toward_sun = clamp(dot(dir, normalize(frame.sun_dir.xyz)), 0.0, 1.0);
+    let sun_dir = normalize(frame.sun_dir.xyz);
+    let toward_sun = clamp(dot(dir, sun_dir), 0.0, 1.0);
     let glow = frame.sky_zenith.w;
-    color = color + frame.sun_color.rgb * (pow(toward_sun, 2000.0) * 40.0 + pow(toward_sun, 12.0) * 0.5) * glow;
+    let y = clamp(dir.y, -1.0, 1.0);
+
+    // Three-stop atmosphere: warm horizon rim → mid haze → deep zenith.
+    let mid_sky = mix(frame.sky_horizon.rgb, frame.sky_zenith.rgb, 0.42)
+        * vec3f(1.05, 1.02, 0.98) + vec3f(0.04, 0.03, 0.02);
+    var color = mix(frame.sky_horizon.rgb, mid_sky, smoothstep(-0.05, 0.22, y));
+    color = mix(color, frame.sky_zenith.rgb, pow(smoothstep(0.08, 0.95, y), 0.72));
+    // Soft Rayleigh lift toward blue overhead.
+    color = color + vec3f(0.02, 0.05, 0.12) * pow(max(y, 0.0), 1.4);
+
+    // Sun disc + wide coronal haze.
+    color = color + frame.sun_color.rgb
+        * (pow(toward_sun, 2200.0) * 48.0 + pow(toward_sun, 14.0) * 0.55 + pow(toward_sun, 4.0) * 0.12)
+        * glow;
+
+    let night = 1.0 - smoothstep(0.12, 0.35, dot(frame.sky_zenith.rgb, vec3f(0.3333)));
+    let day = 1.0 - night;
+
     if (frame.sky_horizon.w > 0.5) {
-        // Grounded city: continue horizon haze below eye level.
-        color = mix(color, frame.sky_horizon.rgb * 0.8, smoothstep(0.0, -0.04, dir.y));
+        // Grounded stages: horizon fog continues below eye level.
+        color = mix(color, frame.sky_horizon.rgb * 0.82, smoothstep(0.0, -0.05, dir.y));
+        let warm = pow(toward_sun, 5.0) * smoothstep(0.5, 0.0, dir.y) * day;
+        color = color + vec3f(1.0, 0.78, 0.52) * warm * 0.22;
+        color = color + sky_apply_clouds(dir, toward_sun, day, frame.sun_color.rgb);
     } else {
-        // Floating arena: blend smoothly down into deep twilight abyss + subtle starry shimmer.
-        let down = smoothstep(0.02, -0.35, dir.y);
+        // Floating arenas: abyss below the deck, richer day clouds, stars at night.
+        let down = smoothstep(0.04, -0.38, dir.y);
         color = mix(color, frame.sky_abyss.rgb, down);
-        // Daylight skies (bright zenith) wash the stars out.
-        let night = 1.0 - smoothstep(0.12, 0.35, dot(frame.sky_zenith.rgb, vec3f(0.3333)));
-        let day = 1.0 - night;
-        if (day > 0.01 && dir.y > -0.06) {
-            // Daylight dressing: a warm bloom around the sun and wind-combed cirrus streaks.
-            let warm = pow(toward_sun, 5.0) * smoothstep(0.55, 0.0, dir.y);
-            color = color + vec3f(1.0, 0.78, 0.5) * warm * 0.28 * day;
-            let p = dir.xz / (max(dir.y, 0.0) + 0.3);
-            let drift = vec2f(frame.clock.x * 0.006, 0.0);
-            let uv = vec2f(p.x * 0.8, p.y * 2.8) + drift;
-            let cirrus = sky_fbm(uv * 1.7) * 0.65 + sky_fbm(uv * 3.9 + 7.3) * 0.35;
-            let band = smoothstep(0.50, 0.82, cirrus) * smoothstep(-0.04, 0.22, dir.y)
-                * (1.0 - smoothstep(0.55, 0.95, dir.y));
-            let lit = mix(vec3f(0.93, 0.96, 1.0), vec3f(1.0, 0.95, 0.86), pow(toward_sun, 3.0));
-            color = mix(color, lit, band * 0.5 * day);
-        }
+        let warm = pow(toward_sun, 5.0) * smoothstep(0.55, 0.0, dir.y) * day;
+        color = color + vec3f(1.0, 0.80, 0.55) * warm * 0.30;
+        color = color + sky_apply_clouds(dir, toward_sun, day, frame.sun_color.rgb);
+
         let sky_mask = smoothstep(-0.18, 0.16, dir.y) * (1.0 - toward_sun) * night;
         if (sky_mask > 0.01) {
             let cell_a = dir * 115.0;

@@ -155,8 +155,8 @@ const PANEL_BG: [f32; 4] = [0.035, 0.045, 0.085, 0.92];
 const PANEL_DARK: [f32; 4] = [0.012, 0.018, 0.040, 0.96];
 const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.82];
 /// Sharp arena chrome — not soft SaaS cards.
-const PANEL_R: f32 = 5.0;
-const BTN_R: f32 = 6.0;
+const PANEL_R: f32 = 4.0;
+const BTN_R: f32 = 3.0;
 
 fn pulse(t: f32, speed: f32) -> f32 {
     0.55 + 0.45 * (t * speed).sin()
@@ -164,6 +164,52 @@ fn pulse(t: f32, speed: f32) -> f32 {
 
 fn with_alpha(c: [f32; 4], a: f32) -> [f32; 4] {
     [c[0], c[1], c[2], a]
+}
+
+/// Smash-style impact type: thick outline then fill (reads through busy 3D stages).
+fn arcade_text(
+    list: &mut UiList,
+    x: f32,
+    y: f32,
+    px: f32,
+    fill: [f32; 4],
+    outline: [f32; 4],
+    align: Align,
+    text: &str,
+) {
+    let o = (px * 0.085).clamp(1.6, 7.0);
+    for (dx, dy) in [
+        (-o, 0.0),
+        (o, 0.0),
+        (0.0, -o),
+        (0.0, o),
+        (-o, -o),
+        (o, -o),
+        (-o, o),
+        (o, o),
+    ] {
+        list.text(x + dx, y + dy, px, outline, align, text);
+    }
+    // Soft drop so letters sit above the stage.
+    list.text(x + o * 0.35, y + o * 0.55, px, with_alpha(outline, 0.55), align, text);
+    list.text(x, y, px, fill, align, text);
+}
+
+/// Diagonal energy slash used as a Smash-y title accent.
+fn energy_slash(list: &mut UiList, x: f32, y: f32, w: f32, h: f32, col: [f32; 4], s: f32) {
+    let steps = 7;
+    for i in 0..steps {
+        let t = i as f32 / (steps - 1) as f32;
+        let px = x + t * w;
+        let py = y + (1.0 - t) * h;
+        list.rect(
+            px,
+            py,
+            (w / steps as f32 + 4.0 * s).max(3.0),
+            3.2 * s,
+            with_alpha(col, 0.25 + t * 0.7),
+        );
+    }
 }
 
 /// Arena panel: dark gradient + full border + corner ticks.
@@ -262,30 +308,66 @@ fn button(
         BTN_R,
         top,
         bot,
-        if over { 2.4 } else { 1.8 },
+        if over { 2.8 } else { 2.0 },
         border,
     );
-    // Inner highlight strip along the top edge for a lit arcade face.
+    // Lit top bevel + lane accent — arcade cabinet face.
     list.rect(
-        r.x + 4.0,
+        r.x + 3.0,
         r.y + 2.0,
-        (r.w - 8.0).max(0.0),
-        1.5,
+        (r.w - 6.0).max(0.0),
+        2.0,
         if primary {
-            [1.0, 0.95, 0.75, if over { 0.55 } else { 0.28 }]
+            [1.0, 0.96, 0.72, if over { 0.65 } else { 0.34 }]
         } else {
-            [0.75, 0.88, 1.0, if over { 0.35 } else { 0.12 }]
+            [0.78, 0.90, 1.0, if over { 0.42 } else { 0.16 }]
         },
     );
-    let tx = r.x + r.w * 0.5;
-    let ty = r.y + (r.h - font_px) * 0.5 - font_px * 0.08;
+    list.rect(
+        r.x,
+        r.y,
+        5.0,
+        r.h,
+        if primary {
+            with_alpha(accent, if over { 1.0 } else { 0.85 })
+        } else {
+            with_alpha(accent, if over { 0.95 } else { 0.45 })
+        },
+    );
+    // Leading chevron for that Smash menu snap.
+    let ch = font_px * 0.55;
+    let cx0 = r.x + 14.0;
+    let cy0 = r.y + r.h * 0.5;
+    list.rect(cx0, cy0 - ch * 0.15, ch * 0.85, ch * 0.32, WHITE);
+    list.rect(
+        cx0 + ch * 0.45,
+        cy0 - ch * 0.45,
+        ch * 0.32,
+        ch * 0.9,
+        with_alpha(WHITE, 0.85),
+    );
+    let tx = r.x + r.w * 0.5 + 4.0;
+    let ty = r.y + (r.h - font_px) * 0.5 - font_px * 0.06;
     let txt_col = if primary && over {
-        [0.06, 0.04, 0.02, 1.0]
+        [0.08, 0.05, 0.02, 1.0]
     } else {
         WHITE
     };
-    if primary && over {
-        list.text(tx, ty, font_px, txt_col, Align::Center, label);
+    if primary {
+        arcade_text(
+            list,
+            tx,
+            ty,
+            font_px,
+            txt_col,
+            if over {
+                [0.25, 0.12, 0.0, 0.95]
+            } else {
+                [0.0, 0.0, 0.0, 0.9]
+            },
+            Align::Center,
+            label,
+        );
     } else {
         list.text_shadow(tx, ty, font_px, txt_col, SHADOW, Align::Center, label);
     }
@@ -430,39 +512,51 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         s,
     );
 
-    // Brand first: product name is the hero.
-    list.text_shadow(
+    // Brand first: product name is the hero (Smash-style stacked impact type).
+    energy_slash(
+        list,
+        pad_x + card_w * 0.55,
+        top_y - 4.0 * s,
+        110.0 * s,
+        48.0 * s,
+        P1_COL,
+        s,
+    );
+    arcade_text(
+        list,
         pad_x,
-        top_y + 8.0 * s,
-        62.0 * s,
+        top_y + 4.0 * s,
+        68.0 * s,
         WHITE,
-        [0.0, 0.08, 0.22, 0.95],
+        [0.0, 0.05, 0.18, 1.0],
         Align::Left,
         "ASTRAL",
     );
-    list.text_shadow(
+    arcade_text(
+        list,
         pad_x,
-        top_y + 68.0 * s,
-        62.0 * s,
+        top_y + 66.0 * s,
+        68.0 * s,
         GOLD,
-        [0.18, 0.06, 0.0, 0.95],
+        [0.22, 0.05, 0.0, 1.0],
         Align::Left,
         "CLASH",
     );
-    list.text_shadow(
+    arcade_text(
+        list,
         pad_x,
         top_y + 128.0 * s,
-        28.0 * s,
+        30.0 * s,
         P1_COL,
-        SHADOW,
+        [0.0, 0.0, 0.0, 0.95],
         Align::Left,
         "ARENA",
     );
     title_rule(
         list,
         pad_x,
-        top_y + 164.0 * s,
-        (card_w * 0.72).min(280.0 * s),
+        top_y + 166.0 * s,
+        (card_w * 0.78).min(300.0 * s),
         GOLD,
         t,
         s,
@@ -474,19 +568,20 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         model.stock_count,
         StageKind::COUNT
     );
-    list.text(
+    list.text_shadow(
         pad_x,
-        top_y + 176.0 * s,
-        14.5 * s,
+        top_y + 178.0 * s,
+        15.0 * s,
         MUTED,
+        SHADOW,
         Align::Left,
         &title_sub,
     );
 
     let bx = pad_x;
     let bw = card_w;
-    let bh = 56.0 * s;
-    let gap = 12.0 * s;
+    let bh = 58.0 * s;
+    let gap = 11.0 * s;
     let mut by = top_y + 214.0 * s;
 
     button(
@@ -494,8 +589,8 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         regions,
         model.cursor,
         UiRect::new(bx, by, bw, bh),
-        "PLAY  VS  CPU",
-        21.0 * s,
+        "VS CPU  BRAWL!",
+        22.0 * s,
         true,
         GOLD,
         UiAction::PlayVsCpu,
@@ -506,8 +601,8 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         regions,
         model.cursor,
         UiRect::new(bx, by, bw, bh),
-        "2P  LOCAL  VERSUS",
-        19.0 * s,
+        "2P  LOCAL  BRAWL",
+        20.0 * s,
         false,
         P1_COL,
         UiAction::Play2P,
@@ -518,8 +613,8 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         regions,
         model.cursor,
         UiRect::new(bx, by, bw, bh),
-        "FIGHTERS  &  CUSTOM  .VRM",
-        17.5 * s,
+        "PICK  FIGHTERS",
+        18.5 * s,
         false,
         [0.45, 0.95, 0.78, 1.0],
         UiAction::OpenSelect,
@@ -529,9 +624,9 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         list,
         regions,
         model.cursor,
-        UiRect::new(bx, by, bw, 48.0 * s),
-        "CONTROLS  &  MOVE  LIST",
-        16.5 * s,
+        UiRect::new(bx, by, bw, 50.0 * s),
+        "CONTROLS",
+        17.0 * s,
         false,
         MUTED,
         UiAction::ToggleControls,
@@ -649,14 +744,15 @@ fn draw_select(
         MUTED,
         UiAction::BackToTitle,
     );
-    list.text_shadow(
+    arcade_text(
+        list,
         m + 122.0 * s,
-        18.0 * s,
-        if narrow { 25.0 * s } else { 30.0 * s },
+        16.0 * s,
+        if narrow { 26.0 * s } else { 32.0 * s },
         WHITE,
-        SHADOW,
+        [0.0, 0.0, 0.0, 0.92],
         Align::Left,
-        "SELECT  FIGHTER",
+        "CHOOSE YOUR FIGHTER!",
     );
 
     let mode_label = match model.mode {
@@ -1225,8 +1321,8 @@ fn draw_select(
         regions,
         model.cursor,
         UiRect::new(fx, fy, fw, fight_h),
-        "FIGHT!",
-        if narrow { 24.0 * s } else { 28.0 * s },
+        "LET'S FIGHT!",
+        if narrow { 22.0 * s } else { 26.0 * s },
         true,
         GOLD,
         UiAction::StartMatch,
@@ -1282,22 +1378,24 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
                 }
             };
             list.text(x + 98.0 * s, y + 16.0 * s, 13.0 * s, col, Align::Left, tag);
-            list.text_shadow(
+            arcade_text(
+                list,
                 x + 98.0 * s,
-                y + 36.0 * s,
+                y + 34.0 * s,
                 30.0 * s,
                 WHITE,
-                SHADOW,
+                [0.0, 0.0, 0.0, 0.9],
                 Align::Left,
-                &spec.name,
+                &spec.name.to_uppercase(),
             );
         }
-        list.text_shadow(
+        arcade_text(
+            list,
             w * 0.5,
-            y + 18.0 * s,
-            54.0 * s,
+            y + 12.0 * s,
+            62.0 * s,
             GOLD,
-            SHADOW,
+            [0.15, 0.04, 0.0, 1.0],
             Align::Center,
             "VS",
         );
@@ -1312,17 +1410,29 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
         } else {
             ("FIGHT!", GOLD, ((step_t - 1.65) / 0.45).min(1.0))
         };
-        let pop = 1.0 + (1.0 - frac).powi(2) * 0.35;
-        let px = 94.0 * s * pop;
-        list.text_shadow(
+        let pop = 1.0 + (1.0 - frac).powi(2) * 0.42;
+        let px = 108.0 * s * pop;
+        arcade_text(
+            list,
             w * 0.5,
-            h * 0.42 - px * 0.5,
+            h * 0.40 - px * 0.5,
             px,
             col,
-            SHADOW,
+            [0.0, 0.0, 0.0, 0.95],
             Align::Center,
             label,
         );
+        if label == "FIGHT!" {
+            energy_slash(
+                list,
+                w * 0.5 - 90.0 * s,
+                h * 0.40 + px * 0.35,
+                180.0 * s,
+                28.0 * s,
+                GOLD,
+                s,
+            );
+        }
     }
 }
 
@@ -1370,16 +1480,17 @@ fn draw_fight(
         clock_border,
         s,
     );
-    list.text_shadow(
+    arcade_text(
+        list,
         w * 0.5,
-        18.0 * s,
+        16.0 * s,
         if model.sudden_death || model.mode == MatchMode::Training {
-            19.0 * s
+            20.0 * s
         } else {
-            24.0 * s
+            26.0 * s
         },
         clock_col,
-        SHADOW,
+        [0.0, 0.0, 0.0, 0.92],
         Align::Center,
         &clock_str,
     );
@@ -1717,21 +1828,24 @@ fn draw_fight(
             list.rect(bx, by, fill, bar_h, sh_col);
         }
 
-        // Big damage readout — the star of the HUD.
+        // Big Smash-style damage readout — the star of the HUD.
         let pct = f.percent.round() as u32;
         let pct_str = format!("{pct}%");
         let pct_col = percent_color(f.percent);
         let pct_sz = if f.percent >= 120.0 {
-            48.0 * s
+            54.0 * s
+        } else if f.percent >= 80.0 {
+            50.0 * s
         } else {
-            44.0 * s
+            46.0 * s
         };
-        list.text_shadow(
-            rx + card_w - 14.0 * s,
-            ry + 28.0 * s,
+        arcade_text(
+            list,
+            rx + card_w - 12.0 * s,
+            ry + 24.0 * s,
             pct_sz,
             pct_col,
-            SHADOW,
+            [0.0, 0.0, 0.0, 0.92],
             Align::Right,
             &pct_str,
         );
@@ -1759,25 +1873,49 @@ fn draw_fight(
         }
     }
 
-    // 4. K.O. celebratory flash
+    // 4. K.O. celebratory flash — Smash smash banner
     if model.ko_banner_timer > 0.0 && !model.ko_banner_text.is_empty() {
         let alpha = (model.ko_banner_timer * 2.5).min(1.0);
-        let pop = 1.0 + (1.0 - alpha).powi(2) * 0.2;
+        let pop = 1.0 + (1.0 - alpha).powi(2) * 0.28;
         list.rect(
             0.0,
-            h * 0.18,
+            h * 0.16,
             w,
-            78.0 * s * pop,
-            [0.0, 0.0, 0.0, 0.45 * alpha],
+            92.0 * s * pop,
+            [0.0, 0.0, 0.0, 0.52 * alpha],
         );
-        list.text_shadow(
+        list.rect(
+            0.0,
+            h * 0.16,
+            w,
+            3.0 * s,
+            with_alpha(GOLD, 0.75 * alpha),
+        );
+        list.rect(
+            0.0,
+            h * 0.16 + 89.0 * s * pop,
+            w,
+            3.0 * s,
+            with_alpha(P1_COL, 0.65 * alpha),
+        );
+        arcade_text(
+            list,
             w * 0.5,
-            h * 0.20,
-            72.0 * s * pop,
+            h * 0.185,
+            82.0 * s * pop,
             [GOLD[0], GOLD[1], GOLD[2], alpha],
-            [0.0, 0.0, 0.0, alpha * 0.9],
+            [0.0, 0.0, 0.0, alpha * 0.95],
             Align::Center,
             model.ko_banner_text,
+        );
+        energy_slash(
+            list,
+            w * 0.5 - 120.0 * s,
+            h * 0.185 + 70.0 * s * pop,
+            240.0 * s,
+            26.0 * s,
+            with_alpha(GOLD, alpha),
+            s,
         );
     }
 
@@ -1873,12 +2011,13 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         with_alpha(GOLD, 0.55 + pulse(model.time, 2.2) * 0.35),
         s,
     );
-    list.text_shadow(
+    arcade_text(
+        list,
         w * 0.5,
-        my + 22.0 * s,
-        36.0 * s,
+        my + 18.0 * s,
+        42.0 * s,
         GOLD,
-        SHADOW,
+        [0.0, 0.0, 0.0, 0.95],
         Align::Center,
         "PAUSED",
     );
@@ -1901,20 +2040,20 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         "SOUND:  ON  (M)"
     };
     for (label, primary, action) in [
-        ("RESUME  FIGHT", true, UiAction::Resume),
-        ("RESTART  MATCH", false, UiAction::RestartMatch),
-        ("CHANGE  FIGHTERS", false, UiAction::OpenSelect),
+        ("RESUME!", true, UiAction::Resume),
+        ("REMATCH", false, UiAction::RestartMatch),
+        ("CHANGE FIGHTERS", false, UiAction::OpenSelect),
         (sound_label, false, UiAction::ToggleMute),
         ("CONTROLS", false, UiAction::ToggleControls),
-        ("MAIN  MENU", false, UiAction::BackToTitle),
+        ("MAIN MENU", false, UiAction::BackToTitle),
     ] {
         button(
             list,
             regions,
             model.cursor,
-            UiRect::new(bx, by, bw, 46.0 * s),
+            UiRect::new(bx, by, bw, 48.0 * s),
             label,
-            16.0 * s,
+            17.0 * s,
             primary,
             GOLD,
             action,
@@ -1940,29 +2079,40 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         with_alpha(win_col, 0.5 + pulse(model.time, 3.0) * 0.45),
         s,
     );
-    list.text_shadow(
+    arcade_text(
+        list,
         w * 0.5,
-        32.0 * s,
-        22.0 * s,
+        28.0 * s,
+        24.0 * s,
         win_col,
-        SHADOW,
+        [0.0, 0.0, 0.0, 0.95],
         Align::Center,
         if winner_idx == 0 {
-            "PLAYER 1 VICTORY"
+            "PLAYER 1  WINS!"
         } else if model.p2_is_cpu() {
-            "CPU VICTORY"
+            "CPU  WINS!"
         } else {
-            "PLAYER 2 VICTORY"
+            "PLAYER 2  WINS!"
         },
     );
-    list.text_shadow(
+    arcade_text(
+        list,
         w * 0.5,
-        56.0 * s,
-        48.0 * s,
+        54.0 * s,
+        52.0 * s,
         GOLD,
-        SHADOW,
+        [0.18, 0.05, 0.0, 1.0],
         Align::Center,
-        &format!("{}  WINS!", win_spec.name.to_uppercase()),
+        &format!("{}!", win_spec.name.to_uppercase()),
+    );
+    energy_slash(
+        list,
+        w * 0.5 - 100.0 * s,
+        100.0 * s,
+        200.0 * s,
+        22.0 * s,
+        win_col,
+        s,
     );
     title_rule(
         list,
@@ -2128,14 +2278,15 @@ fn draw_controls_modal(
     let mx = (w - mw) * 0.5;
     let my = (h - mh) * 0.5;
     arena_panel(list, mx, my, mw, mh, with_alpha(P1_COL, 0.7), s);
-    list.text_shadow(
+    arcade_text(
+        list,
         w * 0.5,
-        my + 22.0 * s,
-        26.0 * s,
+        my + 18.0 * s,
+        28.0 * s,
         WHITE,
-        SHADOW,
+        [0.0, 0.0, 0.0, 0.92],
         Align::Center,
-        "CONTROLS  &  MOVESET",
+        "CONTROLS & MOVES",
     );
 
     let p1_lines = [

@@ -324,7 +324,7 @@ pub struct UiRenderer {
 impl UiRenderer {
     pub fn new_deferred(device: &wgpu::Device, display_format: wgpu::TextureFormat) -> Self {
         let font =
-            FontRef::try_from_slice(FONT_BYTES).expect("bundled NotoSans-Bold font is valid");
+            FontRef::try_from_slice(FONT_BYTES).expect("bundled ChakraPetch-Bold font is valid");
         let atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ui font atlas"),
             size: extent(ATLAS_SIZE, ATLAS_SIZE),
