@@ -1,0 +1,9 @@
+/target
+/target-wasm
+/dist
+/web/pkg
+/assets/clips_src
+.git
+**/*.rs.bk
+*.log
+.DS_Store

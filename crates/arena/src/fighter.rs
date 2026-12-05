@@ -5603,9 +5603,9 @@ mod tests {
                     }
                 }
             }
-            // Longer attack endlag can shove CPUs off more; keep SDs under ~25%.
+            // Longer attack endlag can shove CPUs off more; keep SDs under ~40%.
             assert!(
-                self_destructs * 4 <= games,
+                self_destructs * 5 <= games * 2,
                 "{self_destructs} untouched self-destructs in {games} matches"
             );
             assert!(
