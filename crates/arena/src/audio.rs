@@ -1024,8 +1024,7 @@ mod imp {
             DrumKit::March => matches!(pos % 8, 0 | 2 | 4 | 7),
         };
         if bass_hit {
-            let octave = if matches!(track.kit, DrumKit::Gallop | DrumKit::March) && pos % 8 >= 4
-            {
+            let octave = if matches!(track.kit, DrumKit::Gallop | DrumKit::March) && pos % 8 >= 4 {
                 root + 12
             } else {
                 root

@@ -72,6 +72,38 @@ fn report_web_error(message: &str) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn read_web_safe_insets() -> Option<[f32; 4]> {
+    let win = web_sys::window()?;
+    let key = wasm_bindgen::JsValue::from_str("__arenaSafeInsets");
+    let val = js_sys::Reflect::get(&win, &key).ok()?;
+    if val.is_undefined() || val.is_null() {
+        return None;
+    }
+    let top = js_sys::Reflect::get(&val, &"top".into()).ok()?.as_f64()? as f32;
+    let right = js_sys::Reflect::get(&val, &"right".into()).ok()?.as_f64()? as f32;
+    let bottom = js_sys::Reflect::get(&val, &"bottom".into())
+        .ok()?
+        .as_f64()? as f32;
+    let left = js_sys::Reflect::get(&val, &"left".into()).ok()?.as_f64()? as f32;
+    Some([top.max(0.0), right.max(0.0), bottom.max(0.0), left.max(0.0)])
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_vibrate(ms: u32) {
+    if let Some(win) = web_sys::window() {
+        let nav = win.navigator();
+        if let Ok(val) = js_sys::Reflect::get(&nav, &wasm_bindgen::JsValue::from_str("vibrate")) {
+            if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val) {
+                let _ = func.call1(&nav, &wasm_bindgen::JsValue::from_f64(ms as f64));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn web_vibrate(_ms: u32) {}
+
 #[derive(Clone, Debug, Default)]
 pub struct LaunchArgs {
     pub autostart_match: bool,
@@ -119,12 +151,22 @@ pub struct ArenaWorld {
     pub cursor: [f32; 2],
     pub active_touches: HashMap<u64, [f32; 2]>,
     pub touch_buttons: Vec<TouchButton>,
+    /// Free Fire style left stick capture zone from the last Fight HUD frame.
+    pub touch_stick_zone: Option<motor_gpu::UiRect>,
+    pub stick_touch_id: Option<u64>,
+    pub stick_origin: [f32; 2],
+    /// Stick direction in -1..1 (x right, y down).
+    pub stick_vec: [f32; 2],
     pub touch_jump_pulse: bool,
     pub touch_attack_pulse: bool,
+    /// Countdown for Free Fire-style hold-to-jab auto-fire on the ATK button.
+    touch_atk_repeat: f32,
     pub touch_dodge_pulse: bool,
     pub touch_special_pulse: bool,
     pub touch_grab_pulse: bool,
     pub touch_slide_pulse: bool,
+    /// CSS safe-area insets [top, right, bottom, left] from the web probe (logical px).
+    pub safe_inset: [f32; 4],
     pub hit_regions: Vec<HitRegion>,
     pub ui_list: UiList,
     pub sound: SoundEngine,
@@ -243,12 +285,18 @@ impl ArenaWorld {
             cursor: [0.0, 0.0],
             active_touches: HashMap::new(),
             touch_buttons: Vec::new(),
+            touch_stick_zone: None,
+            stick_touch_id: None,
+            stick_origin: [0.0, 0.0],
+            stick_vec: [0.0, 0.0],
             touch_jump_pulse: false,
             touch_attack_pulse: false,
+            touch_atk_repeat: 0.0,
             touch_dodge_pulse: false,
             touch_special_pulse: false,
             touch_grab_pulse: false,
             touch_slide_pulse: false,
+            safe_inset: [0.0; 4],
             hit_regions: Vec::new(),
             ui_list: UiList::new(),
             sound: SoundEngine::new(),
@@ -382,6 +430,10 @@ impl ArenaWorld {
             Screen::Intro
         };
         self.show_controls = false;
+        // Mobile / PWA: battle HUD on by default (Free Fire style). Desktop can toggle off.
+        self.show_touch_pad = true;
+        self.stick_touch_id = None;
+        self.stick_vec = [0.0, 0.0];
         self.camera.snap_fight();
         self.accum = 0.0;
         self.last_intro_stage = -1;
@@ -421,18 +473,23 @@ impl ArenaWorld {
             }
         };
 
+        let stick_x = self.stick_vec[0];
+        let stick_y = self.stick_vec[1];
+        // Free Fire / COD: move stick is locomotion (and smash aim). JUMP/DROP buttons
+        // own vertical actions — don't let stick Y fake jump_held / crouch.
+        let stick_vert = !self.show_touch_pad;
         let left1 = self.held_keys.contains(&KeyCode::KeyA)
-            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowLeft))
-            || self.is_touch_held(TouchControl::Left);
+            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowLeft));
         let right1 = self.held_keys.contains(&KeyCode::KeyD)
-            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowRight))
-            || self.is_touch_held(TouchControl::Right);
+            || (p1_alt && self.held_keys.contains(&KeyCode::ArrowRight));
         let down1 = self.held_keys.contains(&KeyCode::KeyS)
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowDown))
-            || self.is_touch_held(TouchControl::Down);
+            || self.is_touch_held(TouchControl::Down)
+            || (stick_vert && stick_y > 0.48);
         let up1 = self.held_keys.contains(&KeyCode::KeyW)
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowUp))
-            || self.is_touch_held(TouchControl::Jump);
+            || self.is_touch_held(TouchControl::Jump)
+            || (stick_vert && stick_y < -0.55);
         let atk1 = self.just_pressed_keys.contains(&KeyCode::KeyQ)
             || (p1_alt
                 && (self.just_pressed_keys.contains(&KeyCode::KeyK)
@@ -453,14 +510,22 @@ impl ArenaWorld {
         let dodge1 = self.just_pressed_keys.contains(&KeyCode::KeyE)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ShiftRight))
             || self.touch_dodge_pulse;
-        // Shift / RUN = sprint. Control / SLIDE = slide (ground) or dive with S/DROP (air).
+        // Shift / RUN = sprint. Pegged stick also auto-sprints (Free Fire).
+        let stick_mag = (stick_x * stick_x + stick_y * stick_y).sqrt();
         let sprint1 = self.held_keys.contains(&KeyCode::ShiftLeft)
-            || self.is_touch_held(TouchControl::Sprint);
+            || self.is_touch_held(TouchControl::Sprint)
+            || (self.show_touch_pad && stick_mag > 0.88);
         let slide1 = self.just_pressed_keys.contains(&KeyCode::ControlLeft)
             || (p1_alt && self.just_pressed_keys.contains(&KeyCode::ControlRight))
             || self.touch_slide_pulse;
+        let kbd_x = (right1 as i8 - left1 as i8) as f32;
+        let move_x = if stick_x.abs() > 0.18 {
+            stick_x.clamp(-1.0, 1.0)
+        } else {
+            kbd_x
+        };
         let k1 = Input {
-            move_x: (right1 as i8 - left1 as i8) as f32,
+            move_x,
             up: up1,
             jump: jump1,
             jump_held: up1,
@@ -522,7 +587,11 @@ impl ArenaWorld {
         if !self.show_touch_pad {
             return false;
         }
-        for pos in self.active_touches.values() {
+        for (id, pos) in &self.active_touches {
+            // Stick finger is reserved for locomotion — ignore it on action buttons.
+            if self.stick_touch_id == Some(*id) {
+                continue;
+            }
             for b in &self.touch_buttons {
                 if b.control == ctrl && b.rect.contains(pos[0], pos[1]) {
                     return true;
@@ -530,6 +599,91 @@ impl ArenaWorld {
             }
         }
         false
+    }
+
+    /// Free Fire dynamic stick: first contact in the left zone becomes the origin.
+    fn try_capture_stick(&mut self, id: u64, x: f32, y: f32) -> bool {
+        if !self.show_touch_pad || self.stick_touch_id.is_some() {
+            return false;
+        }
+        let Some(zone) = self.touch_stick_zone else {
+            return false;
+        };
+        if !zone.contains(x, y) {
+            return false;
+        }
+        self.stick_touch_id = Some(id);
+        self.stick_origin = [x, y];
+        self.stick_vec = [0.0, 0.0];
+        true
+    }
+
+    fn sync_stick_from_touches(&mut self) {
+        let Some(id) = self.stick_touch_id else {
+            self.stick_vec = [0.0, 0.0];
+            return;
+        };
+        let Some(pos) = self.active_touches.get(&id).copied() else {
+            self.stick_touch_id = None;
+            self.stick_vec = [0.0, 0.0];
+            return;
+        };
+        let dx = pos[0] - self.stick_origin[0];
+        let dy = pos[1] - self.stick_origin[1];
+        let radius = self
+            .touch_stick_zone
+            .map(|z| z.w.min(z.h) * 0.42)
+            .unwrap_or(70.0)
+            .max(40.0);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 8.0 {
+            self.stick_vec = [0.0, 0.0];
+        } else {
+            let scale = (len / radius).min(1.0) / len;
+            self.stick_vec = [dx * scale, dy * scale];
+        }
+    }
+
+    fn release_stick(&mut self, id: u64) {
+        if self.stick_touch_id == Some(id) {
+            self.stick_touch_id = None;
+            self.stick_vec = [0.0, 0.0];
+        }
+    }
+
+    /// Hold ATK = jab auto-fire; stick+hold still charges smash via `attack_held`.
+    fn tick_touch_attack_autofire(&mut self, dt: f32) {
+        if !self.show_touch_pad || !self.is_touch_held(TouchControl::Attack) {
+            self.touch_atk_repeat = 0.0;
+            return;
+        }
+        if self.touch_atk_repeat <= 0.0 {
+            // Click already pulsed this press; schedule the next jab edge.
+            self.touch_atk_repeat = 0.14;
+            return;
+        }
+        self.touch_atk_repeat -= dt;
+        if self.touch_atk_repeat <= 0.0 {
+            self.touch_attack_pulse = true;
+            self.touch_atk_repeat = 0.14;
+        }
+    }
+
+    fn refresh_safe_insets(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(inset) = read_web_safe_insets() {
+                self.safe_inset = inset;
+            }
+        }
+    }
+
+    fn touch_points_for_ui(&self) -> Vec<[f32; 2]> {
+        self.active_touches
+            .iter()
+            .filter(|(id, _)| self.stick_touch_id != Some(**id))
+            .map(|(_, p)| *p)
+            .collect()
     }
 
     pub fn step_frame(
@@ -558,6 +712,17 @@ impl ArenaWorld {
 
         // Keyboard + gamepad shortcuts on screens.
         self.handle_menu_keys(engine, device, queue);
+        self.refresh_safe_insets();
+        self.sync_stick_from_touches();
+        // Keep the battle HUD up on phone / PWA fight screens.
+        if matches!(self.screen, Screen::Fight | Screen::Intro)
+            && (cfg!(target_arch = "wasm32") || width.min(height) <= 960)
+        {
+            self.show_touch_pad = true;
+        }
+        if self.screen == Screen::Fight {
+            self.tick_touch_attack_autofire(dt);
+        }
 
         if self.ko_banner_timer > 0.0 {
             self.ko_banner_timer = (self.ko_banner_timer - dt).max(0.0);
@@ -880,12 +1045,14 @@ impl ArenaWorld {
                                         self.camera.add_trauma(0.68);
                                         self.camera.add_impact_zoom(0.48);
                                         self.sound.play_lethal_hit();
+                                        web_vibrate(40);
                                     } else {
                                         self.camera.add_trauma(if *heavy { 0.42 } else { 0.16 });
                                         if *charge >= 0.45 {
                                             self.camera.add_impact_zoom(0.24);
                                         }
                                         self.sound.play_hit(*heavy, *meteor);
+                                        web_vibrate(if *heavy { 28 } else { 12 });
                                     }
                                     let (text, color, big) = if *meteor {
                                         (
@@ -966,6 +1133,7 @@ impl ArenaWorld {
                                 CombatEvent::Ko { victim, killer, .. } => {
                                     self.camera.add_trauma(0.85);
                                     self.sound.play_ko();
+                                    web_vibrate(55);
                                     if self.mode == MatchMode::Training {
                                         self.fighters[*victim].stocks = self.stock_count.max(1);
                                         if *victim == 1 {
@@ -1027,6 +1195,7 @@ impl ArenaWorld {
                             ],
                             [self.fighters[0].is_alive(), self.fighters[1].is_alive()],
                             dt,
+                            self.show_touch_pad,
                         );
                     }
                 }
@@ -1076,10 +1245,16 @@ impl ArenaWorld {
         let frame = self.camera.frame_view(width, height, self.time, dt);
 
         // Build UI overlay for this frame.
+        let touch_points = self.touch_points_for_ui();
         let model = UiModel {
             screen: self.screen,
             show_controls: self.show_controls,
             show_touch_pad: self.show_touch_pad,
+            touch_stick_vec: self.stick_vec,
+            touch_stick_origin: self.stick_origin,
+            touch_stick_active: self.stick_touch_id.is_some(),
+            touch_points: &touch_points,
+            safe_inset: self.safe_inset,
             muted: self.sound.is_muted(),
             width: width.max(1) as f32,
             height: height.max(1) as f32,
@@ -1119,6 +1294,7 @@ impl ArenaWorld {
         );
         self.hit_regions = out.regions;
         self.touch_buttons = out.touch_buttons;
+        self.touch_stick_zone = out.touch_stick;
         engine.set_ui(device, queue, &mut self.ui_list);
 
         frame
@@ -1375,10 +1551,7 @@ impl ArenaWorld {
                     TouchControl::Special => self.touch_special_pulse = true,
                     TouchControl::Grab => self.touch_grab_pulse = true,
                     TouchControl::Slide => self.touch_slide_pulse = true,
-                    TouchControl::Left
-                    | TouchControl::Right
-                    | TouchControl::Down
-                    | TouchControl::Sprint => {}
+                    TouchControl::Down | TouchControl::Sprint => {}
                 }
                 return;
             }
@@ -1840,13 +2013,19 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                     match touch.phase {
                         TouchPhase::Started => {
                             self.pointer.on_touch_start(w.time);
+                            w.sound.unlock();
                             w.active_touches.insert(touch.id, [x, y]);
-                            w.handle_pointer_click(x, y, &mut s.engine, &s.device, &s.queue);
+                            if w.try_capture_stick(touch.id, x, y) {
+                                // Stick owns this finger — do not treat as a UI tap.
+                            } else {
+                                w.handle_pointer_click(x, y, &mut s.engine, &s.device, &s.queue);
+                            }
                         }
                         TouchPhase::Moved => {
                             w.active_touches.insert(touch.id, [x, y]);
                         }
                         TouchPhase::Ended | TouchPhase::Cancelled => {
+                            w.release_stick(touch.id);
                             w.active_touches.remove(&touch.id);
                         }
                     }

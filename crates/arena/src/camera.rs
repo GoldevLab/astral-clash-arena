@@ -82,7 +82,14 @@ impl CameraRig {
     /// Tracks both fighters cleanly, zooming out when apart and closing in during brawls.
     /// `v1`/`v2` bias the frame ahead of launches so the camera is already looking where
     /// the fight is going.
-    pub fn update_fight(&mut self, pos: [Vec3; 2], vel: [Vec3; 2], alive: [bool; 2], dt: f32) {
+    pub fn update_fight(
+        &mut self,
+        pos: [Vec3; 2],
+        vel: [Vec3; 2],
+        alive: [bool; 2],
+        dt: f32,
+        top_hud: bool,
+    ) {
         let lead = |p: Vec3, v: Vec3| {
             p + Vec3::new(
                 (v.x * 0.14).clamp(-2.8, 2.8),
@@ -107,7 +114,9 @@ impl CameraRig {
         };
 
         let mid_x = ((min_x + max_x) * 0.5).clamp(-6.5, 6.5);
-        let mid_y = (((min_y + max_y) * 0.5) + 0.95).clamp(0.8, 5.2);
+        // With top damage pods, bias the look down so fighters sit under the HUD band.
+        let hud_bias = if top_hud { 0.42 } else { 0.0 };
+        let mid_y = (((min_y + max_y) * 0.5) + 0.95 - hud_bias).clamp(0.55, 5.2);
         let span_x = (max_x - min_x).max(3.4);
         let span_y = (max_y - min_y).max(2.2);
 
@@ -115,7 +124,8 @@ impl CameraRig {
         if self.impact_zoom < 0.002 {
             self.impact_zoom = 0.0;
         }
-        let base_dist = (span_x * 1.18 + span_y * 1.35 + 4.8).clamp(8.2, 18.5);
+        let hud_zoom = if top_hud { 0.85 } else { 0.0 };
+        let base_dist = (span_x * 1.18 + span_y * 1.35 + 4.8 + hud_zoom).clamp(8.2, 18.5);
         let dist = (base_dist * (1.0 - self.impact_zoom * 0.24)).clamp(6.8, 18.5);
         let target_look = Vec3::new(mid_x * 0.85, mid_y, 0.0);
         let target_eye = target_look + Vec3::new(0.0, 0.85 + (dist - 8.2).max(0.0) * 0.10, dist);

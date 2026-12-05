@@ -808,9 +808,7 @@ impl Fighter {
         let root = Mat4::from_translation(Vec3::Y * lift)
             * Mat4::from_scale(Vec3::splat(scale))
             * rig.facing_fix();
-        avatar
-            .skeleton
-            .world_matrices(&locals, root, &mut world);
+        avatar.skeleton.world_matrices(&locals, root, &mut world);
         Self::lowest_support_y_from(avatar, &world).unwrap_or(0.02)
     }
 
@@ -1392,8 +1390,7 @@ impl Fighter {
                         self.body.velocity.y = self.body.velocity.y.min(-DIVE_SPEED);
                         self.body.velocity.x *= 0.92;
                         if (self.fx_tick % 4) == 0 {
-                            self.burst_dust =
-                                Some((self.body.position + Vec3::Y * 0.3, 0.0, 4));
+                            self.burst_dust = Some((self.body.position + Vec3::Y * 0.3, 0.0, 4));
                         }
                     }
                     MoveKind::SpecialN => {
@@ -2276,15 +2273,10 @@ impl Fighter {
                         self.burst_ring = Some(self.body.position + Vec3::Y * 0.6);
                         self.burst_dust = Some((self.body.position, dir, 10));
                         self.sfx_tech = true;
-                    } else if !in_stun
-                        && !in_attack
-                        && !in_ledge
-                        && self.ledge_cooldown <= 0.0
-                        && {
-                            let rise = ledge_top - self.body.position.y;
-                            rise > 0.05 && rise <= 1.35
-                        }
-                    {
+                    } else if !in_stun && !in_attack && !in_ledge && self.ledge_cooldown <= 0.0 && {
+                        let rise = ledge_top - self.body.position.y;
+                        rise > 0.05 && rise <= 1.35
+                    } {
                         let edge_x = self.body.position.x + dir * SOLID_HALF_WIDTH;
                         self.grab_ledge(edge_x, dir, ledge_top);
                     }
@@ -2799,20 +2791,19 @@ impl Fighter {
     fn animate(&mut self, avatar: &Avatar, clips: &Clips, dt: f32) {
         let crouch_cap = self.spec.walk_speed * CROUCH_MOVE_SCALE;
         let rate = if self.crouching && self.body.grounded {
-            if matches!(self.action, Action::Walk | Action::WalkToRun { .. } | Action::Run) {
+            if matches!(
+                self.action,
+                Action::Walk | Action::WalkToRun { .. } | Action::Run
+            ) {
                 (self.body.velocity.x.abs() / crouch_cap.max(0.1)).clamp(0.55, 1.1)
             } else {
                 1.0
             }
         } else {
             match self.action {
-                Action::Walk => {
-                    (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5)
-                }
+                Action::Walk => (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.5, 1.5),
                 Action::WalkToRun { .. } => 1.05,
-                Action::Run => {
-                    (self.body.velocity.x.abs() / self.spec.run_speed).clamp(0.7, 1.4)
-                }
+                Action::Run => (self.body.velocity.x.abs() / self.spec.run_speed).clamp(0.7, 1.4),
                 Action::Tumble { .. } => 1.35,
                 _ => 1.0,
             }
@@ -2833,7 +2824,10 @@ impl Fighter {
             };
             clip.sample(progress * clip.duration(), &mut target);
         } else if self.holding_timer > 0.0 {
-            clips.grab.sample((clips.grab.duration() * 0.55).min(clips.grab.duration()), &mut target);
+            clips.grab.sample(
+                (clips.grab.duration() * 0.55).min(clips.grab.duration()),
+                &mut target,
+            );
             Self::apply_grab_hold(&mut target, self.anim_time, self.pummel_anim);
         } else if self.shielding {
             // Hold the Mixamo block pose while the shield is up.
@@ -2841,8 +2835,10 @@ impl Fighter {
         } else if self.crouching && self.body.grounded {
             // Always prefer the crouch clips while holding down on the ground —
             // do not require Idle/Walk so a leftover action cannot skip the squat.
-            if matches!(self.action, Action::Walk | Action::WalkToRun { .. } | Action::Run)
-                && self.body.velocity.x.abs() > 0.18
+            if matches!(
+                self.action,
+                Action::Walk | Action::WalkToRun { .. } | Action::Run
+            ) && self.body.velocity.x.abs() > 0.18
             {
                 clips.crouch_walk.sample(self.anim_time, &mut target);
             } else {
@@ -3187,7 +3183,8 @@ impl Fighter {
         let caps = match kind {
             MoveKind::Jab => {
                 let arm = self.bone_world(avatar, HumanBone::RightUpperArm, Vec3::Y * 1.25);
-                let hand = self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 1.2 + dir * 0.55);
+                let hand =
+                    self.bone_world(avatar, HumanBone::RightHand, Vec3::Y * 1.2 + dir * 0.55);
                 let fist = hand + dir * 0.42 + Vec3::Y * 0.04;
                 [
                     Some(Capsule {
@@ -3348,8 +3345,7 @@ impl Fighter {
             MoveKind::SpecialS => {
                 // Foot kick aligned with dash_atk / Capoeira forward kick.
                 let knee = self.bone_world(avatar, HumanBone::RightLowerLeg, Vec3::Y * 0.85);
-                let foot =
-                    self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 1.0 + dir * 0.8);
+                let foot = self.bone_world(avatar, HumanBone::RightFoot, Vec3::Y * 1.0 + dir * 0.8);
                 [
                     Some(Capsule {
                         a: knee,
@@ -5146,14 +5142,7 @@ mod tests {
         f.action = Action::Idle;
         f.posed = false;
         for _ in 0..8 {
-            f.step(
-                &avatar,
-                &clips,
-                &stage,
-                Input::default(),
-                STEP,
-                true,
-            );
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
         assert!(f.body.grounded);
         if let Some(low) = Fighter::lowest_support_y_from(&avatar, &f.world) {
@@ -5180,14 +5169,7 @@ mod tests {
         f.action = Action::Idle;
         f.posed = false;
         for _ in 0..8 {
-            f.step(
-                &avatar,
-                &clips,
-                &stage,
-                Input::default(),
-                STEP,
-                true,
-            );
+            f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
         if let Some(low) = Fighter::lowest_support_y_from(&avatar, &f.world) {
             let target = f.body.position.y + f.sole_clearance;
@@ -5286,7 +5268,13 @@ mod tests {
             STEP,
             true,
         );
-        assert!(matches!(f.action, Action::Attack { kind: MoveKind::Jab, .. }));
+        assert!(matches!(
+            f.action,
+            Action::Attack {
+                kind: MoveKind::Jab,
+                ..
+            }
+        ));
         let data = MoveKind::Jab.data();
         // Advance into the middle of the active window.
         let target = data.startup + data.active * 0.5;
@@ -5591,7 +5579,10 @@ mod tests {
         }
         assert!(f.body.grounded, "should stay grounded while crouching");
         assert!(f.crouching, "holding S/down must set crouching");
-        assert!(matches!(f.action, Action::Idle | Action::Walk | Action::Run));
+        assert!(matches!(
+            f.action,
+            Action::Idle | Action::Walk | Action::Run
+        ));
     }
 
     #[test]

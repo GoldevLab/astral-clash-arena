@@ -120,8 +120,7 @@ fn presses_survive_render_frames_without_a_sim_step() {
     let mut engine = pollster::block_on(Engine::new(&device, WIDTH, HEIGHT, TARGET_FORMAT, &scene))
         .expect("engine builds");
     let mut progress = |_: f32, _: &str| {};
-    let assets = pollster::block_on(load_all_assets(&mut progress))
-        .expect("load all arena assets");
+    let assets = pollster::block_on(load_all_assets(&mut progress)).expect("load all arena assets");
     let mut world =
         ArenaWorld::build(&mut engine, &device, &queue, stage, assets).expect("build arena world");
     world.mode = MatchMode::Training;
@@ -164,8 +163,7 @@ fn render_all_arena_screens() {
     let mut engine = pollster::block_on(Engine::new(&device, WIDTH, HEIGHT, TARGET_FORMAT, &scene))
         .expect("engine builds");
     let mut progress = |_: f32, _: &str| {};
-    let assets = pollster::block_on(load_all_assets(&mut progress))
-        .expect("load all arena assets");
+    let assets = pollster::block_on(load_all_assets(&mut progress)).expect("load all arena assets");
     let mut world =
         ArenaWorld::build(&mut engine, &device, &queue, stage, assets).expect("build arena world");
     assert!(world.specs.len() >= 4);
@@ -282,6 +280,10 @@ fn render_all_arena_screens() {
         engine.render(&device, &queue, &frame, &view);
     }
     assert_eq!(world.touch_buttons.len(), 8);
+    assert!(
+        world.touch_stick_zone.is_some(),
+        "Free Fire move stick must be laid out with the battle HUD"
+    );
     save_png(&device, &queue, &tex, &out_dir.join("arena_touch.png"));
     world.show_touch_pad = false;
 

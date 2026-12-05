@@ -69,8 +69,6 @@ pub struct HitRegion {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchControl {
-    Left,
-    Right,
     Jump,
     Down,
     Attack,
@@ -102,12 +100,22 @@ pub struct FloatingPopup {
 pub struct UiFrameOutput {
     pub regions: Vec<HitRegion>,
     pub touch_buttons: Vec<TouchButton>,
+    /// Left-side Free Fire style move stick (dynamic origin).
+    pub touch_stick: Option<UiRect>,
 }
 
 pub struct UiModel<'a> {
     pub screen: Screen,
     pub show_controls: bool,
     pub show_touch_pad: bool,
+    /// Stick knob offset in -1..1 for drawing the Free Fire joystick tip.
+    pub touch_stick_vec: [f32; 2],
+    pub touch_stick_origin: [f32; 2],
+    pub touch_stick_active: bool,
+    /// Non-stick finger positions for pressed HUD feedback.
+    pub touch_points: &'a [[f32; 2]],
+    /// CSS safe-area insets [top, right, bottom, left] in logical pixels.
+    pub safe_inset: [f32; 4],
     pub muted: bool,
     pub width: f32,
     pub height: f32,
@@ -358,7 +366,90 @@ fn title_rule(list: &mut UiList, x: f32, y: f32, w: f32, col: [f32; 4], t: f32, 
 }
 
 fn scale_ui(w: f32, h: f32) -> f32 {
-    (h / 720.0).min(w / 1280.0).clamp(0.55, 1.45)
+    let classic = (h / 720.0).min(w / 1280.0);
+    let short = w.min(h);
+    // Keep phone UIs readable; short-side floor beats the ultra-small classic scale
+    // that width/1280 produces on portrait handsets.
+    let phone_floor = (short / 390.0) * 0.62;
+    let mut s = classic.max(phone_floor);
+    // Landscape phones / browser chrome: shrink so pause / victory fit the short axis.
+    if h < 420.0 {
+        s = s.min(h / 640.0);
+    }
+    s.clamp(0.48, 1.45)
+}
+
+/// Viewport chrome for responsive HUD placement (notch, home bar, phone vs desk).
+#[derive(Clone, Copy)]
+struct LayoutChrome {
+    inset_top: f32,
+    inset_bottom: f32,
+    inset_left: f32,
+    inset_right: f32,
+    phone: bool,
+    landscape: bool,
+    narrow: bool,
+    short: bool,
+}
+
+fn layout_chrome(w: f32, h: f32, s: f32, safe: [f32; 4]) -> LayoutChrome {
+    let landscape = w > h * 1.12;
+    let phone = short_side_is_phone(w, h);
+    let narrow = w < 740.0;
+    let short = h < 520.0;
+    // Heuristic safe areas, then max with real CSS env() insets from the web probe.
+    let inset_top = if phone {
+        if landscape {
+            (12.0 * s).max(10.0)
+        } else {
+            (32.0 * s).max(24.0)
+        }
+    } else {
+        (10.0 * s).max(8.0)
+    }
+    .max(safe[0]);
+    let inset_bottom = if phone {
+        if landscape {
+            (12.0 * s).max(8.0)
+        } else {
+            (20.0 * s).max(14.0)
+        }
+    } else {
+        (12.0 * s).max(8.0)
+    }
+    .max(safe[2]);
+    let side_l = if phone && landscape {
+        (34.0 * s).max(24.0)
+    } else if phone {
+        (12.0 * s).max(8.0)
+    } else {
+        (14.0 * s).max(10.0)
+    }
+    .max(safe[3]);
+    let side_r = if phone && landscape {
+        (34.0 * s).max(24.0)
+    } else if phone {
+        (12.0 * s).max(8.0)
+    } else {
+        (14.0 * s).max(10.0)
+    }
+    .max(safe[1]);
+    LayoutChrome {
+        inset_top,
+        inset_bottom,
+        inset_left: side_l,
+        inset_right: side_r,
+        phone,
+        landscape,
+        narrow,
+        short,
+    }
+}
+
+fn short_side_is_phone(w: f32, h: f32) -> bool {
+    let short = w.min(h);
+    let long = w.max(h);
+    short <= 500.0 || (long <= 960.0 && short <= 480.0)
 }
 
 fn hovered(r: UiRect, cursor: [f32; 2]) -> bool {
@@ -395,7 +486,16 @@ fn button(
         r.w + bloom * 2.0,
         r.h + bloom * 2.0,
         BTN_R + 4.0,
-        with_alpha(accent, if over { 0.32 } else if primary { 0.18 } else { 0.09 }),
+        with_alpha(
+            accent,
+            if over {
+                0.32
+            } else if primary {
+                0.18
+            } else {
+                0.09
+            },
+        ),
         0.0,
         [0.0; 4],
     );
@@ -416,7 +516,12 @@ fn button(
         if over {
             (
                 mix_rgb(
-                    [accent[0] * 0.55 + 0.22, accent[1] * 0.48 + 0.24, accent[2] * 0.40 + 0.30, 0.82],
+                    [
+                        accent[0] * 0.55 + 0.22,
+                        accent[1] * 0.48 + 0.24,
+                        accent[2] * 0.40 + 0.30,
+                        0.82,
+                    ],
                     WHITE,
                     0.08,
                 ),
@@ -446,17 +551,9 @@ fn button(
             )
         }
     } else if over {
-        (
-            [0.20, 0.30, 0.46, 0.72],
-            [0.06, 0.10, 0.20, 0.84],
-            0.95,
-        )
+        ([0.20, 0.30, 0.46, 0.72], [0.06, 0.10, 0.20, 0.84], 0.95)
     } else {
-        (
-            [0.12, 0.18, 0.30, 0.40],
-            PANEL_DARK,
-            0.42,
-        )
+        ([0.12, 0.18, 0.30, 0.40], PANEL_DARK, 0.42)
     };
 
     list.gradient_rect(
@@ -515,7 +612,16 @@ fn button(
         r.y + r.h - 2.4,
         (r.w - 24.0).max(0.0),
         1.4,
-        with_alpha(accent, if over { 0.82 } else if primary { 0.42 } else { 0.20 }),
+        with_alpha(
+            accent,
+            if over {
+                0.82
+            } else if primary {
+                0.42
+            } else {
+                0.20
+            },
+        ),
     );
 
     if primary || over {
@@ -562,15 +668,24 @@ fn glass_touch(
     label: &str,
     accent: [f32; 4],
     s: f32,
+    pressed: bool,
 ) -> UiRect {
-    let r = UiRect::new(x, y, size, size);
+    // Hit target stays full size; only the draw rect punches in when pressed.
+    let hit = UiRect::new(x, y, size, size);
+    let draw = if pressed { size * 0.92 } else { size };
+    let dx = x + (size - draw) * 0.5;
+    let dy = y + (size - draw) * 0.5;
+    let r = UiRect::new(dx, dy, draw, draw);
+    let glow_a = if pressed { 0.34 } else { 0.18 };
+    let fill_a = if pressed { 0.72 } else { 0.55 };
+    let border_a = if pressed { 1.0 } else { 0.72 };
     list.rounded_rect(
         r.x - 3.0 * s,
         r.y - 3.0 * s,
         r.w + 6.0 * s,
         r.h + 6.0 * s,
         12.0,
-        with_alpha(accent, 0.18),
+        with_alpha(accent, glow_a),
         0.0,
         [0.0; 4],
     );
@@ -580,10 +695,10 @@ fn glass_touch(
         r.w,
         r.h,
         10.0,
-        [0.12, 0.18, 0.30, 0.55],
+        [0.12, 0.18, 0.30, fill_a],
         [0.03, 0.05, 0.10, 0.78],
-        1.6,
-        with_alpha(accent, 0.72),
+        if pressed { 2.2 } else { 1.6 },
+        with_alpha(accent, border_a),
     );
     list.rounded_rect(
         r.x + 4.0 * s,
@@ -591,7 +706,7 @@ fn glass_touch(
         (r.w - 8.0 * s).max(0.0),
         r.h * 0.38,
         8.0,
-        [1.0, 1.0, 1.0, 0.10],
+        [1.0, 1.0, 1.0, if pressed { 0.18 } else { 0.10 }],
         0.0,
         [0.0; 4],
     );
@@ -601,8 +716,8 @@ fn glass_touch(
         r.y + 3.0 * s,
         r.w - 6.0 * s,
         r.h - 6.0 * s,
-        with_alpha(accent, 0.7),
-        (size * 0.22).clamp(6.0, 12.0),
+        with_alpha(accent, if pressed { 0.95 } else { 0.7 }),
+        (draw * 0.22).clamp(6.0, 12.0),
         1.4 * s,
     );
     let font_sz = if label.len() > 4 { 13.5 * s } else { 16.5 * s };
@@ -611,11 +726,11 @@ fn glass_touch(
         r.y + (r.h - font_sz * 1.05) * 0.5,
         font_sz,
         WHITE,
-        with_alpha(accent, 0.55),
+        with_alpha(accent, if pressed { 0.85 } else { 0.55 }),
         Align::Center,
         label,
     );
-    r
+    hit
 }
 
 fn percent_color(pct: f32) -> [f32; 4] {
@@ -649,6 +764,7 @@ pub fn build_ui(
     list.clear();
     let mut regions = Vec::new();
     let mut touch_buttons = Vec::new();
+    let mut touch_stick = None;
     let s = scale_ui(model.width, model.height);
 
     if model.show_controls {
@@ -658,9 +774,25 @@ pub fn build_ui(
             Screen::Title => draw_title(model, s, list, &mut regions),
             Screen::Select => draw_select(model, s, measure, list, &mut regions),
             Screen::Intro => draw_intro(model, s, list),
-            Screen::Fight => draw_fight(model, s, measure, list, &mut regions, &mut touch_buttons),
+            Screen::Fight => draw_fight(
+                model,
+                s,
+                measure,
+                list,
+                &mut regions,
+                &mut touch_buttons,
+                &mut touch_stick,
+            ),
             Screen::Pause => {
-                draw_fight(model, s, measure, list, &mut Vec::new(), &mut Vec::new());
+                draw_fight(
+                    model,
+                    s,
+                    measure,
+                    list,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut None,
+                );
                 draw_pause(model, s, list, &mut regions);
             }
             Screen::Victory => draw_victory(model, s, list, &mut regions),
@@ -668,21 +800,25 @@ pub fn build_ui(
     }
 
     if let Some((msg, col, timer)) = model.status_toast {
+        let chrome = layout_chrome(model.width, model.height, s, model.safe_inset);
         let alpha = (timer * 2.5).clamp(0.0, 1.0);
-        let tw = (measure(14.5 * s, msg) + 42.0 * s).clamp(240.0 * s, model.width - 28.0);
+        let tw = (measure(14.5 * s, msg) + 42.0 * s).clamp(
+            200.0 * s,
+            model.width - chrome.inset_left - chrome.inset_right,
+        );
         let tx = (model.width - tw) * 0.5;
         let ty = if model.screen == Screen::Fight {
-            if model.mode == MatchMode::Training {
-                if model.width < 620.0 {
-                    120.0 * s
-                } else {
+            let base = chrome.inset_top
+                + if model.show_touch_pad || chrome.phone {
+                    150.0 * s
+                } else if model.mode == MatchMode::Training {
                     88.0 * s
-                }
-            } else {
-                60.0 * s
-            }
+                } else {
+                    56.0 * s
+                };
+            base
         } else {
-            16.0 * s
+            chrome.inset_top.max(16.0 * s)
         };
         list.rounded_rect(
             tx - 3.0 * s,
@@ -726,15 +862,18 @@ pub fn build_ui(
     UiFrameOutput {
         regions,
         touch_buttons,
+        touch_stick,
     }
 }
 
 fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
     let w = model.width;
     let h = model.height;
-    let pad_x = (w * 0.055).max(28.0);
-    let card_w = (460.0 * s).min(w - pad_x * 2.0);
-    let top_y = (h * 0.11).max(28.0);
+    let chrome = layout_chrome(w, h, s, model.safe_inset);
+    let pad_x = (w * 0.055).max(chrome.inset_left.max(16.0));
+    let card_w = (460.0 * s).min(w - pad_x - chrome.inset_right);
+    let top_y = (h * 0.10).max(chrome.inset_top + 8.0);
+    let title_px = if chrome.narrow { 52.0 * s } else { 68.0 * s };
     let t = model.time;
 
     // Full-bleed vignette so the live 3D stage reads as an arena backdrop.
@@ -804,7 +943,7 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         list,
         pad_x,
         top_y + 4.0 * s,
-        68.0 * s,
+        title_px,
         WHITE,
         [0.0, 0.05, 0.18, 1.0],
         Align::Left,
@@ -813,8 +952,8 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     arcade_text(
         list,
         pad_x,
-        top_y + 66.0 * s,
-        68.0 * s,
+        top_y + title_px * 0.95,
+        title_px,
         GOLD,
         [0.22, 0.05, 0.0, 1.0],
         Align::Left,
@@ -823,33 +962,42 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     arcade_text(
         list,
         pad_x,
-        top_y + 128.0 * s,
-        30.0 * s,
+        top_y + title_px * 1.88,
+        if chrome.narrow { 22.0 * s } else { 30.0 * s },
         P1_COL,
         [0.0, 0.0, 0.0, 0.95],
         Align::Left,
         "ARENA",
     );
+    let rule_y = top_y + title_px * 2.42;
     title_rule(
         list,
         pad_x,
-        top_y + 166.0 * s,
+        rule_y,
         (card_w * 0.78).min(300.0 * s),
         GOLD,
         t,
         s,
     );
 
-    let title_sub = format!(
-        "{}  ·  {} STOCKS  ·  {} ARENAS",
-        model.stage.kind.name().to_uppercase(),
-        model.stock_count,
-        StageKind::COUNT
-    );
+    let title_sub = if chrome.narrow {
+        format!(
+            "{} · {} STOCKS",
+            model.stage.kind.short_label().to_uppercase(),
+            model.stock_count
+        )
+    } else {
+        format!(
+            "{}  ·  {} STOCKS  ·  {} ARENAS",
+            model.stage.kind.name().to_uppercase(),
+            model.stock_count,
+            StageKind::COUNT
+        )
+    };
     list.text_shadow(
         pad_x,
-        top_y + 178.0 * s,
-        15.0 * s,
+        rule_y + 12.0 * s,
+        if chrome.narrow { 13.0 * s } else { 15.0 * s },
         MUTED,
         SHADOW,
         Align::Left,
@@ -857,10 +1005,10 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     );
 
     let bx = pad_x;
-    let bw = card_w;
-    let bh = 58.0 * s;
-    let gap = 11.0 * s;
-    let mut by = top_y + 214.0 * s;
+    let bw = card_w.min(w - pad_x - chrome.inset_right);
+    let bh = if chrome.short { 48.0 * s } else { 58.0 * s };
+    let gap = if chrome.short { 8.0 * s } else { 11.0 * s };
+    let mut by = rule_y + 36.0 * s;
 
     button(
         list,
@@ -915,14 +1063,14 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     );
 
     // Bottom match tip strip
-    let tip_w = (560.0 * s).min(w - 28.0);
-    let tip_msg = if w < 540.0 {
+    let tip_w = (560.0 * s).min(w - chrome.inset_left - chrome.inset_right);
+    let tip_msg = if chrome.narrow {
         "ASTRAL CLASH ARENA"
     } else {
         "ASTRAL CLASH  ·  WEBGPU ARENA FIGHTER"
     };
     let tip_x = w * 0.5 - tip_w * 0.5;
-    let tip_y = h - 48.0 * s;
+    let tip_y = h - chrome.inset_bottom - 34.0 * s;
     list.rounded_rect(
         tip_x - 3.0 * s,
         tip_y - 3.0 * s,
@@ -957,7 +1105,7 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     list.text(
         w * 0.5,
         tip_y + 8.0 * s,
-        if w < 540.0 { 11.5 * s } else { 13.0 * s },
+        if chrome.narrow { 11.5 * s } else { 13.0 * s },
         MUTED,
         Align::Center,
         tip_msg,
@@ -1019,11 +1167,16 @@ fn draw_select(
 ) {
     let w = model.width;
     let h = model.height;
-    let m = 20.0 * s;
-    let narrow = w < 740.0;
+    let chrome = layout_chrome(w, h, s, model.safe_inset);
+    let m = chrome.inset_left.max(16.0 * s);
+    let narrow = chrome.narrow;
 
     // Top bar (2-row responsive on narrow mobile screens so controls never overlap the title)
-    let header_h = if narrow { 108.0 * s } else { 72.0 * s };
+    let header_h = if narrow {
+        chrome.inset_top + 92.0 * s
+    } else {
+        chrome.inset_top + 56.0 * s
+    };
     list.gradient_rect(
         0.0,
         0.0,
@@ -1042,12 +1195,13 @@ fn draw_select(
         2.0 * s,
         with_alpha(P1_COL, 0.45 + pulse(model.time, 2.0) * 0.25),
     );
+    let head_y = chrome.inset_top.max(10.0 * s);
     button(
         list,
         regions,
         model.cursor,
         model.time,
-        UiRect::new(m, 14.0 * s, 106.0 * s, 38.0 * s),
+        UiRect::new(m, head_y, 106.0 * s, 38.0 * s),
         "BACK",
         15.0 * s,
         false,
@@ -1057,12 +1211,12 @@ fn draw_select(
     arcade_text(
         list,
         m + 122.0 * s,
-        16.0 * s,
-        if narrow { 26.0 * s } else { 32.0 * s },
+        head_y + 2.0 * s,
+        if narrow { 24.0 * s } else { 32.0 * s },
         WHITE,
         [0.0, 0.0, 0.0, 0.92],
         Align::Left,
-        "SELECT FIGHTER",
+        if narrow { "SELECT" } else { "SELECT FIGHTER" },
     );
 
     let mode_label = match model.mode {
@@ -1098,7 +1252,11 @@ fn draw_select(
     } else {
         format!("STOCKS: {}", model.stock_count)
     };
-    let mode_y = if narrow { 58.0 * s } else { 16.0 * s };
+    let mode_y = if narrow {
+        head_y + 44.0 * s
+    } else {
+        head_y + 2.0 * s
+    };
     if narrow {
         let gap_top = 6.0 * s;
         let usable = w - m * 2.0;
@@ -1264,14 +1422,43 @@ fn draw_select(
         }
     }
 
-    // Roster Cards centered in upper half
+    // Bottom panel sizes first so the roster can shrink instead of overlapping them.
+    let fight_h = if chrome.short {
+        48.0 * s
+    } else if narrow {
+        56.0 * s
+    } else {
+        68.0 * s
+    };
+    let panel_h = if chrome.short {
+        150.0 * s
+    } else if narrow {
+        210.0 * s
+    } else {
+        224.0 * s
+    };
+    let panel_y = if narrow {
+        h - panel_h - fight_h - chrome.inset_bottom - 12.0 * s
+    } else {
+        h - 252.0 * s - chrome.inset_bottom * 0.35
+    };
+
+    // Roster Cards centered in upper half (shrink hard on short landscape so panels fit).
     let count = model.specs.len();
     let gap = if narrow { 10.0 * s } else { 16.0 * s };
-    let card_w = (158.0 * s).min((w - m * 2.0 - (count as f32 - 1.0) * gap) / count.max(1) as f32);
-    let card_h = if narrow { 156.0 * s } else { 188.0 * s };
+    let card_w = (158.0 * s)
+        .min((w - m - chrome.inset_right - (count as f32 - 1.0) * gap) / count.max(1) as f32);
+    let grid_y = header_h + if chrome.short { 8.0 * s } else { 16.0 * s };
+    let ideal_h = if chrome.short {
+        96.0 * s
+    } else if narrow {
+        148.0 * s
+    } else {
+        188.0 * s
+    };
+    let card_h = ideal_h.min((panel_y - grid_y - 12.0 * s).max(64.0 * s));
     let total_w = count as f32 * card_w + (count.saturating_sub(1) as f32) * gap;
     let start_x = (w - total_w) * 0.5;
-    let grid_y = header_h + 16.0 * s;
 
     for (i, spec) in model.specs.iter().enumerate() {
         let cx = start_x + i as f32 * (card_w + gap);
@@ -1335,7 +1522,13 @@ fn draw_select(
             1.5 * s,
         );
 
-        let p_size = (card_w - 16.0 * s).min(if narrow { 92.0 * s } else { 118.0 * s });
+        let p_size = (card_w - 16.0 * s).min(if chrome.short {
+            (card_h - 36.0 * s).max(36.0 * s)
+        } else if narrow {
+            92.0 * s
+        } else {
+            118.0 * s
+        });
         let px = cx + (card_w - p_size) * 0.5;
         let py = grid_y + 8.0 * s;
         if let Some(&tex) = model.portraits.get(i) {
@@ -1351,16 +1544,24 @@ fn draw_select(
                 [1.0; 4],
             );
         }
-        list.text_shadow(
-            cx + card_w * 0.5,
-            py + p_size + 6.0 * s,
-            if narrow { 15.0 * s } else { 18.0 * s },
-            WHITE,
-            SHADOW,
-            Align::Center,
-            &spec.name,
-        );
-        if !narrow {
+        if py + p_size + 18.0 * s < grid_y + card_h {
+            list.text_shadow(
+                cx + card_w * 0.5,
+                py + p_size + 4.0 * s,
+                if chrome.short {
+                    12.0 * s
+                } else if narrow {
+                    15.0 * s
+                } else {
+                    18.0 * s
+                },
+                WHITE,
+                SHADOW,
+                Align::Center,
+                &spec.name,
+            );
+        }
+        if !narrow && !chrome.short {
             list.text(
                 cx + card_w * 0.5,
                 py + p_size + 28.0 * s,
@@ -1458,13 +1659,6 @@ fn draw_select(
     }
 
     // Bottom P1 & P2 preview panels + Fight button
-    let fight_h = if narrow { 56.0 * s } else { 68.0 * s };
-    let panel_h = if narrow { 226.0 * s } else { 224.0 * s };
-    let panel_y = if narrow {
-        h - panel_h - fight_h - 32.0 * s
-    } else {
-        h - 252.0 * s
-    };
     let panel_w = if narrow {
         (w - m * 3.0) * 0.5
     } else {
@@ -1645,7 +1839,11 @@ fn draw_select(
 
     // Center / bottom match start CTA.
     let (fx, fy, fw) = if narrow {
-        (m, h - fight_h - 16.0 * s, w - m * 2.0)
+        (
+            m,
+            h - fight_h - chrome.inset_bottom.max(10.0 * s),
+            (w - m - chrome.inset_right).max(120.0),
+        )
     } else {
         let fw = (w - m * 4.0 - panel_w * 2.0).clamp(180.0 * s, 280.0 * s);
         ((w - fw) * 0.5, panel_y + (panel_h - fight_h) * 0.5, fw)
@@ -1667,10 +1865,15 @@ fn draw_select(
 fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
     let w = model.width;
     let h = model.height;
+    let chrome = layout_chrome(w, h, s, model.safe_inset);
     let t = model.intro_elapsed;
 
     // Cinematic letterbox for the match callout.
-    let bar_h = 58.0 * s;
+    let bar_h = if chrome.short {
+        chrome.inset_top.max(36.0 * s)
+    } else {
+        (58.0 * s).max(chrome.inset_top)
+    };
     list.rect(0.0, 0.0, w, bar_h, [0.0, 0.0, 0.0, 0.9]);
     list.rect(0.0, h - bar_h, w, bar_h, [0.0, 0.0, 0.0, 0.9]);
     list.rect(0.0, bar_h - 2.0 * s, w, 2.0 * s, with_alpha(GOLD, 0.55));
@@ -1678,11 +1881,15 @@ fn draw_intro(model: &UiModel<'_>, s: f32, list: &mut UiList) {
 
     if t < 1.55 {
         let slide = (1.0 - (t / 0.35).min(1.0)).powi(3);
-        let card_w = (310.0 * s).min(w * 0.38);
-        let card_h = 96.0 * s;
+        let card_w = if chrome.narrow {
+            ((w - chrome.inset_left - chrome.inset_right - 16.0 * s) * 0.48).min(220.0 * s)
+        } else {
+            (310.0 * s).min(w * 0.38)
+        };
+        let card_h = if chrome.short { 72.0 * s } else { 96.0 * s };
         let y = h * 0.5 - card_h * 0.5;
-        let left_x = (w * 0.24 - card_w * 0.5).max(10.0) - slide * 280.0 * s;
-        let right_x = (w * 0.76 - card_w * 0.5).min(w - card_w - 10.0) + slide * 280.0 * s;
+        let left_x = chrome.inset_left.max(10.0) - slide * 280.0 * s;
+        let right_x = (w - chrome.inset_right - card_w).min(w - card_w - 10.0) + slide * 280.0 * s;
 
         for (slot, x, col, pick) in [
             (0, left_x, P1_COL, model.p1_pick),
@@ -1778,9 +1985,13 @@ fn draw_fight(
     list: &mut UiList,
     regions: &mut Vec<HitRegion>,
     touch_buttons: &mut Vec<TouchButton>,
+    touch_stick: &mut Option<UiRect>,
 ) {
     let w = model.width;
     let h = model.height;
+    let chrome = layout_chrome(w, h, s, model.safe_inset);
+    // Free Fire style: keep the bottom clear for the stick when the touch HUD is up.
+    let pods_on_top = model.show_touch_pad || chrome.phone;
 
     // 1. Top center match timer + Pause + Touch toggle.
     let (clock_str, clock_col) = if model.mode == MatchMode::Training {
@@ -1806,21 +2017,25 @@ fn draw_fight(
     } else {
         with_alpha([0.55, 0.72, 1.0, 1.0], 0.55)
     };
+    let bar_y = chrome.inset_top;
+    let clock_w = if chrome.narrow { 120.0 * s } else { 144.0 * s };
     arena_panel(
         list,
-        w * 0.5 - 72.0 * s,
-        10.0 * s,
-        144.0 * s,
-        42.0 * s,
+        w * 0.5 - clock_w * 0.5,
+        bar_y,
+        clock_w,
+        40.0 * s,
         clock_border,
         s,
     );
     arcade_text(
         list,
         w * 0.5,
-        16.0 * s,
+        bar_y + 6.0 * s,
         if model.sudden_death || model.mode == MatchMode::Training {
-            20.0 * s
+            18.0 * s
+        } else if chrome.narrow {
+            22.0 * s
         } else {
             26.0 * s
         },
@@ -1836,15 +2051,18 @@ fn draw_fight(
                 "LAST: {:.1}%  ·  BEST COMBO: {} HITS",
                 model.training_last_hit, model.training_max_combo
             )
+        } else if chrome.narrow {
+            "PRACTICE  ·  HOLD ATK TO CHARGE".to_string()
         } else {
             "PRACTICE  ·  HOLD ATK: CHARGE SMASH  ·  T RESET".to_string()
         };
-        let pill_y = if w < 620.0 { 90.0 * s } else { 58.0 * s };
-        let max_pw = if w < 620.0 {
-            w - 32.0 * s
-        } else {
-            w - 140.0 * s
-        };
+        let pill_y = bar_y
+            + if chrome.narrow || pods_on_top {
+                88.0 * s
+            } else {
+                48.0 * s
+            };
+        let max_pw = w - chrome.inset_left - chrome.inset_right - 8.0 * s;
         let pill_w = (measure(12.0 * s, &info) + 28.0 * s).min(max_pw);
         list.gradient_rect(
             w * 0.5 - pill_w * 0.5,
@@ -1867,22 +2085,28 @@ fn draw_fight(
         );
     }
 
+    let pause_w = if chrome.narrow { 84.0 * s } else { 96.0 * s };
     button(
         list,
         regions,
         model.cursor,
         model.time,
-        UiRect::new(16.0 * s, 14.0 * s, 96.0 * s, 34.0 * s),
+        UiRect::new(chrome.inset_left, bar_y + 2.0 * s, pause_w, 34.0 * s),
         "PAUSE",
         13.0 * s,
         false,
         MUTED,
         UiAction::TogglePause,
     );
-    let sfx_rect = if w < 620.0 {
-        UiRect::new(16.0 * s, 54.0 * s, 96.0 * s, 30.0 * s)
+    let sfx_rect = if chrome.narrow {
+        UiRect::new(chrome.inset_left, bar_y + 40.0 * s, pause_w, 28.0 * s)
     } else {
-        UiRect::new(120.0 * s, 14.0 * s, 102.0 * s, 34.0 * s)
+        UiRect::new(
+            chrome.inset_left + pause_w + 8.0 * s,
+            bar_y + 2.0 * s,
+            102.0 * s,
+            34.0 * s,
+        )
     };
     button(
         list,
@@ -1898,15 +2122,35 @@ fn draw_fight(
     );
     if model.mode == MatchMode::Training {
         let dmg_label = format!("DMG: {:.0}%", model.training_dummy_pct);
-        let (reset_rect, dmg_rect) = if w < 620.0 {
+        let (reset_rect, dmg_rect) = if chrome.narrow {
             (
-                UiRect::new(w - 196.0 * s, 54.0 * s, 74.0 * s, 30.0 * s),
-                UiRect::new(w - 116.0 * s, 54.0 * s, 100.0 * s, 30.0 * s),
+                UiRect::new(
+                    w - chrome.inset_right - 178.0 * s,
+                    bar_y + 40.0 * s,
+                    70.0 * s,
+                    28.0 * s,
+                ),
+                UiRect::new(
+                    w - chrome.inset_right - 102.0 * s,
+                    bar_y + 40.0 * s,
+                    102.0 * s,
+                    28.0 * s,
+                ),
             )
         } else {
             (
-                UiRect::new(w - 328.0 * s, 14.0 * s, 82.0 * s, 34.0 * s),
-                UiRect::new(w - 238.0 * s, 14.0 * s, 96.0 * s, 34.0 * s),
+                UiRect::new(
+                    w - chrome.inset_right - 320.0 * s,
+                    bar_y + 2.0 * s,
+                    82.0 * s,
+                    34.0 * s,
+                ),
+                UiRect::new(
+                    w - chrome.inset_right - 230.0 * s,
+                    bar_y + 2.0 * s,
+                    96.0 * s,
+                    34.0 * s,
+                ),
             )
         };
         button(
@@ -1934,12 +2178,18 @@ fn draw_fight(
             UiAction::TrainingCycleDummyPct,
         );
     }
+    let touch_w = if chrome.narrow { 100.0 * s } else { 118.0 * s };
     button(
         list,
         regions,
         model.cursor,
         model.time,
-        UiRect::new(w - 134.0 * s, 14.0 * s, 118.0 * s, 34.0 * s),
+        UiRect::new(
+            w - chrome.inset_right - touch_w,
+            bar_y + 2.0 * s,
+            touch_w,
+            34.0 * s,
+        ),
         if model.show_touch_pad {
             "TOUCH ON"
         } else {
@@ -1965,8 +2215,21 @@ fn draw_fight(
         let head = f.body.position + Vec3::Y * 1.1;
         if let Some([sx, sy]) = project_to_screen(model.frame, w, h, head) {
             if sx < 24.0 || sx > w - 24.0 || sy < 24.0 || sy > h - 24.0 {
-                let bx = sx.clamp(38.0 * s, w - 38.0 * s);
-                let by = sy.clamp(68.0 * s, h - 140.0 * s);
+                let top_pad = if pods_on_top {
+                    chrome.inset_top + 160.0 * s
+                } else {
+                    chrome.inset_top + 68.0 * s
+                };
+                let bot_pad = if model.show_touch_pad {
+                    h - chrome.inset_bottom - 170.0 * s
+                } else {
+                    h - chrome.inset_bottom - 120.0 * s
+                };
+                let bx = sx.clamp(
+                    chrome.inset_left + 28.0 * s,
+                    w - chrome.inset_right - 28.0 * s,
+                );
+                let by = sy.clamp(top_pad, bot_pad.max(top_pad + 24.0));
                 let danger = f.percent >= 90.0 && ((model.time * 10.0) as i32 % 2 == 0);
                 let ring_col = if danger { [1.0, 0.28, 0.25, 1.0] } else { col };
                 list.rounded_rect(
@@ -2021,10 +2284,21 @@ fn draw_fight(
         }
     }
 
-    // 3. Bottom P1 & P2 arena HUD pods.
-    let card_w = (310.0 * s).min(w * 0.44);
-    let card_h = 96.0 * s;
-    let bot_y = h - card_h - 14.0 * s;
+    // 3. P1 & P2 damage pods — top corners on mobile/touch so the stick keeps the bottom.
+    let (card_w, card_h, pod_y) = if pods_on_top {
+        let cw = if chrome.landscape {
+            (210.0 * s).min(w * 0.34)
+        } else {
+            (200.0 * s).min((w - chrome.inset_left - chrome.inset_right) * 0.46)
+        };
+        let ch = if chrome.landscape { 64.0 * s } else { 72.0 * s };
+        let py = chrome.inset_top + if chrome.narrow { 76.0 * s } else { 52.0 * s };
+        (cw, ch, py)
+    } else {
+        let cw = (310.0 * s).min(w * 0.44);
+        let ch = 96.0 * s;
+        (cw, ch, h - ch - chrome.inset_bottom)
+    };
 
     for idx in 0..2 {
         let f = &model.fighters[idx];
@@ -2034,7 +2308,13 @@ fn draw_fight(
             model.p2_pick
         };
         let col = if idx == 0 { P1_COL } else { P2_COL };
-        let cx = if idx == 0 {
+        let cx = if pods_on_top {
+            if idx == 0 {
+                chrome.inset_left
+            } else {
+                w - chrome.inset_right - card_w
+            }
+        } else if idx == 0 {
             w * 0.28 - card_w * 0.5
         } else {
             w * 0.72 - card_w * 0.5
@@ -2051,7 +2331,7 @@ fn draw_fight(
             0.0
         };
         let rx = cx + shake_x;
-        let ry = bot_y + shake_y;
+        let ry = pod_y + shake_y;
 
         let danger = f.percent >= 100.0;
         let border = if danger {
@@ -2063,13 +2343,17 @@ fn draw_fight(
         };
         arena_panel(list, rx, ry, card_w, card_h, border, s);
 
-        // Portrait with hard lane frame.
+        let portrait = if pods_on_top {
+            (card_h - 16.0 * s).clamp(40.0 * s, 56.0 * s)
+        } else {
+            72.0 * s
+        };
         if let Some(&tex) = model.portraits.get(pick) {
             list.image(
-                rx + 10.0 * s,
-                ry + 12.0 * s,
-                72.0 * s,
-                72.0 * s,
+                rx + 8.0 * s,
+                ry + (card_h - portrait) * 0.5,
+                portrait,
+                portrait,
                 4.0,
                 2.0,
                 col,
@@ -2078,7 +2362,7 @@ fn draw_fight(
             );
         }
 
-        let name_x = rx + 94.0 * s;
+        let name_x = rx + portrait + 14.0 * s;
         let role = if idx == 0 {
             "P1"
         } else {
@@ -2090,32 +2374,38 @@ fn draw_fight(
         };
         list.text_shadow(
             name_x,
-            ry + 10.0 * s,
-            14.0 * s,
+            ry + 8.0 * s,
+            if pods_on_top { 12.0 * s } else { 14.0 * s },
             col,
             SHADOW,
             Align::Left,
             role,
         );
-        list.text_shadow(
-            name_x + 42.0 * s,
-            ry + 10.0 * s,
-            15.0 * s,
-            WHITE,
-            SHADOW,
-            Align::Left,
-            &f.spec.name.to_uppercase(),
-        );
+        if !pods_on_top || card_w > 170.0 * s {
+            list.text_shadow(
+                name_x + 36.0 * s,
+                ry + 8.0 * s,
+                if pods_on_top { 13.0 * s } else { 15.0 * s },
+                WHITE,
+                SHADOW,
+                Align::Left,
+                &f.spec.name.to_uppercase(),
+            );
+        }
 
         // Stock chips
         if model.mode == MatchMode::Training {
             list.text(
                 name_x,
-                ry + 36.0 * s,
-                12.0 * s,
+                ry + if pods_on_top { 28.0 * s } else { 36.0 * s },
+                11.0 * s,
                 MUTED,
                 Align::Left,
-                "FREE PRACTICE",
+                if pods_on_top {
+                    "PRACTICE"
+                } else {
+                    "FREE PRACTICE"
+                },
             );
         } else {
             let max_orbs = if model.sudden_death {
@@ -2123,11 +2413,19 @@ fn draw_fight(
             } else {
                 model.stock_count.max(f.stocks).max(1)
             };
-            let orb_step = if max_orbs > 3 { 17.0 * s } else { 20.0 * s };
-            let orb_sz = if max_orbs > 3 { 12.0 * s } else { 14.0 * s };
+            let orb_step = if max_orbs > 3 || pods_on_top {
+                15.0 * s
+            } else {
+                20.0 * s
+            };
+            let orb_sz = if max_orbs > 3 || pods_on_top {
+                11.0 * s
+            } else {
+                14.0 * s
+            };
             for orb in 0..max_orbs {
                 let ox = name_x + orb as f32 * orb_step;
-                let oy = ry + 34.0 * s;
+                let oy = ry + if pods_on_top { 28.0 * s } else { 34.0 * s };
                 if orb < f.stocks {
                     list.rounded_rect(
                         ox - 1.5 * s,
@@ -2165,10 +2463,10 @@ fn draw_fight(
         // Shield meter under stocks when holding or recovering.
         let shield = f.shield_fraction();
         if f.is_shielding() || shield < 0.98 {
-            let bar_w = 86.0 * s;
+            let bar_w = if pods_on_top { 64.0 * s } else { 86.0 * s };
             let bar_h = 5.0 * s;
             let bx = name_x;
-            let by = ry + 54.0 * s;
+            let by = ry + if pods_on_top { 46.0 * s } else { 54.0 * s };
             list.rect(bx, by, bar_w, bar_h, [0.08, 0.12, 0.2, 0.85]);
             let fill = bar_w * shield.clamp(0.0, 1.0);
             let sh_col = if shield < 0.28 {
@@ -2179,11 +2477,17 @@ fn draw_fight(
             list.rect(bx, by, fill, bar_h, sh_col);
         }
 
-        // Big Smash-style damage readout — the star of the HUD.
+        // Smash-style damage readout.
         let pct = f.percent.round() as u32;
         let pct_str = format!("{pct}%");
         let pct_col = percent_color(f.percent);
-        let pct_sz = if f.percent >= 120.0 {
+        let pct_sz = if pods_on_top {
+            if f.percent >= 100.0 {
+                34.0 * s
+            } else {
+                30.0 * s
+            }
+        } else if f.percent >= 120.0 {
             54.0 * s
         } else if f.percent >= 80.0 {
             50.0 * s
@@ -2192,8 +2496,8 @@ fn draw_fight(
         };
         arcade_text(
             list,
-            rx + card_w - 12.0 * s,
-            ry + 24.0 * s,
+            rx + card_w - 10.0 * s,
+            ry + if pods_on_top { 18.0 * s } else { 24.0 * s },
             pct_sz,
             pct_col,
             [0.0, 0.0, 0.0, 0.92],
@@ -2208,14 +2512,20 @@ fn draw_fight(
             } else {
                 format!("{} HIT COMBO", f.combo_hits)
             };
-            let bw = (measure(13.0 * s, &combo_txt) + 28.0 * s).max(128.0 * s);
+            let bw = (measure(12.0 * s, &combo_txt) + 24.0 * s)
+                .max(110.0 * s)
+                .min(card_w);
             let bx = rx + (card_w - bw) * 0.5;
-            let by = ry - 30.0 * s;
-            arena_panel(list, bx, by, bw, 24.0 * s, with_alpha(GOLD, 0.9), s);
+            let by = if pods_on_top {
+                ry + card_h + 4.0 * s
+            } else {
+                ry - 30.0 * s
+            };
+            arena_panel(list, bx, by, bw, 22.0 * s, with_alpha(GOLD, 0.9), s);
             list.text_shadow(
                 bx + bw * 0.5,
                 by + 4.0 * s,
-                13.0 * s,
+                12.0 * s,
                 GOLD,
                 SHADOW,
                 Align::Center,
@@ -2242,7 +2552,13 @@ fn draw_fight(
             [0.0; 4],
         );
         list.rect(0.0, by, w, 2.5 * s, with_alpha(GOLD, 0.85 * alpha));
-        list.rect(0.0, by + 3.0 * s, w, 1.2 * s, with_alpha(MAGENTA, 0.45 * alpha));
+        list.rect(
+            0.0,
+            by + 3.0 * s,
+            w,
+            1.2 * s,
+            with_alpha(MAGENTA, 0.45 * alpha),
+        );
         list.rect(
             0.0,
             by + bh - 2.5 * s,
@@ -2271,81 +2587,181 @@ fn draw_fight(
         );
     }
 
-    // 5. Optional Touch Pad for mobile/tablet PWA users
+    // 5. Free Fire / COD Mobile HUD: left move stick + right action cluster.
     if model.show_touch_pad {
-        let bsize = 58.0 * s;
-        let pad = 16.0 * s;
-        let gap = 14.0 * s;
-        // Action buttons sit in three columns against the right edge.
-        let col = |i: f32| w - pad - bsize * (3.0 - i) - gap * (2.0 - i);
-        let hud_right_edge = w * 0.70 + card_w * 0.5;
-        let pad_left_edge = col(0.0);
-        let bottom = if pad_left_edge < hud_right_edge + 12.0 * s {
-            bot_y - bsize - 40.0 * s
-        } else {
-            h - 122.0 * s
-        };
-        let mut add_t = |x: f32, y: f32, label: &str, col: [f32; 4], control: TouchControl| {
-            let r = glass_touch(list, x, y, bsize, label, col, s);
-            touch_buttons.push(TouchButton { rect: r, control });
-        };
-        add_t(pad, bottom - bsize * 0.5, "<", P1_COL, TouchControl::Left);
-        add_t(
-            pad + bsize + 12.0 * s,
-            bottom - bsize * 0.5,
-            ">",
-            P1_COL,
-            TouchControl::Right,
-        );
-        let run_row = bottom - bsize * 1.55;
-        add_t(pad, run_row, "RUN", [0.45, 0.85, 1.0, 1.0], TouchControl::Sprint);
-        add_t(
-            pad + bsize + 12.0 * s,
-            run_row,
-            "SLIDE",
-            [1.0, 0.72, 0.35, 1.0],
-            TouchControl::Slide,
-        );
-        let top_row = bottom - bsize - 10.0 * s;
-        let bottom_row = bottom + 6.0 * s;
-        add_t(
-            col(0.0),
-            top_row,
-            "GRAB",
-            [0.55, 0.95, 0.72, 1.0],
-            TouchControl::Grab,
-        );
-        add_t(col(0.0), bottom_row, "DROP", MUTED, TouchControl::Down);
-        add_t(
-            col(1.0),
-            top_row,
-            "GUARD",
-            [0.35, 0.92, 1.0, 1.0],
-            TouchControl::Dodge,
-        );
-        add_t(
-            col(1.0),
-            bottom_row,
-            "SPEC",
-            [1.0, 0.45, 0.6, 1.0],
-            TouchControl::Special,
-        );
-        add_t(col(2.0), top_row, "JUMP", P1_COL, TouchControl::Jump);
-        add_t(col(2.0), bottom_row, "ATK", GOLD, TouchControl::Attack);
+        draw_mobile_battle_hud(model, s, chrome, list, touch_buttons, touch_stick);
     }
+}
+
+/// Virtual joystick (left) + thumb action ring (right), Free Fire / COD Mobile layout.
+fn draw_mobile_battle_hud(
+    model: &UiModel<'_>,
+    s: f32,
+    chrome: LayoutChrome,
+    list: &mut UiList,
+    touch_buttons: &mut Vec<TouchButton>,
+    touch_stick: &mut Option<UiRect>,
+) {
+    let w = model.width;
+    let h = model.height;
+    let short = w.min(h);
+    // Landscape phones get a flatter stick so the action cluster still fits.
+    let stick_d = if chrome.landscape {
+        (h * 0.52).clamp(110.0 * s, 150.0 * s)
+    } else {
+        (short * 0.36).clamp(130.0 * s, 200.0 * s)
+    };
+    let pad_l = chrome.inset_left.max(8.0);
+    let pad_r = chrome.inset_right.max(8.0);
+    let pad_b = chrome.inset_bottom.max(8.0);
+    let zone_w = (stick_d + pad_l).min(w * 0.44);
+    let zone_h = (stick_d + pad_b * 0.35).min(h * if chrome.landscape { 0.58 } else { 0.40 });
+    let stick_zone = UiRect::new(0.0, h - zone_h, zone_w, zone_h);
+    *touch_stick = Some(stick_zone);
+
+    // Stick visual: translucent ring + live knob (dynamic origin while held).
+    let base_cx = if model.touch_stick_active {
+        model.touch_stick_origin[0]
+    } else {
+        stick_zone.x + stick_zone.w * 0.52
+    };
+    let base_cy = if model.touch_stick_active {
+        model.touch_stick_origin[1]
+    } else {
+        stick_zone.y + stick_zone.h * 0.52
+    };
+    let ring = stick_d * 0.40;
+    let ring_alpha = if model.touch_stick_active { 0.42 } else { 0.28 };
+    list.rounded_rect(
+        base_cx - ring,
+        base_cy - ring,
+        ring * 2.0,
+        ring * 2.0,
+        ring,
+        [0.08, 0.14, 0.22, ring_alpha],
+        2.0 * s,
+        with_alpha(P1_COL, 0.55),
+    );
+    list.rounded_rect(
+        base_cx - ring * 0.92,
+        base_cy - ring * 0.92,
+        ring * 1.84,
+        ring * 1.84,
+        ring * 0.92,
+        [0.02, 0.04, 0.08, 0.18],
+        0.0,
+        [0.0; 4],
+    );
+    let knob_r = stick_d * 0.13;
+    let knob_x = base_cx + model.touch_stick_vec[0] * ring * 0.72;
+    let knob_y = base_cy + model.touch_stick_vec[1] * ring * 0.72;
+    list.rounded_rect(
+        knob_x - knob_r,
+        knob_y - knob_r,
+        knob_r * 2.0,
+        knob_r * 2.0,
+        knob_r,
+        [0.35, 0.85, 1.0, 0.55],
+        1.5 * s,
+        [1.0, 1.0, 1.0, 0.75],
+    );
+
+    // Right action cluster — WCAG-ish 44px+ targets, tighter in landscape.
+    let atk = if chrome.landscape {
+        (h * 0.28).clamp(56.0 * s, 78.0 * s)
+    } else {
+        (short * 0.15).clamp(64.0 * s, 92.0 * s)
+    };
+    let mid = atk * 0.70;
+    let sm = atk * 0.56;
+    let gap = if chrome.landscape {
+        (7.0 * s).max(6.0)
+    } else {
+        (10.0 * s).max(8.0)
+    };
+    let atk_x = w - pad_r - atk;
+    let atk_y = h - pad_b - atk;
+
+    let mut add = |x: f32, y: f32, size: f32, label: &str, col: [f32; 4], control: TouchControl| {
+        let hit = UiRect::new(x, y, size, size);
+        let pressed = model.touch_points.iter().any(|p| hit.contains(p[0], p[1]));
+        let r = glass_touch(list, x, y, size, label, col, s, pressed);
+        touch_buttons.push(TouchButton { rect: r, control });
+    };
+
+    add(atk_x, atk_y, atk, "ATK", GOLD, TouchControl::Attack);
+    let jump_x = atk_x + (atk - mid) * 0.5;
+    let jump_y = atk_y - mid - gap;
+    add(jump_x, jump_y, mid, "JUMP", P1_COL, TouchControl::Jump);
+    let drop_x = atk_x - sm - gap;
+    let drop_y = atk_y + (atk - sm) * 0.62;
+    add(drop_x, drop_y, sm, "DROP", MUTED, TouchControl::Down);
+    let guard_x = drop_x;
+    let guard_y = drop_y - sm - gap;
+    add(
+        guard_x,
+        guard_y,
+        sm,
+        "GUARD",
+        [0.35, 0.92, 1.0, 1.0],
+        TouchControl::Dodge,
+    );
+    add(
+        guard_x - sm - gap,
+        guard_y,
+        sm,
+        "SPEC",
+        [1.0, 0.45, 0.6, 1.0],
+        TouchControl::Special,
+    );
+    add(
+        jump_x + (mid - sm) * 0.5,
+        jump_y - sm - gap,
+        sm,
+        "GRAB",
+        [0.55, 0.95, 0.72, 1.0],
+        TouchControl::Grab,
+    );
+    let run_s = sm * 0.92;
+    let run_x = (stick_zone.x + stick_zone.w + gap)
+        .max(pad_l)
+        .min((w * 0.48 - run_s).max(pad_l));
+    let run_y = h - pad_b - run_s;
+    add(
+        run_x,
+        run_y,
+        run_s,
+        "RUN",
+        [0.45, 0.85, 1.0, 1.0],
+        TouchControl::Sprint,
+    );
+    add(
+        run_x,
+        run_y - run_s - gap,
+        run_s,
+        "SLIDE",
+        [1.0, 0.72, 0.35, 1.0],
+        TouchControl::Slide,
+    );
 }
 
 fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
     let w = model.width;
     let h = model.height;
+    let chrome = layout_chrome(w, h, s, model.safe_inset);
     list.rect(0.0, 0.0, w, h, [0.0, 0.01, 0.03, 0.78]);
-    // Letterbox for pause drama.
-    list.rect(0.0, 0.0, w, 36.0 * s, [0.0, 0.0, 0.0, 0.88]);
-    list.rect(0.0, h - 36.0 * s, w, 36.0 * s, [0.0, 0.0, 0.0, 0.88]);
-    let mw = 380.0 * s;
-    let mh = 460.0 * s;
+    let letter = (28.0 * s).min(chrome.inset_top.max(16.0));
+    list.rect(0.0, 0.0, w, letter, [0.0, 0.0, 0.0, 0.88]);
+    list.rect(0.0, h - letter, w, letter, [0.0, 0.0, 0.0, 0.88]);
+    let mw = (380.0 * s).min(w - chrome.inset_left - chrome.inset_right);
+    let actions = 6usize;
+    let btn_h = if chrome.short { 40.0 * s } else { 48.0 * s };
+    let gap = if chrome.short { 8.0 * s } else { 10.0 * s };
+    let head = if chrome.short { 64.0 * s } else { 88.0 * s };
+    let needed = head + actions as f32 * btn_h + (actions as f32 - 1.0) * gap + 28.0 * s;
+    let mh = needed.min(h - chrome.inset_top - chrome.inset_bottom - 8.0);
     let mx = (w - mw) * 0.5;
-    let my = (h - mh) * 0.5;
+    let my = ((h - mh) * 0.5).max(chrome.inset_top);
     arena_panel(
         list,
         mx,
@@ -2358,8 +2774,8 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     arcade_text(
         list,
         w * 0.5,
-        my + 18.0 * s,
-        42.0 * s,
+        my + 14.0 * s,
+        if chrome.short { 32.0 * s } else { 42.0 * s },
         GOLD,
         [0.0, 0.0, 0.0, 0.95],
         Align::Center,
@@ -2368,7 +2784,7 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     title_rule(
         list,
         mx + 48.0 * s,
-        my + 62.0 * s,
+        my + if chrome.short { 46.0 * s } else { 62.0 * s },
         mw - 96.0 * s,
         P1_COL,
         model.time,
@@ -2377,12 +2793,8 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
 
     let bw = mw - 56.0 * s;
     let bx = mx + 28.0 * s;
-    let mut by = my + 88.0 * s;
-    let sound_label = if model.muted {
-        "SOUND OFF"
-    } else {
-        "SOUND ON"
-    };
+    let mut by = my + head;
+    let sound_label = if model.muted { "SOUND OFF" } else { "SOUND ON" };
     for (label, primary, action) in [
         ("RESUME", true, UiAction::Resume),
         ("REMATCH", false, UiAction::RestartMatch),
@@ -2391,44 +2803,56 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         ("CONTROLS", false, UiAction::ToggleControls),
         ("MAIN MENU", false, UiAction::BackToTitle),
     ] {
+        if by + btn_h > my + mh - 10.0 * s {
+            break;
+        }
         button(
             list,
             regions,
             model.cursor,
             model.time,
-            UiRect::new(bx, by, bw, 48.0 * s),
+            UiRect::new(bx, by, bw, btn_h),
             label,
-            17.0 * s,
+            if chrome.short { 15.0 * s } else { 17.0 * s },
             primary,
             GOLD,
             action,
         );
-        by += 58.0 * s;
+        by += btn_h + gap;
     }
 }
 
 fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
     let w = model.width;
     let h = model.height;
+    let chrome = layout_chrome(w, h, s, model.safe_inset);
     let winner_idx = model.winner.unwrap_or(0);
     let win_col = if winner_idx == 0 { P1_COL } else { P2_COL };
     let win_spec = &model.fighters[winner_idx].spec;
 
-    list.rect(0.0, 0.0, w, 28.0 * s, [0.0, 0.0, 0.0, 0.85]);
+    list.rect(
+        0.0,
+        0.0,
+        w,
+        chrome.inset_top.max(20.0 * s),
+        [0.0, 0.0, 0.0, 0.85],
+    );
+    let banner_y = chrome.inset_top.max(12.0 * s);
+    let banner_h = if chrome.short { 72.0 * s } else { 100.0 * s };
     arena_panel(
         list,
-        w * 0.05,
-        20.0 * s,
-        w * 0.90,
-        100.0 * s,
+        chrome.inset_left,
+        banner_y,
+        w - chrome.inset_left - chrome.inset_right,
+        banner_h,
         with_alpha(win_col, 0.5 + pulse(model.time, 3.0) * 0.45),
         s,
     );
     arcade_text(
         list,
         w * 0.5,
-        28.0 * s,
-        24.0 * s,
+        banner_y + 8.0 * s,
+        if chrome.narrow { 18.0 * s } else { 24.0 * s },
         win_col,
         [0.0, 0.0, 0.0, 0.95],
         Align::Center,
@@ -2443,47 +2867,54 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
     arcade_text(
         list,
         w * 0.5,
-        54.0 * s,
-        52.0 * s,
+        banner_y + if chrome.short { 30.0 * s } else { 36.0 * s },
+        if chrome.short { 36.0 * s } else { 52.0 * s },
         GOLD,
         [0.18, 0.05, 0.0, 1.0],
         Align::Center,
         &win_spec.name.to_uppercase(),
     );
-    energy_slash(
-        list,
-        w * 0.5 - 100.0 * s,
-        100.0 * s,
-        200.0 * s,
-        22.0 * s,
-        win_col,
-        s,
-    );
-    title_rule(
-        list,
-        w * 0.5 - 90.0 * s,
-        108.0 * s,
-        180.0 * s,
-        GOLD,
-        model.time,
-        s,
-    );
+    if !chrome.short {
+        energy_slash(
+            list,
+            w * 0.5 - 100.0 * s,
+            banner_y + banner_h - 18.0 * s,
+            200.0 * s,
+            22.0 * s,
+            win_col,
+            s,
+        );
+        title_rule(
+            list,
+            w * 0.5 - 90.0 * s,
+            banner_y + banner_h - 10.0 * s,
+            180.0 * s,
+            GOLD,
+            model.time,
+            s,
+        );
+    }
 
     // Match Stats Panel on left side so right/center shows winner doing victory animation!
-    let narrow = w < 640.0;
-    let start_x = if narrow { 16.0 * s } else { 32.0 * s };
+    let narrow = chrome.narrow || chrome.short;
+    let start_x = chrome.inset_left.max(12.0 * s);
     let sw = if narrow {
-        (w - start_x * 2.0).min(360.0 * s)
+        (w - start_x - chrome.inset_right).min(360.0 * s)
     } else {
         (420.0 * s).min(w * 0.44)
     };
     let sx = start_x;
-    let sy = if narrow {
-        h - 84.0 * s - 284.0 * s
+    let btn_row_h = 52.0 * s + chrome.inset_bottom;
+    let sh = if chrome.short {
+        (h - banner_y - banner_h - btn_row_h - 24.0 * s).clamp(150.0 * s, 220.0 * s)
     } else {
-        140.0 * s
+        270.0 * s
     };
-    let sh = 270.0 * s;
+    let sy = if narrow {
+        h - btn_row_h - sh - 12.0 * s
+    } else {
+        banner_y + banner_h + 20.0 * s
+    };
     arena_panel(
         list,
         sx,
@@ -2576,16 +3007,18 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         );
     }
 
-    let by = h - 76.0 * s;
-    let gap = if narrow { 10.0 * s } else { 16.0 * s };
-    let bw = ((w - start_x * 2.0 - gap * 2.0) / 3.0).min(190.0 * s);
-    let btn_px = if narrow { 14.5 * s } else { 18.0 * s };
+    let by = h - chrome.inset_bottom - 56.0 * s;
+    let gap = if narrow { 8.0 * s } else { 16.0 * s };
+    let usable = w - start_x - chrome.inset_right;
+    let bw = ((usable - gap * 2.0) / 3.0).min(190.0 * s).max(72.0);
+    let btn_px = if narrow { 13.5 * s } else { 18.0 * s };
+    let btn_h = if chrome.short { 46.0 * s } else { 52.0 * s };
     button(
         list,
         regions,
         model.cursor,
         model.time,
-        UiRect::new(start_x, by, bw, 52.0 * s),
+        UiRect::new(start_x, by, bw, btn_h),
         "REMATCH",
         btn_px,
         true,
@@ -2597,7 +3030,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         regions,
         model.cursor,
         model.time,
-        UiRect::new(start_x + bw + gap, by, bw, 52.0 * s),
+        UiRect::new(start_x + bw + gap, by, bw, btn_h),
         "SELECT",
         btn_px,
         false,
@@ -2609,8 +3042,8 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         regions,
         model.cursor,
         model.time,
-        UiRect::new(start_x + (bw + gap) * 2.0, by, bw, 52.0 * s),
-        "MAIN MENU",
+        UiRect::new(start_x + (bw + gap) * 2.0, by, bw, btn_h),
+        if narrow { "MENU" } else { "MAIN MENU" },
         btn_px,
         false,
         MUTED,
@@ -2626,109 +3059,112 @@ fn draw_controls_modal(
 ) {
     let w = model.width;
     let h = model.height;
+    let chrome = layout_chrome(w, h, s, model.safe_inset);
     list.rect(0.0, 0.0, w, h, [0.0, 0.01, 0.03, 0.80]);
-    let stacked = w < 580.0;
-    let mw = (680.0 * s).min(w - 28.0);
+    let stacked = chrome.narrow || chrome.short;
+    let mw = (680.0 * s).min(w - chrome.inset_left - chrome.inset_right);
+    let close_h = if chrome.short { 40.0 * s } else { 44.0 * s };
     let mh = if stacked {
-        (612.0 * s).min(h - 28.0)
+        (if chrome.short { 420.0 * s } else { 612.0 * s })
+            .min(h - chrome.inset_top - chrome.inset_bottom - 8.0)
     } else {
-        (522.0 * s).min(h - 40.0 * s)
+        (522.0 * s).min(h - chrome.inset_top - chrome.inset_bottom - 16.0)
     };
     let mx = (w - mw) * 0.5;
-    let my = (h - mh) * 0.5;
+    let my = ((h - mh) * 0.5).max(chrome.inset_top);
     arena_panel(list, mx, my, mw, mh, with_alpha(P1_COL, 0.7), s);
     arcade_text(
         list,
         w * 0.5,
-        my + 18.0 * s,
-        28.0 * s,
+        my + 14.0 * s,
+        if chrome.short { 22.0 * s } else { 28.0 * s },
         WHITE,
         [0.0, 0.0, 0.0, 0.92],
         Align::Center,
         "CONTROLS",
     );
 
-    let p1_lines = [
-        "A / D       Walk  ·  Shift+A/D Sprint",
-        "Ctrl        Slide (sprint) · jump-cancel · S+Ctrl Dive",
-        "W / S / Q   Climb / Drop / Ledge attack while hanging",
-        "E           Shield (hold) / Roll (E + dir)",
-        "F / R       Grab  ·  Special (dir picks move)",
-        "Pad         L3 Sprint · R3 Slide · R3+Down Dive",
-        "Touch       RUN + SLIDE  ·  DROP+SLIDE = Dive",
-    ];
-    let p2_lines = [
-        "Left / Right   Walk  ·  Ctrl Sprint",
-        ". (Period)      Slide (sprint)  ·  Down+. Dive",
-        "Up / Down      Jump / Drop / Fast-Fall / Ledge climb",
-        "K / Enter      Attack (Jab / Tilt / Air)",
-        "RShift / /     Shield (hold) / Roll & Air Dodge",
-        "L / J          Grab  ·  Special (dir picks move)",
-    ];
-
-    let c1 = mx + 26.0 * s;
-    if stacked {
-        list.text(
-            c1,
-            my + 66.0 * s,
-            16.0 * s,
-            P1_COL,
-            Align::Left,
-            "PLAYER 1 (KEYBOARD)",
-        );
-        for (i, line) in p1_lines.iter().enumerate() {
-            list.text(
-                c1,
-                my + (94.0 + i as f32 * 26.0) * s,
-                13.5 * s,
-                WHITE,
-                Align::Left,
-                line,
-            );
-        }
-        list.text(
-            c1,
-            my + 252.0 * s,
-            16.0 * s,
-            P2_COL,
-            Align::Left,
-            "PLAYER 2 (2P VERSUS)",
-        );
-        for (i, line) in p2_lines.iter().enumerate() {
-            list.text(
-                c1,
-                my + (280.0 + i as f32 * 26.0) * s,
-                13.5 * s,
-                WHITE,
-                Align::Left,
-                line,
-            );
-        }
-        list.text(
-            c1,
-            my + 442.0 * s,
-            15.0 * s,
-            GOLD,
-            Align::Left,
-            "MOVESET & TIPS",
-        );
-        for (i, tip) in [
+    let p1_lines: &[&str] = if chrome.short {
+        &[
+            "WASD Walk · Shift Sprint · Ctrl Slide",
+            "S+Ctrl Dive · E Shield/Roll · F Grab · R Spec",
+            "Touch: Stick move · RUN auto · Hold ATK jab",
+        ]
+    } else {
+        &[
+            "A / D       Walk  ·  Shift+A/D Sprint",
+            "Ctrl        Slide (sprint) · jump-cancel · S+Ctrl Dive",
+            "W / S / Q   Climb / Drop / Ledge attack while hanging",
+            "E           Shield (hold) / Roll (E + dir)",
+            "F / R       Grab  ·  Special (dir picks move)",
+            "Pad         L3 Sprint · R3 Slide · R3+Down Dive",
+            "Touch       RUN + SLIDE  ·  DROP+SLIDE = Dive",
+        ]
+    };
+    let p2_lines: &[&str] = if chrome.short {
+        &[
+            "Arrows move · Ctrl Sprint · . Slide",
+            "K/Enter Atk · RShift Shield · L Grab · J Spec",
+        ]
+    } else {
+        &[
+            "Left / Right   Walk  ·  Ctrl Sprint",
+            ". (Period)      Slide (sprint)  ·  Down+. Dive",
+            "Up / Down      Jump / Drop / Fast-Fall / Ledge climb",
+            "K / Enter      Attack (Jab / Tilt / Air)",
+            "RShift / /     Shield (hold) / Roll & Air Dodge",
+            "L / J          Grab  ·  Special (dir picks move)",
+        ]
+    };
+    let tips: &[&str] = if chrome.short {
+        &[
+            "Hold ATK+stick: charge smash · Tap Jump: short hop",
+            "Jab×3 · Waveland · Mash out of grabs · DROP+SLIDE dive",
+        ]
+    } else {
+        &[
             "WASD Walk · Shift Sprint · Ctrl Slide · S+Ctrl Dive · Hold Atk: Smash",
             "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
             "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
             "Pad: Stick Move · L3 Sprint · A Jump · B Atk · X Special · Y Grab",
         ]
-        .iter()
-        .enumerate()
-        {
-            list.text(
-                c1,
-                my + (466.0 + i as f32 * 20.0) * s,
-                12.0 * s,
-                MUTED,
-                Align::Left,
-                tip,
-            );
+    };
+
+    let c1 = mx + 22.0 * s;
+    let line_px = if chrome.short { 12.0 * s } else { 13.5 * s };
+    let line_step = if chrome.short { 20.0 * s } else { 26.0 * s };
+    if stacked {
+        let mut y = my + if chrome.short { 48.0 * s } else { 66.0 * s };
+        list.text(c1, y, 15.0 * s, P1_COL, Align::Left, "PLAYER 1");
+        y += 22.0 * s;
+        for line in p1_lines {
+            if y + line_step > my + mh - close_h - 20.0 * s {
+                break;
+            }
+            list.text(c1, y, line_px, WHITE, Align::Left, line);
+            y += line_step;
+        }
+        y += 8.0 * s;
+        list.text(c1, y, 15.0 * s, P2_COL, Align::Left, "PLAYER 2");
+        y += 22.0 * s;
+        for line in p2_lines {
+            if y + line_step > my + mh - close_h - 20.0 * s {
+                break;
+            }
+            list.text(c1, y, line_px, WHITE, Align::Left, line);
+            y += line_step;
+        }
+        y += 10.0 * s;
+        if y + 18.0 * s < my + mh - close_h - 16.0 * s {
+            list.text(c1, y, 14.0 * s, GOLD, Align::Left, "TIPS");
+            y += 20.0 * s;
+            for tip in tips {
+                if y + 18.0 * s > my + mh - close_h - 12.0 * s {
+                    break;
+                }
+                list.text(c1, y, 11.5 * s, MUTED, Align::Left, tip);
+                y += 18.0 * s;
+            }
         }
     } else {
         let c2 = mx + mw * 0.52;
@@ -2778,15 +3214,7 @@ fn draw_controls_modal(
             Align::Left,
             "MOVESET, GAMEPAD & SHORTCUTS",
         );
-        for (i, tip) in [
-            "WASD Walk · Shift Sprint · Ctrl Slide · S+Ctrl Dive · Hold Atk: Smash",
-            "Tap Jump: Short Hop · Early/late aerials Autocancel · Mash out of grabs",
-            "Jab×3 · Waveland · Dash dance · Pivot Grab · Down+Dodge spot",
-            "Pad: Stick Move · L3 Sprint · A Jump · B Atk · X Special · Y Grab",
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (i, tip) in tips.iter().enumerate() {
             list.text(
                 c1,
                 my + (350.0 + i as f32 * 24.0) * s,
@@ -2798,12 +3226,18 @@ fn draw_controls_modal(
         }
     }
 
+    let close_w = (180.0 * s).min(mw - 40.0 * s);
     button(
         list,
         regions,
         model.cursor,
         model.time,
-        UiRect::new(w * 0.5 - 90.0 * s, my + mh - 62.0 * s, 180.0 * s, 44.0 * s),
+        UiRect::new(
+            w * 0.5 - close_w * 0.5,
+            my + mh - close_h - 14.0 * s,
+            close_w,
+            close_h,
+        ),
         "CLOSE",
         16.0 * s,
         true,
@@ -2879,7 +3313,15 @@ mod tests {
         };
         let mut list = UiList::new();
 
-        for (w, h) in [(360.0_f32, 640.0_f32), (428.0, 674.0), (1280.0, 720.0)] {
+        for (w, h) in [
+            (320.0_f32, 568.0_f32),
+            (360.0, 640.0),
+            (390.0, 844.0),
+            (844.0, 390.0),
+            (667.0, 375.0),
+            (428.0, 674.0),
+            (1280.0, 720.0),
+        ] {
             for mode in [MatchMode::VsCpu, MatchMode::Local2P, MatchMode::Training] {
                 for screen in [
                     Screen::Title,
@@ -2892,6 +3334,11 @@ mod tests {
                         screen,
                         show_controls: false,
                         show_touch_pad: screen == Screen::Fight,
+                        touch_stick_vec: [0.0, 0.0],
+                        touch_stick_origin: [0.0, 0.0],
+                        touch_stick_active: false,
+                        touch_points: &[],
+                        safe_inset: [0.0; 4],
                         muted: false,
                         width: w,
                         height: h,
@@ -2950,10 +3397,17 @@ mod tests {
                         assert!(out.touch_buttons.is_empty());
                         continue;
                     }
-                    // Every move has a touch button, on screen and clear of the others.
+                    // Free Fire layout: move stick left + action cluster right (no D-pad).
+                    assert!(
+                        out.touch_stick.is_some(),
+                        "fight screen needs a move stick in {w}x{h}"
+                    );
+                    let stick = out.touch_stick.unwrap();
+                    assert!(
+                        stick.x < w * 0.45 && stick.y + stick.h > h * 0.55,
+                        "stick should sit bottom-left in {w}x{h}: {stick:?}"
+                    );
                     for control in [
-                        TouchControl::Left,
-                        TouchControl::Right,
                         TouchControl::Jump,
                         TouchControl::Down,
                         TouchControl::Attack,
@@ -2970,6 +3424,15 @@ mod tests {
                             .count();
                         assert_eq!(n, 1, "{control:?} button in {w}x{h}");
                     }
+                    let atk = out
+                        .touch_buttons
+                        .iter()
+                        .find(|b| b.control == TouchControl::Attack)
+                        .unwrap();
+                    assert!(
+                        atk.rect.x > w * 0.5,
+                        "ATK should sit on the right thumb in {w}x{h}"
+                    );
                     let overlaps = |a: UiRect, b: UiRect| {
                         a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
                     };
