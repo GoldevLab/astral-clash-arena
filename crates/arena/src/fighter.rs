@@ -76,10 +76,10 @@ const CROUCH_MOVE_SCALE: f32 = 0.38;
 const SLIDE_MIN_SPEED: f32 = 3.2;
 /// Horizontal burst when the slide starts.
 const SLIDE_SPEED: f32 = 12.0;
-/// How far below the ledge lip a hanging fighter sits (before hand-bone snap).
-const LEDGE_HANG_DROP: f32 = 0.92;
-/// Slight inset so the hang sits just outside the deck edge.
-const LEDGE_HANG_INSET: f32 = 0.16;
+/// Seed drop below the lip before hand-bone snap (Mixamo hang reaches overhead).
+const LEDGE_HANG_DROP: f32 = 1.55;
+/// Seed horizontal offset outside the collision tip (snap pulls hands onto the lip).
+const LEDGE_HANG_INSET: f32 = 0.08;
 /// Ultimate-style grab box around each lip (metres).
 const LEDGE_GRAB_X: f32 = 1.05;
 const LEDGE_GRAB_BELOW: f32 = 1.85;
@@ -1595,8 +1595,8 @@ impl Fighter {
             self.body.velocity = Vec3::ZERO;
             self.body.grounded = false;
             self.body.on_platform = false;
-            self.body.position.x = edge_x - inward * LEDGE_HANG_INSET;
-            self.body.position.y = top - LEDGE_HANG_DROP;
+            // Do not re-seed x/y every frame — `animate` snaps hands onto the collision lip
+            // and that pose must stick for both visuals and hurtboxes.
             self.body.face_right = inward > 0.0;
             if input.down {
                 self.ledge_cooldown = 0.85;
@@ -3351,38 +3351,18 @@ impl Fighter {
                 .skeleton
                 .world_matrices(&self.locals, root, &mut self.world);
         }
-        // Hang: if the Mixamo hang pose already reaches near the lip, fine-tune so
-        // the lead hand sits on the corner (skip wild corrections from rest poses).
+        // Hang / catch: pull the fighter so a hand sits on the stage collision lip.
+        // Mixamo hang clips reach overhead (not sideways), so the body ends under the tip.
         if let Action::LedgeHang { edge_x, top, .. } = self.action {
-            let lead = if self.body.face_right {
-                HumanBone::RightHand
-            } else {
-                HumanBone::LeftHand
-            };
-            let other = if self.body.face_right {
-                HumanBone::LeftHand
-            } else {
-                HumanBone::RightHand
-            };
-            let lip = Vec3::new(edge_x, top, 0.0);
-            if let Some(hand) = self
-                .bone_pos(avatar, lead)
-                .or_else(|| self.bone_pos(avatar, other))
-            {
-                let err = lip - hand;
-                // Only nudge when the hang clip already has a hand near the lip.
-                if err.length() < 0.55 && hand.y > top - 0.35 {
-                    self.body.position.x += err.x.clamp(-0.28, 0.28);
-                    self.body.position.y += err.y.clamp(-0.28, 0.28);
-                    root = Mat4::from_rotation_translation(
-                        Quat::from_rotation_y(yaw),
-                        self.body.position + jitter + Vec3::Y * self.lift,
-                    ) * scale_m
-                        * facing;
-                    avatar
-                        .skeleton
-                        .world_matrices(&self.locals, root, &mut self.world);
-                }
+            if self.snap_hang_hands_to_lip(avatar, edge_x, top) {
+                root = Mat4::from_rotation_translation(
+                    Quat::from_rotation_y(yaw),
+                    self.body.position + jitter + Vec3::Y * self.lift,
+                ) * scale_m
+                    * facing;
+                avatar
+                    .skeleton
+                    .world_matrices(&self.locals, root, &mut self.world);
             }
         }
         self.springs
@@ -3393,6 +3373,38 @@ impl Fighter {
     pub fn bone_world(&self, avatar: &Avatar, bone: HumanBone, fallback_offset: Vec3) -> Vec3 {
         self.bone_pos(avatar, bone)
             .unwrap_or_else(|| self.body.position + fallback_offset)
+    }
+
+    /// Move the root so the nearest hand sits on the stage collision lip `(edge_x, top)`.
+    /// Returns true when the body was adjusted (caller should rebuild world matrices).
+    fn snap_hang_hands_to_lip(&mut self, avatar: &Avatar, edge_x: f32, top: f32) -> bool {
+        // Tiny outward bias so the torso stays just outside the solid tip.
+        let outward = if self.body.face_right { -1.0 } else { 1.0 };
+        let lip = Vec3::new(edge_x + outward * 0.03, top, 0.0);
+        let mut best: Option<(f32, Vec3)> = None;
+        for bone in [HumanBone::RightHand, HumanBone::LeftHand] {
+            if let Some(p) = self.bone_pos(avatar, bone) {
+                let d = (p - lip).length();
+                if best.map_or(true, |(bd, _)| d < bd) {
+                    best = Some((d, p));
+                }
+            }
+        }
+        let Some((dist, hand)) = best else {
+            return false;
+        };
+        // Mixamo hang reaches overhead; ignore rest/punch binds so tests & idle don't teleport.
+        if hand.y < self.body.position.y + 1.35 {
+            return false;
+        }
+        // Overhead hang clips start ~1.5–2m off the lip; still pull them onto it.
+        if dist > 2.4 {
+            return false;
+        }
+        let err = lip - hand;
+        self.body.position.x += err.x.clamp(-1.5, 1.5);
+        self.body.position.y += err.y.clamp(-1.5, 1.5);
+        true
     }
 
     /// Exact skeleton joint in world space — `None` if the bone is unmapped.
@@ -5025,9 +5037,10 @@ mod tests {
         };
         def.body.position = Vec3::new(stage.main_floor.min_x - 0.14, -0.55, 0.0);
         def.invuln = 0.4;
+        def.update_world(&avatar, 0.0);
         att.body.grounded = false;
-        // Above the hanger, facing them, with feet pointed down so dive capsules meet.
-        att.body.position = Vec3::new(stage.main_floor.min_x - 0.14, 0.35, 0.0);
+        // Above the hanger (after hang snap), facing them, feet pointed down.
+        att.body.position = Vec3::new(def.body.position.x, def.body.position.y + 0.9, 0.0);
         att.action = Action::Attack {
             kind: MoveKind::Dive,
             timer: MoveKind::Dive.data().startup + 0.02,
@@ -5044,7 +5057,6 @@ mod tests {
             att.pose.rotations[bone.index()] = Quat::from_rotation_x(1.45);
         }
         att.update_world(&avatar, 0.0);
-        def.update_world(&avatar, 0.0);
         let mut fighters = [att, def];
         let mut events = Vec::new();
         let mut bursts = Vec::new();

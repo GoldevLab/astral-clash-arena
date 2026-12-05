@@ -2073,8 +2073,8 @@ fn action_to_u8(a: Action) -> u8 {
 fn action_from_snap(s: &FighterSnap) -> Action {
     let inward = if s.face >= 0 { 1.0 } else { -1.0 };
     // Reconstruct ledge lip from snapped body so guests keep the hang/climb pose.
-    let edge_x = s.x + inward * 0.16;
-    let top = s.y + 0.92;
+    let edge_x = s.x + inward * 0.08;
+    let top = s.y + 1.55;
     match s.action {
         1 => Action::Walk,
         2 => Action::Run,

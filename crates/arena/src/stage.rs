@@ -85,20 +85,24 @@ impl Default for StageGeometry {
 impl StageGeometry {
     /// Smash-style ledge lips: `(edge_x, inward_dir, top_y)`.
     /// `inward_dir` points onto the stage (+1 = stage is to the right).
+    /// Uses the solid collision tips exactly — hang snaps hands onto these points.
     pub fn ledges(&self) -> Vec<(f32, f32, f32)> {
         let mut out = Vec::with_capacity(4);
         if let Some(solid) = self.solid.as_ref() {
             let left = solid.min_x();
             let right = solid.max_x();
+            // Prefer the tip column itself; fall back slightly inward if the tip is open air.
             if let Some(top) = solid
-                .top_at(left + 0.35)
-                .or_else(|| solid.top_at(left + 0.7))
+                .top_at(left)
+                .or_else(|| solid.top_at(left + 0.15))
+                .or_else(|| solid.top_at(left + 0.35))
             {
                 out.push((left, 1.0, top));
             }
             if let Some(top) = solid
-                .top_at(right - 0.35)
-                .or_else(|| solid.top_at(right - 0.7))
+                .top_at(right)
+                .or_else(|| solid.top_at(right - 0.15))
+                .or_else(|| solid.top_at(right - 0.35))
             {
                 out.push((right, -1.0, top));
             }
