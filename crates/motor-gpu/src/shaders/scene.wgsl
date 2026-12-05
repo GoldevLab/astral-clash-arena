@@ -143,62 +143,124 @@ fn sky_noise(p: vec2f) -> f32 {
     );
 }
 
-fn sky_fbm(p: vec2f) -> f32 {
+fn sky_fbm(p: vec2f, octaves: i32) -> f32 {
     var v = 0.0;
     var a = 0.5;
     var q = p;
-    for (var i = 0; i < 5; i = i + 1) {
+    for (var i = 0; i < octaves; i = i + 1) {
         v = v + a * sky_noise(q);
-        q = q * 2.07 + vec2f(1.7, 9.2);
+        // Rotate each octave to break axis-aligned tiling.
+        q = mat2x2f(vec2f(0.8, -0.6), vec2f(0.6, 0.8)) * q * 2.02;
         a = a * 0.5;
     }
     return v;
 }
 
-// Domain-warped density so cloud edges look billowy instead of tiled.
-fn sky_cloud_density(uv: vec2f) -> f32 {
-    let warp = sky_fbm(uv * 0.55 + vec2f(2.1, -1.4));
-    let q = uv + vec2f(warp * 1.15, warp * 0.85);
-    let base = sky_fbm(q * 1.15);
-    let detail = sky_fbm(q * 3.4 + 11.0) * 0.35;
-    return clamp(base * 0.78 + detail, 0.0, 1.0);
+// Soft cumulus density with domain warp (billowy edges, not ovals).
+fn sky_cloud_field(uv: vec2f) -> f32 {
+    let warp = sky_fbm(uv * 0.35 + vec2f(1.7, -0.9), 4);
+    let q = uv + vec2f(warp * 1.65, warp * 1.15);
+    let shape = sky_fbm(q * 0.95, 5);
+    let detail = sky_fbm(q * 3.1 + 17.0, 4);
+    let dens = shape * 0.72 + detail * 0.34;
+    return smoothstep(0.48, 0.78, dens);
 }
 
-fn sky_apply_clouds(dir: vec3f, toward_sun: f32, day: f32, sun_col: vec3f) -> vec3f {
-    if (day < 0.01 || dir.y < -0.08) {
+// Approximate optical depth through a flat cloud slab + cheap self-shadow.
+fn sky_cloud_layer(
+    dir: vec3f,
+    sun_dir: vec3f,
+    altitude: f32,
+    scale: f32,
+    wind: vec2f,
+    threshold: f32,
+) -> vec4f {
+    if (dir.y < 0.02) {
+        return vec4f(0.0);
+    }
+    let t_hit = altitude / max(dir.y, 0.02);
+    let hit = dir * t_hit;
+    let uv = hit.xz * scale + wind;
+    var dens = sky_cloud_field(uv);
+    dens = dens * smoothstep(threshold - 0.08, threshold + 0.12, dens);
+
+    // Perspective fade: denser near horizon, thinner overhead.
+    let horizon_boost = 1.0 - smoothstep(0.12, 0.78, dir.y);
+    dens = dens * mix(0.35, 1.15, horizon_boost);
+
+    if (dens < 0.01) {
+        return vec4f(0.0);
+    }
+
+    let sun_uv = (hit.xz + sun_dir.xz * 18.0) * scale + wind;
+    let sun_d = sky_cloud_field(sun_uv);
+    let shadow = exp(-sun_d * 2.8);
+    let toward = clamp(dot(dir, sun_dir), 0.0, 1.0);
+    let lit = mix(0.42, 1.05, shadow);
+    let silver = pow(toward, 6.0) * dens * shadow;
+
+    let body = mix(vec3f(0.62, 0.70, 0.82), vec3f(0.98, 0.97, 0.96), lit);
+    let lining = vec3f(1.0, 0.93, 0.82) * silver * 0.55;
+    let alpha = dens * dens * 0.92;
+    return vec4f(body * dens + lining, alpha);
+}
+
+fn sky_apply_clouds(dir: vec3f, sun_dir: vec3f, day: f32, sun_col: vec3f) -> vec3f {
+    if (day < 0.02 || dir.y < 0.015) {
         return vec3f(0.0);
     }
-    let height = clamp(dir.y, 0.0, 1.0);
-    let p = dir.xz / (height + 0.18);
     let t = frame.clock.x;
-    // Two wind layers at different speeds / altitudes.
-    let drift_lo = vec2f(t * 0.011, t * 0.0025);
-    let drift_hi = vec2f(t * 0.017, -t * 0.0035);
-    let uv_lo = p * vec2f(0.72, 1.15) + drift_lo;
-    let uv_hi = p * vec2f(1.05, 1.55) + drift_hi + 19.0;
+    let wind_a = vec2f(t * 0.0085, t * 0.0018);
+    let wind_b = vec2f(t * 0.014, -t * 0.0026);
+    let wind_c = vec2f(-t * 0.006, t * 0.0031);
 
-    let dens_lo = sky_cloud_density(uv_lo);
-    let dens_hi = sky_cloud_density(uv_hi * 1.35 + 5.5);
-    // Soft cumulus near the horizon, thinner sheets higher up.
-    let band_lo = smoothstep(0.42, 0.72, dens_lo)
-        * smoothstep(-0.02, 0.18, dir.y)
-        * (1.0 - smoothstep(0.42, 0.82, dir.y));
-    let band_hi = smoothstep(0.55, 0.82, dens_hi)
-        * smoothstep(0.18, 0.38, dir.y)
-        * (1.0 - smoothstep(0.72, 0.98, dir.y));
+    let lo = sky_cloud_layer(dir, sun_dir, 140.0, 0.011, wind_a, 0.52);
+    let mid = sky_cloud_layer(dir, sun_dir, 220.0, 0.0075, wind_b + 11.0, 0.58);
+    let hi = sky_cloud_layer(dir, sun_dir, 360.0, 0.0048, wind_c + 29.0, 0.66);
 
-    let cover = clamp(band_lo * 0.92 + band_hi * 0.55, 0.0, 1.0) * day;
+    var rgb = lo.rgb * lo.a;
+    rgb = rgb + mid.rgb * mid.a * (1.0 - lo.a * 0.65);
+    rgb = rgb + hi.rgb * hi.a * 0.55 * (1.0 - lo.a * 0.4);
+    let cover = clamp(lo.a * 0.9 + mid.a * 0.55 + hi.a * 0.28, 0.0, 1.0) * day;
     if (cover < 0.004) {
         return vec3f(0.0);
     }
+    let toward = clamp(dot(dir, sun_dir), 0.0, 1.0);
+    rgb = rgb + sun_col * pow(toward, 10.0) * cover * 0.12;
+    return rgb * day;
+}
 
-    // Lit tops, cooler shaded undersides, silver lining toward the sun.
-    let shade = mix(0.55, 1.0, pow(toward_sun, 1.6));
-    let underside = mix(1.0, 0.62, smoothstep(0.35, 0.05, dir.y));
-    let body = mix(vec3f(0.78, 0.84, 0.94), vec3f(1.0, 0.98, 0.95), shade) * underside;
-    let lining = sun_col * pow(toward_sun, 4.0) * cover * 0.45;
-    let glow = vec3f(1.0, 0.92, 0.82) * pow(toward_sun, 8.0) * cover * 0.18;
-    return (body - vec3f(1.0)) * cover * 0.85 + lining + glow;
+// Physically-inspired Rayleigh + Mie sky (clear daytime look).
+fn sky_atmosphere(dir: vec3f, sun_dir: vec3f, horizon: vec3f, zenith: vec3f, sun_col: vec3f, glow: f32) -> vec3f {
+    let y = dir.y;
+    let cos_theta = clamp(dot(dir, sun_dir), -1.0, 1.0);
+
+    let airmass = 1.0 / max(y + 0.15, 0.08);
+    let rayleigh = exp(-airmass * vec3f(0.22, 0.10, 0.04)) * (0.75 + 0.25 * cos_theta * cos_theta);
+
+    let g = 0.76;
+    let g2 = g * g;
+    let mie_phase = (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1.0e-3), 1.5);
+    let mie = exp(-airmass * 0.02) * mie_phase;
+
+    let zenith_w = pow(clamp(y * 0.5 + 0.5, 0.0, 1.0), 0.85);
+    var color = mix(horizon, zenith, zenith_w);
+    color = color * (0.55 + rayleigh * 0.85);
+    color = color + vec3f(0.55, 0.62, 0.78) * rayleigh * 0.18;
+    color = color + sun_col * mie * 0.045 * glow;
+
+    let rim = smoothstep(0.55, -0.05, y);
+    color = mix(color, horizon * vec3f(1.08, 1.02, 0.96) + vec3f(0.08, 0.06, 0.04), rim * 0.55);
+
+    let toward = clamp(cos_theta, 0.0, 1.0);
+    color = color + sun_col * (
+        pow(toward, 2600.0) * 55.0
+        + pow(toward, 32.0) * 0.85
+        + pow(toward, 8.0) * 0.22
+        + pow(toward, 2.5) * 0.06
+    ) * glow;
+
+    return color;
 }
 
 @fragment
@@ -206,40 +268,35 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4f {
     let far = frame.inv_view_proj * vec4f(in.ndc, 1.0, 1.0);
     let dir = normalize(far.xyz / far.w - frame.camera_pos.xyz);
     let sun_dir = normalize(frame.sun_dir.xyz);
-    let toward_sun = clamp(dot(dir, sun_dir), 0.0, 1.0);
     let glow = frame.sky_zenith.w;
-    let y = clamp(dir.y, -1.0, 1.0);
 
-    // Three-stop atmosphere: warm horizon rim → mid haze → deep zenith.
-    let mid_sky = mix(frame.sky_horizon.rgb, frame.sky_zenith.rgb, 0.42)
-        * vec3f(1.05, 1.02, 0.98) + vec3f(0.04, 0.03, 0.02);
-    var color = mix(frame.sky_horizon.rgb, mid_sky, smoothstep(-0.05, 0.22, y));
-    color = mix(color, frame.sky_zenith.rgb, pow(smoothstep(0.08, 0.95, y), 0.72));
-    // Soft Rayleigh lift toward blue overhead.
-    color = color + vec3f(0.02, 0.05, 0.12) * pow(max(y, 0.0), 1.4);
-
-    // Sun disc + wide coronal haze.
-    color = color + frame.sun_color.rgb
-        * (pow(toward_sun, 2200.0) * 48.0 + pow(toward_sun, 14.0) * 0.55 + pow(toward_sun, 4.0) * 0.12)
-        * glow;
+    var color = sky_atmosphere(
+        dir,
+        sun_dir,
+        frame.sky_horizon.rgb,
+        frame.sky_zenith.rgb,
+        frame.sun_color.rgb,
+        glow,
+    );
 
     let night = 1.0 - smoothstep(0.12, 0.35, dot(frame.sky_zenith.rgb, vec3f(0.3333)));
     let day = 1.0 - night;
 
     if (frame.sky_horizon.w > 0.5) {
-        // Grounded stages: horizon fog continues below eye level.
-        color = mix(color, frame.sky_horizon.rgb * 0.82, smoothstep(0.0, -0.05, dir.y));
-        let warm = pow(toward_sun, 5.0) * smoothstep(0.5, 0.0, dir.y) * day;
-        color = color + vec3f(1.0, 0.78, 0.52) * warm * 0.22;
-        color = color + sky_apply_clouds(dir, toward_sun, day, frame.sun_color.rgb);
+        color = mix(color, frame.sky_horizon.rgb * 0.88, smoothstep(0.02, -0.12, dir.y));
     } else {
-        // Floating arenas: abyss below the deck, richer day clouds, stars at night.
-        let down = smoothstep(0.04, -0.38, dir.y);
-        color = mix(color, frame.sky_abyss.rgb, down);
-        let warm = pow(toward_sun, 5.0) * smoothstep(0.55, 0.0, dir.y) * day;
-        color = color + vec3f(1.0, 0.80, 0.55) * warm * 0.30;
-        color = color + sky_apply_clouds(dir, toward_sun, day, frame.sun_color.rgb);
+        // Floating arenas: distant blue haze under the deck (no mesh ovals).
+        let down = smoothstep(0.06, -0.42, dir.y);
+        let abyss = mix(frame.sky_abyss.rgb, frame.sky_horizon.rgb * 0.75, 0.35);
+        color = mix(color, abyss, down);
+        let under_haze = smoothstep(0.08, -0.18, dir.y) * (1.0 - down);
+        color = mix(color, frame.sky_horizon.rgb * 0.9, under_haze * 0.45);
+    }
 
+    color = color + sky_apply_clouds(dir, sun_dir, day, frame.sun_color.rgb);
+
+    if (frame.sky_horizon.w < 0.5) {
+        let toward_sun = clamp(dot(dir, sun_dir), 0.0, 1.0);
         let sky_mask = smoothstep(-0.18, 0.16, dir.y) * (1.0 - toward_sun) * night;
         if (sky_mask > 0.01) {
             let cell_a = dir * 115.0;
@@ -257,5 +314,5 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4f {
             }
         }
     }
-    return vec4f(color, 1.0);
+    return vec4f(max(color, vec3f(0.0)), 1.0);
 }

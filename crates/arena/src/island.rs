@@ -5,8 +5,8 @@
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 use motor_core::{
-    beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, Emitter, Instance,
-    Mesh, MeshBatch, Scene, SkyStyle, Sun, Vertex,
+    beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, Emitter, Mesh,
+    MeshBatch, Scene, SkyStyle, Sun, Vertex,
 };
 
 use crate::solid::SolidProfile;
@@ -77,46 +77,8 @@ pub fn parse_mstage(bytes: &[u8]) -> Result<Mesh, String> {
     Ok(Mesh { vertices, indices })
 }
 
-/// Smooth ellipsoid (unit sphere, scaled per instance) for clouds.
-fn sphere_mesh(rings: u32, segments: u32) -> Mesh {
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    for r in 0..=rings {
-        let v = r as f32 / rings as f32;
-        let phi = v * std::f32::consts::PI;
-        for s in 0..=segments {
-            let u = s as f32 / segments as f32;
-            let theta = u * std::f32::consts::TAU;
-            let n = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
-            vertices.push(Vertex {
-                position: (n * 0.5).to_array(),
-                normal: n.to_array(),
-                uv: [u, v],
-                color: [1.0; 4],
-            });
-        }
-    }
-    let stride = segments + 1;
-    for r in 0..rings {
-        for s in 0..segments {
-            let a = r * stride + s;
-            let b = a + stride;
-            indices.extend([a, a + 1, b, a + 1, b + 1, b]);
-        }
-    }
-    Mesh { vertices, indices }
-}
-
-fn hash01(n: u32) -> f32 {
-    let mut x = n.wrapping_mul(0x9E37_79B1);
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x85EB_CA6B);
-    x ^= x >> 13;
-    (x & 0x00FF_FFFF) as f32 / 16_777_215.0
-}
-
 /// Builds the island stage: the baked model, three floating platforms, distant islands,
-/// a sea of clouds and a bright sky.
+/// and a procedural atmospheric sky (no mesh cloud ovals).
 pub fn build_island_scene(geom: &StageGeometry) -> Scene {
     let island = parse_mstage(ISLAND_MESH).expect("embedded island mesh");
     let glow = parse_mstage(ISLAND_GLOW_MESH).expect("embedded island glow mesh");
@@ -124,7 +86,6 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
     let slab = beveled_slab_mesh(0.06, 0.2);
     let crystal = crystal_mesh();
     let cube = cube_mesh();
-    let cloud = sphere_mesh(10, 18);
 
     let mut slab_instances = Vec::new();
     let mut crystal_instances = Vec::new();
@@ -206,118 +167,6 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
         ));
     }
 
-    // --- Layered cloud banks: multi-lobe volumes with shaded undersides. ---
-    let mut cloud_instances = Vec::new();
-    let push_cloud = |out: &mut Vec<Instance>,
-                      mesh: &Mesh,
-                      pos: Vec3,
-                      scale: Vec3,
-                      yaw: f32,
-                      tint: Vec3,
-                      emissive: f32| {
-        out.push(mesh_instance(
-            mesh,
-            Mat4::from_scale_rotation_translation(scale, Quat::from_rotation_y(yaw), pos),
-            Vec4::new(tint.x, tint.y, tint.z, 1.0 + emissive),
-        ));
-    };
-    // Deep sea of soft cumulus under / behind the deck.
-    for bank in 0..58_u32 {
-        let h = |k: u32| hash01(bank.wrapping_mul(131).wrapping_add(k));
-        let cx = (h(1) - 0.5) * 165.0;
-        let cz = -18.0 - h(2) * 105.0;
-        let cy = -14.5 - h(3) * 14.0 + cz * 0.035;
-        let puffs = 4 + (h(4) * 4.0) as u32;
-        let bank_cool = 0.78 + h(5) * 0.14;
-        for p in 0..puffs {
-            let k = 10 + p * 9;
-            let w = 11.0 + h(k) * 22.0;
-            let thick = 2.4 + h(k + 1) * 5.2;
-            let shade = 0.82 + h(k + 2) * 0.16;
-            // Lower lobes are cooler / dimmer so banks read as volumes, not white blobs.
-            let underside = p == 0;
-            let tint = if underside {
-                Vec3::new(0.62 * bank_cool, 0.70 * bank_cool, 0.84)
-            } else {
-                Vec3::new(0.88 * shade, 0.93 * shade, 1.0)
-            };
-            push_cloud(
-                &mut cloud_instances,
-                &cloud,
-                Vec3::new(
-                    cx + (h(k + 3) - 0.5) * w * 0.85,
-                    cy + if underside {
-                        -thick * 0.35
-                    } else {
-                        (h(k + 4) - 0.25) * thick * 0.55
-                    },
-                    cz + (h(k + 5) - 0.5) * w * 0.45,
-                ),
-                Vec3::new(
-                    w * (0.75 + h(k + 6) * 0.45),
-                    thick * if underside { 0.7 } else { 1.0 },
-                    w * (0.45 + h(k + 7) * 0.35),
-                ),
-                h(k + 8) * 3.1,
-                tint,
-                if underside { 0.02 } else { 0.12 + h(k + 9) * 0.1 },
-            );
-        }
-    }
-    // Mid-altitude ribbons between deck and skybox.
-    for bank in 0..18_u32 {
-        let h = |k: u32| hash01(9000u32.wrapping_add(bank.wrapping_mul(97)).wrapping_add(k));
-        let cx = (h(1) - 0.5) * 140.0;
-        let cz = -40.0 - h(2) * 90.0;
-        let cy = 6.0 + h(3) * 14.0;
-        let w = 16.0 + h(4) * 26.0;
-        for lobe in 0..3_u32 {
-            let k = 20 + lobe * 5;
-            push_cloud(
-                &mut cloud_instances,
-                &cloud,
-                Vec3::new(
-                    cx + (h(k) - 0.5) * w * 0.7,
-                    cy + (h(k + 1) - 0.5) * 2.2,
-                    cz + (h(k + 2) - 0.5) * w * 0.35,
-                ),
-                Vec3::new(w * (0.55 + h(k + 3) * 0.35), 2.0 + h(k + 4) * 2.8, w * 0.4),
-                h(k) * 2.4,
-                Vec3::new(0.94, 0.97, 1.0),
-                0.18,
-            );
-        }
-    }
-    // High thin pancakes catching sun (cirrus-like plates).
-    for (x, y, z, w, yaw) in [
-        (-42.0, 22.0, -78.0, 34.0, 0.4),
-        (18.0, 28.0, -98.0, 40.0, -0.7),
-        (56.0, 14.0, -70.0, 26.0, 1.1),
-        (-12.0, 34.0, -118.0, 48.0, 0.2),
-        (38.0, 26.0, -140.0, 36.0, -0.35),
-        (-68.0, 18.0, -108.0, 30.0, 0.85),
-    ] {
-        push_cloud(
-            &mut cloud_instances,
-            &cloud,
-            Vec3::new(x, y, z),
-            Vec3::new(w, w * 0.11, w * 0.42),
-            yaw,
-            Vec3::new(1.0, 0.99, 0.97),
-            0.22,
-        );
-        // Soft shadow plate underneath for thickness.
-        push_cloud(
-            &mut cloud_instances,
-            &cloud,
-            Vec3::new(x, y - w * 0.04, z + 2.0),
-            Vec3::new(w * 0.85, w * 0.07, w * 0.36),
-            yaw + 0.3,
-            Vec3::new(0.72, 0.78, 0.9),
-            0.04,
-        );
-    }
-
     let island_instance = mesh_instance(&island, Mat4::IDENTITY, Vec4::new(1.0, 1.0, 1.0, 1.0));
     let glow_instance = mesh_instance(&glow, Mat4::IDENTITY, Vec4::new(1.1, 1.2, 1.5, 1.7));
 
@@ -336,15 +185,21 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
             Vec3::new(0.35, 0.85, 1.0),
             40,
         ),
-        // Mist rising from under the island.
+        // Soft mist rising from under the island (shader clouds handle the sky).
         Emitter::motes(
             Vec3::new(0.0, -6.0, -2.0),
-            9.0,
-            Vec3::new(0.85, 0.93, 1.0),
-            40,
+            11.0,
+            Vec3::new(0.78, 0.88, 1.0),
+            55,
+        ),
+        Emitter::motes(
+            Vec3::new(-5.0, -8.5, -6.0),
+            14.0,
+            Vec3::new(0.72, 0.84, 0.98),
+            35,
         ),
     ];
-    // Waterfalls spilling off the rim of the deck into the cloud sea.
+    // Waterfalls spilling off the rim of the deck into the haze below.
     emitters.push(waterfall(Vec3::new(-7.6, -0.2, 2.4), 0.25, 80));
     emitters.push(waterfall(Vec3::new(4.9, -0.4, 3.3), 0.3, 90));
     emitters.push(waterfall(Vec3::new(8.1, -0.3, -0.9), 0.2, 60));
@@ -367,10 +222,6 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
                 instances: lod_instances,
             },
             MeshBatch {
-                mesh: cloud,
-                instances: cloud_instances,
-            },
-            MeshBatch {
                 mesh: slab,
                 instances: slab_instances,
             },
@@ -380,16 +231,17 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
             },
         ],
         sun: Sun {
-            direction: Vec3::new(-0.28, 0.78, 0.56).normalize(),
-            color: Vec3::new(1.0, 0.94, 0.82),
-            intensity: 3.55,
+            // Slightly lower sun for a clearer aureole and warmer horizon.
+            direction: Vec3::new(-0.35, 0.62, 0.70).normalize(),
+            color: Vec3::new(1.0, 0.96, 0.88),
+            intensity: 3.35,
         },
         sky: SkyStyle {
-            // Warm horizon rim into a deeper overhead blue for clearer cloud silhouette.
-            horizon: Vec3::new(0.62, 0.78, 0.98),
-            zenith: Vec3::new(0.06, 0.28, 0.78),
-            abyss: Vec3::new(0.28, 0.48, 0.82),
-            sun_glow: 1.05,
+            // Clear-day Earth palette for the atmospheric sky shader.
+            horizon: Vec3::new(0.72, 0.84, 0.95),
+            zenith: Vec3::new(0.12, 0.38, 0.82),
+            abyss: Vec3::new(0.42, 0.58, 0.78),
+            sun_glow: 1.15,
             floor_fog: false,
         },
         emitters,
