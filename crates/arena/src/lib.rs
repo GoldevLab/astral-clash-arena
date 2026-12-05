@@ -1649,7 +1649,7 @@ impl ArenaWorld {
 
 /// Who wins when the clock runs out: more stocks, then the lower damage as shown on the
 /// HUD. `None` is a true tie, which goes to sudden death.
-fn timeout_winner(stocks: [u8; 2], percent: [f32; 2]) -> Option<usize> {
+pub(crate) fn timeout_winner(stocks: [u8; 2], percent: [f32; 2]) -> Option<usize> {
     if stocks[0] != stocks[1] {
         return Some(if stocks[0] > stocks[1] { 0 } else { 1 });
     }

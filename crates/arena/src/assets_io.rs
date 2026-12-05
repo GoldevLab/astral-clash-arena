@@ -34,10 +34,10 @@ pub fn load_custom_vrm_from_bytes(bytes: &[u8], file_name: &str) -> Result<(Figh
     Ok((spec, avatar))
 }
 
-fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 19]) -> Result<Clips> {
+fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 27]) -> Result<Clips> {
     let mut iter = clip_bytes.into_iter();
     let mut next = || -> Result<motor_core::HumanoidClip> {
-        let (name, bytes) = iter.next().expect("19 clips");
+        let (name, bytes) = iter.next().expect("27 clips");
         parse_mclip(&bytes).with_context(|| format!("loading clip '{name}'"))
     };
     Ok(Clips {
@@ -50,12 +50,20 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 19]) -> Result<Clips> {
         land: next()?,
         crouch: next()?,
         jab: next()?,
+        jab2: next()?,
         smash: next()?,
         nair: next()?,
         up_atk: next()?,
         down_atk: next()?,
         dair: next()?,
         dodge: next()?,
+        shield: next()?,
+        grab: next()?,
+        throw: next()?,
+        crouch_walk: next()?,
+        special_n: next()?,
+        special_u: next()?,
+        dash_atk: next()?,
         hitstun: next()?,
         tumble: next()?,
         win: next()?,
@@ -63,7 +71,7 @@ fn parse_clips_from_bytes(clip_bytes: [(&str, Vec<u8>); 19]) -> Result<Clips> {
     })
 }
 
-const CLIP_FILES: [&str; 19] = [
+const CLIP_FILES: [&str; 27] = [
     "clips/idle.mclip",
     "clips/walk.mclip",
     "clips/run.mclip",
@@ -73,12 +81,20 @@ const CLIP_FILES: [&str; 19] = [
     "clips/land.mclip",
     "clips/crouch.mclip",
     "clips/jab.mclip",
+    "clips/jab2.mclip",
     "clips/smash.mclip",
     "clips/nair.mclip",
     "clips/up_atk.mclip",
     "clips/down_atk.mclip",
     "clips/dair.mclip",
     "clips/dodge.mclip",
+    "clips/shield.mclip",
+    "clips/grab.mclip",
+    "clips/throw.mclip",
+    "clips/crouch_walk.mclip",
+    "clips/special_n.mclip",
+    "clips/special_u.mclip",
+    "clips/dash_atk.mclip",
     "clips/hitstun.mclip",
     "clips/tumble.mclip",
     "clips/win.mclip",
@@ -128,9 +144,9 @@ pub async fn load_all_assets(
             Ok((*rel, bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    let clip_arr: [(&str, Vec<u8>); 19] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 27] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 19 clip entries"))?;
+        .map_err(|_| anyhow!("expected 27 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);
@@ -213,9 +229,9 @@ pub async fn load_all_assets(
         let bytes = fetch_bytes(&format!("assets/{rel}")).await?;
         clip_vec.push((*rel, bytes));
     }
-    let clip_arr: [(&str, Vec<u8>); 19] = clip_vec
+    let clip_arr: [(&str, Vec<u8>); 27] = clip_vec
         .try_into()
-        .map_err(|_| anyhow!("expected 19 clip entries"))?;
+        .map_err(|_| anyhow!("expected 27 clip entries"))?;
     let clips = parse_clips_from_bytes(clip_arr)?;
 
     let total = specs.len().max(1);

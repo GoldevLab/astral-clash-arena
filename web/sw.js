@@ -1,4 +1,4 @@
-const CACHE_NAME = "astral-clash-v26";
+const CACHE_NAME = "astral-clash-v29";
 
 const PRECACHE_URLS = [
   "./",
@@ -17,13 +17,22 @@ const PRECACHE_URLS = [
   "./assets/clips/double_jump.mclip",
   "./assets/clips/fall.mclip",
   "./assets/clips/land.mclip",
+  "./assets/clips/crouch.mclip",
   "./assets/clips/jab.mclip",
+  "./assets/clips/jab2.mclip",
   "./assets/clips/smash.mclip",
   "./assets/clips/nair.mclip",
   "./assets/clips/up_atk.mclip",
   "./assets/clips/down_atk.mclip",
   "./assets/clips/dair.mclip",
   "./assets/clips/dodge.mclip",
+  "./assets/clips/shield.mclip",
+  "./assets/clips/grab.mclip",
+  "./assets/clips/throw.mclip",
+  "./assets/clips/crouch_walk.mclip",
+  "./assets/clips/special_n.mclip",
+  "./assets/clips/special_u.mclip",
+  "./assets/clips/dash_atk.mclip",
   "./assets/clips/hitstun.mclip",
   "./assets/clips/tumble.mclip",
   "./assets/clips/win.mclip",

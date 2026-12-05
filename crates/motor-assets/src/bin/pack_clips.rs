@@ -9,6 +9,8 @@ struct ClipSpec {
     out_name: &'static str,
     src: &'static str,
     looping: bool,
+    /// Keep hips height locked at standing. Off for crouch so the squat reads.
+    hold_height: bool,
     range: Option<(f32, f32)>,
 }
 
@@ -29,115 +31,202 @@ fn main() -> Result<()> {
             out_name: "idle",
             src: "mu:boxing_idle.fbx",
             looping: true,
+            hold_height: true,
             range: None,
         },
         ClipSpec {
             out_name: "walk",
             src: "fw:Walking.fbx",
             looping: true,
+            hold_height: true,
             range: None,
         },
         ClipSpec {
             out_name: "run",
             src: "fw:FastRun.fbx",
             looping: true,
+            hold_height: true,
             range: None,
         },
         ClipSpec {
             out_name: "jump",
             src: "fw:StandingJump.fbx",
             looping: false,
+            hold_height: true,
             range: Some((0.16, 0.72)),
         },
         ClipSpec {
             out_name: "double_jump",
             src: "vr:Aerial Backflip To Land.fbx",
             looping: false,
+            hold_height: true,
             range: Some((0.05, 0.85)),
         },
         ClipSpec {
             out_name: "fall",
             src: "mu:fall_idle.fbx",
             looping: true,
+            hold_height: true,
             range: None,
         },
         ClipSpec {
             out_name: "land",
             src: "mu:hard_land.fbx",
             looping: false,
+            hold_height: true,
             range: Some((0.0, 0.85)),
         },
         ClipSpec {
             out_name: "crouch",
-            src: "fw:CrouchIdle.fbx",
+            // Low Crouching Idle: hips drop ~0.48× standing height so the squat reads.
+            src: "mu:crouch_low.fbx",
             looping: true,
+            hold_height: false,
             range: None,
         },
         ClipSpec {
+            // Cross Punch: impact ~1.08s. Keep windup→punch→short retract so Q reads complete.
             out_name: "jab",
-            src: "mu:jab.fbx",
+            src: "mu:cross_punch.fbx",
             looping: false,
-            range: None,
+            hold_height: true,
+            range: Some((0.72, 1.32)),
         },
         ClipSpec {
+            // Hook Punch for jab 2/3 in the chain.
+            out_name: "jab2",
+            src: "mu:hook.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.55, 1.20)),
+        },
+        ClipSpec {
+            // MMA Roundhouse: foot peak ~0.83s. Window centers the kick on the active frames.
             out_name: "smash",
             src: "mu:smash.fbx",
             looping: false,
-            range: Some((0.05, 0.95)),
+            hold_height: true,
+            range: Some((0.45, 1.15)),
         },
         ClipSpec {
             out_name: "nair",
             src: "vr:Spinning Flip Kick.fbx",
             looping: false,
+            hold_height: true,
             range: Some((0.12, 0.72)),
         },
         ClipSpec {
             out_name: "hitstun",
             src: "mu:hit_reaction.fbx",
             looping: false,
+            hold_height: true,
             range: Some((0.0, 0.70)),
         },
         ClipSpec {
             out_name: "tumble",
             src: "vr:Getting Hit And Flipping Backwards.fbx",
             looping: true,
+            hold_height: true,
             range: Some((0.10, 0.88)),
         },
         ClipSpec {
             out_name: "win",
             src: "vr:Celebrating After A Win.fbx",
             looping: true,
+            hold_height: true,
             range: None,
         },
         ClipSpec {
             out_name: "defeat",
             src: "vr:Aj Defeat Idle.fbx",
             looping: true,
+            hold_height: true,
             range: None,
         },
         ClipSpec {
+            // Uppercut peak ~0.64s.
             out_name: "up_atk",
             src: "mu:uppercut.fbx",
             looping: false,
-            range: None,
+            hold_height: true,
+            range: Some((0.18, 0.95)),
         },
         ClipSpec {
             out_name: "down_atk",
             src: "vr:Capoeira Ground Spin Kick.fbx",
             looping: false,
+            hold_height: true,
             range: Some((0.08, 0.85)),
         },
         ClipSpec {
             out_name: "dair",
             src: "vr:Front Flip To Kick.fbx",
             looping: false,
+            hold_height: true,
             range: Some((0.12, 0.78)),
         },
         ClipSpec {
+            // Boxing dodge retreat — keep the lean, drop the long settle.
             out_name: "dodge",
             src: "mu:dodge.fbx",
             looping: false,
+            hold_height: true,
+            range: Some((0.12, 0.72)),
+        },
+        ClipSpec {
+            // Inward Block held as a looping shield pose.
+            out_name: "shield",
+            src: "mu:block.fbx",
+            looping: true,
+            hold_height: true,
+            range: Some((0.45, 0.75)),
+        },
+        ClipSpec {
+            // Grab reach / clinch from Mixamo grab-and-twist.
+            out_name: "grab",
+            src: "vr:Grab Attacker Then Twist Arm And Kick Head.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.35, 1.55)),
+        },
+        ClipSpec {
+            // Grab-and-slam for directional throws after a clinch.
+            out_name: "throw",
+            src: "mu:throw_slam.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.85, 2.35)),
+        },
+        ClipSpec {
+            out_name: "crouch_walk",
+            src: "fw:CrouchWalk.fbx",
+            looping: true,
+            hold_height: false,
             range: None,
+        },
+        ClipSpec {
+            // Magic cast for neutral special projectile.
+            out_name: "special_n",
+            src: "mu:cast.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((2.30, 3.55)),
+        },
+        ClipSpec {
+            // Jumping up from idle — up-B recovery launch.
+            out_name: "special_u",
+            src: "mu:special_u.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((0.05, 0.75)),
+        },
+        ClipSpec {
+            // Capoeira forward kick for dash attack / side special.
+            out_name: "dash_atk",
+            src: "vr:Capoeira Forward Kick.fbx",
+            looping: false,
+            hold_height: true,
+            range: Some((1.20, 2.40)),
         },
     ];
 
@@ -156,7 +245,7 @@ fn main() -> Result<()> {
             &ClipOptions {
                 looping: spec.looping,
                 in_place: true,
-                hold_height: true,
+                hold_height: spec.hold_height,
                 range: None,
             },
         )?;
@@ -166,7 +255,7 @@ fn main() -> Result<()> {
                 &ClipOptions {
                     looping: spec.looping,
                     in_place: true,
-                    hold_height: true,
+                    hold_height: spec.hold_height,
                     range: spec.range,
                 },
             )?

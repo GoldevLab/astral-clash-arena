@@ -377,6 +377,8 @@ pub fn resolve_grabs(fighters: &mut [Fighter; 2], bursts: &mut Vec<Burst>, dt: f
             continue;
         };
         fighters[att].holding_timer = 0.0;
+        fighters[att].throw_anim = 0.48;
+        fighters[att].throw_dir = Some(throw);
         fighters[def].release_grab();
         let (angle, base, damage, flip) = match throw {
             ThrowDir::Forward => (38.0_f32, 8.5, 6.0, 1.0),
