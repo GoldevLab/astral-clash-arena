@@ -94,8 +94,8 @@ const LEDGE_GRAB_ABOVE: f32 = 0.55;
 const LEDGE_GRAB_VY_MAX: f32 = 7.5;
 /// Brief Mixamo "Jumping To Hanging" catch before idle hang.
 const LEDGE_GRAB_CATCH: f32 = 0.28;
-/// Gameplay pull-up window (Smash-like). Mixamo Freehang Climb is sampled sped-up into this.
-const LEDGE_CLIMB_DUR: f32 = 0.52;
+/// Pull-up window — long enough for Mixamo Freehang / Braced climb to read.
+const LEDGE_CLIMB_DUR: f32 = 0.92;
 /// Passive drain while the shield is held (percent of max per second).
 const SHIELD_HOLD_DRAIN: f32 = 9.0;
 /// Downward launch speed when starting an aerial dive (S+Ctrl).
@@ -1660,8 +1660,21 @@ impl Fighter {
                 self.sfx_dodge = true;
                 self.sfx_ledge = true;
                 self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 9));
+            } else if input.up {
+                // W / stick-up: Mixamo climb onto the deck (must beat jump — W also sets jump).
+                self.buf_jump = 0.0;
+                self.invuln = self.invuln.max(LEDGE_CLIMB_DUR + 0.12);
+                self.action = Action::LedgeClimb {
+                    timer: 0.0,
+                    edge_x,
+                    inward,
+                    top,
+                };
+                self.anim_time = 0.0;
+                self.sfx_ledge = true;
+                self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 5));
             } else if input.jump || self.buf_jump > 0.0 {
-                // Ledge jump: quick hop onto the stage (faster than Mixamo climb).
+                // Touch JUMP / pure jump (no up): quick hop off the ledge.
                 self.buf_jump = 0.0;
                 self.body.position.x = edge_x + inward * 0.4;
                 self.body.position.y = top + 0.08;
@@ -1679,18 +1692,6 @@ impl Fighter {
                 self.anim_time = 0.0;
                 self.sfx_ledge = true;
                 self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 7));
-            } else if input.up {
-                self.buf_jump = 0.0;
-                self.invuln = self.invuln.max(LEDGE_CLIMB_DUR + 0.12);
-                self.action = Action::LedgeClimb {
-                    timer: 0.0,
-                    edge_x,
-                    inward,
-                    top,
-                };
-                self.anim_time = 0.0;
-                self.sfx_ledge = true;
-                self.burst_dust = Some((Vec3::new(edge_x, top, 0.0), -inward, 5));
             }
         }
         let jab_cancel = matches!(
@@ -3201,7 +3202,7 @@ impl Fighter {
                     }
                 }
                 Action::LedgeClimb { timer, .. } => {
-                    // Compress Mixamo Freehang Climb into the short Smash-like getup window.
+                    // Mixamo Freehang Climb / Braced Hang pull-up onto the deck.
                     let t = Self::attack_anim_t(timer, LEDGE_CLIMB_DUR, &clips.ledge_climb);
                     clips.ledge_climb.sample(t, &mut target);
                 }
@@ -3341,7 +3342,9 @@ impl Fighter {
                     ..
                 } => 0.028,
                 Action::Attack { .. } | Action::ChargeSmash { .. } => 0.012,
-                Action::LedgeHang { .. } | Action::LedgeClimb { .. } => 0.03,
+                Action::LedgeHang { .. } => 0.03,
+                // Snap into the pull-up so the climb clip reads immediately.
+                Action::LedgeClimb { .. } => 0.018,
                 Action::Dodge { .. } | Action::Hitstun { .. } | Action::Tumble { .. } => 0.04,
                 _ => BLEND,
             }
@@ -4250,7 +4253,7 @@ mod tests {
         };
         f.step(&avatar, &clips, &stage, climb, STEP, true);
         assert!(matches!(f.action, Action::LedgeClimb { .. }));
-        for _ in 0..50 {
+        for _ in 0..80 {
             f.step(&avatar, &clips, &stage, Input::default(), STEP, true);
         }
         assert!(f.body.grounded, "climb should plant on the deck");
@@ -4295,6 +4298,33 @@ mod tests {
             matches!(fj.action, Action::Jump),
             "ledge jump should hop, got {:?}",
             fj.action
+        );
+
+        // W sets both up+jump — climb anim must win over the hop.
+        let mut fw = Fighter::new(
+            &avatar,
+            FighterSpec::custom("W".into(), "w".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        hang(&mut fw);
+        fw.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                up: true,
+                jump: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(fw.action, Action::LedgeClimb { .. }),
+            "up+jump (W) should climb with anim, got {:?}",
+            fw.action
         );
 
         let mut fr = Fighter::new(
@@ -4986,10 +5016,12 @@ mod tests {
             ..Input::default()
         };
         let mut grabbed = false;
-        for _ in 0..240 {
-            let input = if grabbed {
+        let mut climb_started = false;
+        for _ in 0..400 {
+            let input = if climb_started {
+                Input::default()
+            } else if grabbed {
                 Input {
-                    jump: true,
                     up: true,
                     ..Input::default()
                 }
@@ -5000,17 +5032,28 @@ mod tests {
             if matches!(f.action, Action::LedgeHang { .. }) {
                 grabbed = true;
             }
-            if f.body.grounded && grabbed {
+            if matches!(f.action, Action::LedgeClimb { .. }) {
+                climb_started = true;
+            }
+            if matches!(f.action, Action::Idle) && climb_started && f.body.grounded {
                 break;
             }
         }
         assert!(grabbed, "never grabbed the island ledge");
+        assert!(climb_started, "never started Mixamo climb, action {:?}", f.action);
         assert!(
             f.body.grounded,
-            "should end up standing, pos {:?}",
-            f.body.position
+            "should end up standing, pos {:?} action {:?}",
+            f.body.position,
+            f.action
         );
-        assert!(f.body.position.y > -0.6);
+        let top = solid.top_at(f.body.position.x).unwrap_or(0.0);
+        assert!(
+            f.body.position.y > top - 0.35,
+            "should be near deck top={top} pos {:?} action {:?}",
+            f.body.position,
+            f.action
+        );
     }
 
     #[test]

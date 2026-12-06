@@ -91,19 +91,20 @@ impl StageGeometry {
         if let Some(solid) = self.solid.as_ref() {
             let left = solid.min_x();
             let right = solid.max_x();
-            // Prefer the tip column itself; fall back slightly inward if the tip is open air.
-            if let Some(top) = solid
-                .top_at(left)
-                .or_else(|| solid.top_at(left + 0.15))
-                .or_else(|| solid.top_at(left + 0.35))
-            {
+            // Tip columns on rock meshes can sit below the walkable deck. Take the highest
+            // surface among the tip and a few inward samples so climb/hang land on the lip.
+            let left_top = [left, left + 0.15, left + 0.35, left + 0.55]
+                .into_iter()
+                .filter_map(|x| solid.top_at(x))
+                .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some(top) = left_top {
                 out.push((left, 1.0, top));
             }
-            if let Some(top) = solid
-                .top_at(right)
-                .or_else(|| solid.top_at(right - 0.15))
-                .or_else(|| solid.top_at(right - 0.35))
-            {
+            let right_top = [right, right - 0.15, right - 0.35, right - 0.55]
+                .into_iter()
+                .filter_map(|x| solid.top_at(x))
+                .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some(top) = right_top {
                 out.push((right, -1.0, top));
             }
         } else {

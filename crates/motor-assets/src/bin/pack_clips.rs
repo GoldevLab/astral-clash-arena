@@ -292,12 +292,13 @@ fn main() -> Result<()> {
             range: None,
         },
         ClipSpec {
-            // Mixamo Freehang Climb — pull up from a ledge hang onto the deck.
+            // Mixamo Braced Hang To Crouch — hang → pull onto the deck (reads better than
+            // Freehang Climb when compressed into the getup window).
             out_name: "ledge_climb",
-            src: "mu:ledge_climb.fbx",
+            src: "mu:ledge_climb_braced.fbx",
             looping: false,
             hold_height: false,
-            range: Some((0.0, 1.85)),
+            range: Some((0.05, 1.55)),
         },
         ClipSpec {
             // Mixamo Falling To Roll — aerial dive (S+Ctrl).
