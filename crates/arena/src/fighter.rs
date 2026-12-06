@@ -94,8 +94,10 @@ const LEDGE_GRAB_ABOVE: f32 = 0.55;
 const LEDGE_GRAB_VY_MAX: f32 = 7.5;
 /// Brief Mixamo "Jumping To Hanging" catch before idle hang.
 const LEDGE_GRAB_CATCH: f32 = 0.28;
-/// Pull-up window — long enough for Mixamo Freehang / Braced climb to read.
-const LEDGE_CLIMB_DUR: f32 = 0.92;
+/// Pull-up window — hands stay on the lip, then the body plants onto the deck.
+const LEDGE_CLIMB_DUR: f32 = 1.05;
+/// Fraction of the climb while hands stay glued to the stage lip.
+const LEDGE_CLIMB_HAND_LOCK: f32 = 0.55;
 /// Passive drain while the shield is held (percent of max per second).
 const SHIELD_HOLD_DRAIN: f32 = 9.0;
 /// Downward launch speed when starting an aerial dive (S+Ctrl).
@@ -1445,17 +1447,29 @@ impl Fighter {
             } => {
                 timer += dt;
                 let t = (timer / LEDGE_CLIMB_DUR).clamp(0.0, 1.0);
-                // Ease from hang pose onto the deck.
-                let ease = t * t * (3.0 - 2.0 * t);
                 self.body.velocity = Vec3::ZERO;
                 self.body.grounded = false;
                 self.body.on_platform = false;
-                self.body.position.x = edge_x + inward * (-LEDGE_HANG_INSET + 0.55 * ease);
-                self.body.position.y = top - LEDGE_HANG_DROP + (LEDGE_HANG_DROP + 0.05) * ease;
                 self.body.face_right = inward > 0.0;
+                // Hold under the lip while hands pull; then rise onto the deck.
+                // (Hand snap in animate keeps palms on the edge during the lock phase.)
+                let hang_x = edge_x + inward * (-LEDGE_HANG_INSET);
+                let hang_y = top - LEDGE_HANG_DROP;
+                let deck_x = edge_x + inward * 0.48;
+                let deck_y = top + 0.05;
+                if t < LEDGE_CLIMB_HAND_LOCK {
+                    self.body.position.x = hang_x;
+                    self.body.position.y = hang_y;
+                } else {
+                    let u = ((t - LEDGE_CLIMB_HAND_LOCK) / (1.0 - LEDGE_CLIMB_HAND_LOCK))
+                        .clamp(0.0, 1.0);
+                    let ease = u * u * (3.0 - 2.0 * u);
+                    self.body.position.x = hang_x + (deck_x - hang_x) * ease;
+                    self.body.position.y = hang_y + (deck_y - hang_y) * ease;
+                }
                 if timer >= LEDGE_CLIMB_DUR {
-                    self.body.position.x = edge_x + inward * 0.48;
-                    self.body.position.y = top + 0.05;
+                    self.body.position.x = deck_x;
+                    self.body.position.y = deck_y;
                     self.body.velocity = Vec3::new(inward * 2.8, 0.0, 0.0);
                     self.body.grounded = true;
                     self.body.air_jumps = 1;
@@ -3279,7 +3293,7 @@ impl Fighter {
                     }
                 }
                 Action::LedgeClimb { timer, .. } => {
-                    // Mixamo Freehang Climb / Braced Hang pull-up onto the deck.
+                    // Freehang Climb: sample through the pull-up while hands lock on the lip.
                     let t = Self::attack_anim_t(timer, LEDGE_CLIMB_DUR, &clips.ledge_climb);
                     clips.ledge_climb.sample(t, &mut target);
                 }
@@ -3504,10 +3518,29 @@ impl Fighter {
                 .skeleton
                 .world_matrices(&self.locals, root, &mut self.world);
         }
-        // Hang / catch: pull the fighter so a hand sits on the stage collision lip.
-        // Mixamo hang clips reach overhead (not sideways), so the body ends under the tip.
-        if let Action::LedgeHang { edge_x, top, .. } = self.action {
-            if self.snap_hang_hands_to_lip(avatar, edge_x, top) {
+        // Hang / early climb: keep a hand on the stage lip so palms don't float up.
+        // Mixamo hang/climb clips reach overhead; the body hangs under the tip until mid pull-up.
+        let lip_snap = match self.action {
+            Action::LedgeHang { edge_x, top, .. } => Some((edge_x, top, 1.0)),
+            Action::LedgeClimb {
+                timer, edge_x, top, ..
+            } => {
+                let t = (timer / LEDGE_CLIMB_DUR).clamp(0.0, 1.0);
+                if t < LEDGE_CLIMB_HAND_LOCK {
+                    // Full lock while hanging under the lip.
+                    Some((edge_x, top, 1.0))
+                } else if t < 0.82 {
+                    // Ease hands off as the body mounts the deck.
+                    let fade = 1.0 - (t - LEDGE_CLIMB_HAND_LOCK) / (0.82 - LEDGE_CLIMB_HAND_LOCK);
+                    Some((edge_x, top, fade.clamp(0.0, 1.0)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((edge_x, top, weight)) = lip_snap {
+            if self.snap_hang_hands_to_lip(avatar, edge_x, top, weight) {
                 root = Mat4::from_rotation_translation(
                     Quat::from_rotation_y(yaw),
                     self.body.position + jitter + Vec3::Y * self.lift,
@@ -3570,8 +3603,18 @@ impl Fighter {
     }
 
     /// Move the root so the nearest hand sits on the stage collision lip `(edge_x, top)`.
-    /// Returns true when the body was adjusted (caller should rebuild world matrices).
-    fn snap_hang_hands_to_lip(&mut self, avatar: &Avatar, edge_x: f32, top: f32) -> bool {
+    /// `weight` (0..=1) fades the correction during climb getup. Returns true when adjusted.
+    fn snap_hang_hands_to_lip(
+        &mut self,
+        avatar: &Avatar,
+        edge_x: f32,
+        top: f32,
+        weight: f32,
+    ) -> bool {
+        let weight = weight.clamp(0.0, 1.0);
+        if weight <= 1.0e-3 {
+            return false;
+        }
         // Tiny outward bias so the torso stays just outside the solid tip.
         let outward = if self.body.face_right { -1.0 } else { 1.0 };
         let lip = Vec3::new(edge_x + outward * 0.03, top, 0.0);
@@ -3587,15 +3630,17 @@ impl Fighter {
         let Some((dist, hand)) = best else {
             return false;
         };
-        // Mixamo hang reaches overhead; ignore rest/punch binds so tests & idle don't teleport.
-        if hand.y < self.body.position.y + 1.35 {
+        // Mixamo hang/climb reach overhead; ignore rest/punch binds so idle doesn't teleport.
+        // Climb mid-frames drop the reach slightly — allow a softer threshold while weighted.
+        let min_reach = 1.35 - 0.35 * (1.0 - weight);
+        if hand.y < self.body.position.y + min_reach {
             return false;
         }
         // Overhead hang clips start ~1.5–2m off the lip; still pull them onto it.
         if dist > 2.4 {
             return false;
         }
-        let err = lip - hand;
+        let err = (lip - hand) * weight;
         self.body.position.x += err.x.clamp(-1.5, 1.5);
         self.body.position.y += err.y.clamp(-1.5, 1.5);
         true
