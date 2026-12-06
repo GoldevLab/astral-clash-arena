@@ -1110,7 +1110,21 @@ impl Fighter {
                 self.buf_dodge = INPUT_BUFFER;
             }
             if input.attack {
-                self.buf_attack = INPUT_BUFFER;
+                // During a mash-Q string, keep the next hit queued through the first
+                // punch's longer link lock (otherwise 7f buffer expires mid-swing).
+                let jab_queue = matches!(
+                    self.action,
+                    Action::Attack {
+                        kind: MoveKind::Jab,
+                        ..
+                    }
+                ) && self.jab_chain > 0
+                    && self.jab_chain < JAB_COMBO_MAX;
+                self.buf_attack = if jab_queue {
+                    MoveKind::Jab.data().duration
+                } else {
+                    INPUT_BUFFER
+                };
             }
             if input.jump {
                 self.buf_jump = INPUT_BUFFER;
@@ -1906,7 +1920,7 @@ impl Fighter {
                 kind: MoveKind::Jab,
                 timer,
                 ..
-            } if Self::jab_combo_link_open(timer)
+            } if Self::jab_combo_link_open(timer, self.jab_chain)
         ) && want_attack
             && self.body.grounded
             && self.jab_chain < JAB_COMBO_MAX
@@ -2780,10 +2794,16 @@ impl Fighter {
         }
     }
 
-    /// Link window so mashing A/Q keeps the string flowing (opens mid-active).
-    fn jab_combo_link_open(timer: f32) -> bool {
+    /// Link window so mashing A/Q keeps the string flowing.
+    /// First hand punch waits until near the end of active so the cross lands fully;
+    /// later hits cancel mid-active for a snappy mash string.
+    fn jab_combo_link_open(timer: f32, chain: u8) -> bool {
         let data = MoveKind::Jab.data();
-        let open = (data.startup + data.active * 0.45).max(0.16);
+        let open = if chain <= 1 {
+            data.startup + data.active * 0.95
+        } else {
+            (data.startup + data.active * 0.45).max(0.16)
+        };
         timer >= open && timer < data.duration
     }
 
@@ -3102,6 +3122,8 @@ impl Fighter {
         let move_dur = move_dur.max(0.001);
         let u = (timer / move_dur).clamp(0.0, 1.0);
         if chain <= 1 {
+            // Reach full punch extension before the typical mash cancel (~95% active).
+            let u = (u / 0.72).clamp(0.0, 1.0);
             return u * clip_dur;
         }
         // Start each linked clip near the swing, not the settle/idle head.
@@ -5941,11 +5963,15 @@ mod tests {
         let mut f = test_fighter(&avatar, 0.0, true);
         f.jab_chain = 1;
         let data = MoveKind::Jab.data();
-        // Link opens mid-active so mashing Q keeps the string flowing.
-        let link_t = data.startup + data.active * 0.5;
-        assert!(Fighter::jab_combo_link_open(link_t));
+        // First punch must nearly finish; later hits cancel mid-active.
+        let first_link = data.startup + data.active * 0.95;
+        let later_link = data.startup + data.active * 0.5;
+        assert!(Fighter::jab_combo_link_open(first_link, 1));
+        assert!(!Fighter::jab_combo_link_open(later_link, 1));
+        assert!(Fighter::jab_combo_link_open(later_link, 2));
 
         for next in 2..=5 {
+            let link_t = if next == 2 { first_link } else { later_link };
             f.action = Action::Attack {
                 kind: MoveKind::Jab,
                 timer: link_t,
