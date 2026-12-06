@@ -267,13 +267,13 @@ fn main() -> Result<()> {
             range: Some((1.20, 2.40)),
         },
         ClipSpec {
-            // Mixamo Soccer Slide Tackle — leaner feet-first derape (Ctrl while sprinting).
-            // Window keeps the low surfing pose; cuts the long get-up.
+            // Mixamo Running Slide — Fortnite-style derrape (run → slide → recover).
+            // Trim the stand-up; keep the drop-in and low surfing body.
             out_name: "slide",
-            src: "mu:soccer_slide.fbx",
+            src: "mu:running_slide.fbx",
             looping: false,
             hold_height: false,
-            range: Some((0.38, 1.18)),
+            range: Some((0.12, 1.22)),
         },
         ClipSpec {
             // Mixamo Jumping To Hanging — Ledge Hit To Hanging Braced (catch).

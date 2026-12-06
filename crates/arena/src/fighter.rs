@@ -79,7 +79,7 @@ const JUMP_SQUAT: f32 = 0.05;
 /// Horizontal speed while holding crouch (fraction of walk).
 const CROUCH_MOVE_SCALE: f32 = 0.38;
 /// Min ground speed (or Run state) to start a Fortnite-style slide.
-const SLIDE_MIN_SPEED: f32 = 3.2;
+const SLIDE_MIN_SPEED: f32 = 2.4;
 /// Horizontal burst when the slide starts.
 const SLIDE_SPEED: f32 = 12.0;
 /// Seed drop below the lip before hand-bone snap (Mixamo hang reaches overhead).
@@ -460,9 +460,9 @@ impl MoveKind {
                 hitlag: 0.14,
             },
             MoveKind::Slide => MoveData {
-                startup: 0.05,
-                active: 0.38,
-                duration: 0.78,
+                startup: 0.04,
+                active: 0.42,
+                duration: 0.88,
                 damage: 10.5,
                 base_kb: 6.4,
                 kb_scale: 0.08,
@@ -2037,11 +2037,14 @@ impl Fighter {
         } else if can_act
             && input.slide
             && self.body.grounded
-            && (matches!(self.action, Action::Run | Action::WalkToRun { .. })
-                || self.body.velocity.x.abs() >= SLIDE_MIN_SPEED
-                || (input.sprint && wish.abs() > 0.2))
+            && (matches!(
+                self.action,
+                Action::Run | Action::WalkToRun { .. } | Action::Walk
+            ) || self.body.velocity.x.abs() >= SLIDE_MIN_SPEED
+                || (input.sprint && wish.abs() > 0.15)
+                || wish.abs() > 0.55 && self.body.velocity.x.abs() > 1.4)
         {
-            // Fortnite slide: Control while sprinting / at run speed.
+            // Fortnite derrape: Control while running / with forward momentum.
             let dir = if wish.abs() > 0.15 {
                 wish.signum()
             } else if self.body.velocity.x.abs() > 0.2 {
@@ -3363,14 +3366,14 @@ impl Fighter {
                             clips.dair.sample(t, &mut target);
                         }
                         MoveKind::Slide => {
-                            // Drop into the derape fast, linger low, then ease up.
+                            // Running Slide: snap into the low derrape, surf, slight recover.
                             let u = (timer / move_dur.max(0.001)).clamp(0.0, 1.0);
-                            let biased = if u < 0.18 {
-                                (u / 0.18) * 0.22
-                            } else if u < 0.72 {
-                                0.22 + ((u - 0.18) / 0.54) * 0.48
+                            let biased = if u < 0.14 {
+                                (u / 0.14) * 0.28
+                            } else if u < 0.78 {
+                                0.28 + ((u - 0.14) / 0.64) * 0.42
                             } else {
-                                0.70 + ((u - 0.72) / 0.28) * 0.30
+                                0.70 + ((u - 0.78) / 0.22) * 0.28
                             };
                             let t = biased * clips.slide.duration().max(0.001);
                             clips.slide.sample(t, &mut target);
@@ -5438,6 +5441,40 @@ mod tests {
             f.action
         );
         assert!(f.body.velocity.x > 8.0);
+
+        // Momentum alone (Walk + vx) should still derrape — Fortnite feel.
+        let mut fw = Fighter::new(
+            &avatar,
+            FighterSpec::custom("Walk".into(), "w".into()),
+            0.0,
+            true,
+        )
+        .unwrap();
+        fw.action = Action::Walk;
+        fw.body.velocity.x = 3.0;
+        fw.step(
+            &avatar,
+            &clips,
+            &stage,
+            Input {
+                move_x: 1.0,
+                slide: true,
+                ..Input::default()
+            },
+            STEP,
+            true,
+        );
+        assert!(
+            matches!(
+                fw.action,
+                Action::Attack {
+                    kind: MoveKind::Slide,
+                    ..
+                }
+            ),
+            "walk+momentum should slide, got {:?}",
+            fw.action
+        );
     }
 
     #[test]
