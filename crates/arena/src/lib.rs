@@ -572,8 +572,8 @@ impl ArenaWorld {
         let stick_x = self.stick_vec[0];
         let stick_y = self.stick_vec[1];
         // On touch, stick Y aims smash/special/DI while ATK or SPEC is held.
-        let aim_vert = self.is_touch_held(TouchControl::Attack)
-            || self.is_touch_held(TouchControl::Special);
+        let aim_vert =
+            self.is_touch_held(TouchControl::Attack) || self.is_touch_held(TouchControl::Special);
         let stick_vert = !self.show_touch_pad || aim_vert;
         let left1 = self.held_keys.contains(&KeyCode::KeyA)
             || (p1_alt && self.held_keys.contains(&KeyCode::ArrowLeft));
@@ -2137,7 +2137,9 @@ fn action_from_snap(s: &FighterSnap) -> Action {
         2 => Action::Run,
         3 => Action::Jump,
         4 => Action::Fall,
-        5 => Action::Land { timer: s.anim.max(0.08) },
+        5 => Action::Land {
+            timer: s.anim.max(0.08),
+        },
         6 => Action::Attack {
             kind: crate::fighter::MoveKind::Jab,
             timer: s.anim.max(0.05),
@@ -2524,8 +2526,8 @@ impl ApplicationHandler<InitEvent> for AppRunner {
                                     _ => 0.0,
                                 };
                                 if step != 0.0 {
-                                    w.title_menu_scroll = (w.title_menu_scroll + step)
-                                        .clamp(0.0, w.title_scroll_max);
+                                    w.title_menu_scroll =
+                                        (w.title_menu_scroll + step).clamp(0.0, w.title_scroll_max);
                                 }
                             }
                         }

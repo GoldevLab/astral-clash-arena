@@ -1347,7 +1347,10 @@ impl Fighter {
                     self.action = Action::Land { timer };
                 }
             }
-            Action::ChargeSmash { timer, dir: smash_dir } => {
+            Action::ChargeSmash {
+                timer,
+                dir: smash_dir,
+            } => {
                 let next_t = timer + dt;
                 // Smash Ultimate / Melee habit: drop charge straight into a shield or roll.
                 if input.shield || input.dodge || self.buf_dodge > 0.0 {
@@ -1802,9 +1805,8 @@ impl Fighter {
         let spot_press = input.dodge && self.body.grounded && wish_raw.abs() <= 0.25 && input.down;
         let want_dodge = roll_press || spot_press || roll_from_shield || self.buf_dodge > 0.0;
         // Sustained A + direction arms smash charge without a fresh press frame.
-        let hold_smash_intent = input.attack_held
-            && !input.attack
-            && (input.up || input.down || wish_raw.abs() > 0.35);
+        let hold_smash_intent =
+            input.attack_held && !input.attack && (input.up || input.down || wish_raw.abs() > 0.35);
         let want_attack =
             (input.attack || self.buf_attack > 0.0 || hold_smash_intent) && !shield_ok;
         let want_jump = input.jump || self.buf_jump > 0.0;
@@ -3125,7 +3127,9 @@ impl Fighter {
             }
         } else {
             match self.action {
-                Action::Walk => (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.55, 1.05),
+                Action::Walk => {
+                    (self.body.velocity.x.abs() / self.spec.walk_speed).clamp(0.55, 1.05)
+                }
                 Action::WalkToRun { .. } => 1.05,
                 Action::Run => (self.body.velocity.x.abs() / self.spec.run_speed).clamp(0.7, 1.4),
                 Action::Tumble { .. } => 1.35,
@@ -3533,16 +3537,52 @@ impl Fighter {
             (0.11, 0.13, 0.065, 0.085)
         };
 
-        self.push_skel(avatar, HumanBone::Neck, HumanBone::Head, head_r, &mut out, &mut n);
+        self.push_skel(
+            avatar,
+            HumanBone::Neck,
+            HumanBone::Head,
+            head_r,
+            &mut out,
+            &mut n,
+        );
         if out.iter().all(|c| c.is_none()) {
-            self.push_skel(avatar, HumanBone::Chest, HumanBone::Head, head_r, &mut out, &mut n);
+            self.push_skel(
+                avatar,
+                HumanBone::Chest,
+                HumanBone::Head,
+                head_r,
+                &mut out,
+                &mut n,
+            );
         }
-        self.push_skel(avatar, HumanBone::Hips, HumanBone::Chest, torso_r, &mut out, &mut n);
-        self.push_skel(avatar, HumanBone::Chest, HumanBone::Neck, torso_r * 0.85, &mut out, &mut n);
+        self.push_skel(
+            avatar,
+            HumanBone::Hips,
+            HumanBone::Chest,
+            torso_r,
+            &mut out,
+            &mut n,
+        );
+        self.push_skel(
+            avatar,
+            HumanBone::Chest,
+            HumanBone::Neck,
+            torso_r * 0.85,
+            &mut out,
+            &mut n,
+        );
 
         for (u, l, h) in [
-            (HumanBone::LeftUpperArm, HumanBone::LeftLowerArm, HumanBone::LeftHand),
-            (HumanBone::RightUpperArm, HumanBone::RightLowerArm, HumanBone::RightHand),
+            (
+                HumanBone::LeftUpperArm,
+                HumanBone::LeftLowerArm,
+                HumanBone::LeftHand,
+            ),
+            (
+                HumanBone::RightUpperArm,
+                HumanBone::RightLowerArm,
+                HumanBone::RightHand,
+            ),
         ] {
             self.push_skel(avatar, u, l, arm_r, &mut out, &mut n);
             self.push_skel(avatar, l, h, arm_r * 0.92, &mut out, &mut n);
@@ -3550,8 +3590,16 @@ impl Fighter {
 
         if !ledge {
             for (u, l, f) in [
-                (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
-                (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
+                (
+                    HumanBone::LeftUpperLeg,
+                    HumanBone::LeftLowerLeg,
+                    HumanBone::LeftFoot,
+                ),
+                (
+                    HumanBone::RightUpperLeg,
+                    HumanBone::RightLowerLeg,
+                    HumanBone::RightFoot,
+                ),
             ] {
                 self.push_skel(avatar, u, l, leg_r, &mut out, &mut n);
                 self.push_skel(avatar, l, f, leg_r * 0.9, &mut out, &mut n);
@@ -3562,7 +3610,10 @@ impl Fighter {
 
     pub fn active_hitbox(&self, avatar: &Avatar) -> Option<(MoveKind, u32, Capsule)> {
         let (kind, swing_id, caps) = self.active_hitboxes(avatar)?;
-        caps.into_iter().flatten().next().map(|c| (kind, swing_id, c))
+        caps.into_iter()
+            .flatten()
+            .next()
+            .map(|c| (kind, swing_id, c))
     }
 
     /// Strike capsules from the live skeleton only — no phantom reach past the fist/foot.
@@ -3595,13 +3646,25 @@ impl Fighter {
                     let lead = if self.jab_chain >= 5 {
                         // Finisher roundhouse: both legs so the kick reads.
                         [
-                            (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
-                            (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
+                            (
+                                HumanBone::RightUpperLeg,
+                                HumanBone::RightLowerLeg,
+                                HumanBone::RightFoot,
+                            ),
+                            (
+                                HumanBone::LeftUpperLeg,
+                                HumanBone::LeftLowerLeg,
+                                HumanBone::LeftFoot,
+                            ),
                         ]
                         .as_slice()
                     } else {
-                        [(HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot)]
-                            .as_slice()
+                        [(
+                            HumanBone::RightUpperLeg,
+                            HumanBone::RightLowerLeg,
+                            HumanBone::RightFoot,
+                        )]
+                        .as_slice()
                     };
                     for &(u, l, f) in lead {
                         self.push_skel(avatar, u, l, shin_r, &mut caps, &mut n);
@@ -3609,14 +3672,49 @@ impl Fighter {
                     }
                 } else if self.jab_chain == 4 {
                     // Uppercut: lead fist + forearm rising.
-                    self.push_skel(avatar, HumanBone::RightUpperArm, HumanBone::RightLowerArm, fist_r, &mut caps, &mut n);
-                    self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r * 1.05, &mut caps, &mut n);
+                    self.push_skel(
+                        avatar,
+                        HumanBone::RightUpperArm,
+                        HumanBone::RightLowerArm,
+                        fist_r,
+                        &mut caps,
+                        &mut n,
+                    );
+                    self.push_skel(
+                        avatar,
+                        HumanBone::RightLowerArm,
+                        HumanBone::RightHand,
+                        fist_r * 1.05,
+                        &mut caps,
+                        &mut n,
+                    );
                 } else {
-                    self.push_skel(avatar, HumanBone::RightUpperArm, HumanBone::RightLowerArm, fist_r * 0.85, &mut caps, &mut n);
-                    self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r, &mut caps, &mut n);
+                    self.push_skel(
+                        avatar,
+                        HumanBone::RightUpperArm,
+                        HumanBone::RightLowerArm,
+                        fist_r * 0.85,
+                        &mut caps,
+                        &mut n,
+                    );
+                    self.push_skel(
+                        avatar,
+                        HumanBone::RightLowerArm,
+                        HumanBone::RightHand,
+                        fist_r,
+                        &mut caps,
+                        &mut n,
+                    );
                     if self.jab_chain == 2 {
                         // Hook: both fists so the swing fills space.
-                        self.push_skel(avatar, HumanBone::LeftLowerArm, HumanBone::LeftHand, fist_r * 0.9, &mut caps, &mut n);
+                        self.push_skel(
+                            avatar,
+                            HumanBone::LeftLowerArm,
+                            HumanBone::LeftHand,
+                            fist_r * 0.9,
+                            &mut caps,
+                            &mut n,
+                        );
                     }
                 }
             }
@@ -3627,18 +3725,54 @@ impl Fighter {
             | MoveKind::UpSmash
             | MoveKind::Fair
             | MoveKind::Uair => {
-                self.push_skel(avatar, HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, shin_r, &mut caps, &mut n);
-                self.push_skel(avatar, HumanBone::RightLowerLeg, HumanBone::RightFoot, foot_r, &mut caps, &mut n);
+                self.push_skel(
+                    avatar,
+                    HumanBone::RightUpperLeg,
+                    HumanBone::RightLowerLeg,
+                    shin_r,
+                    &mut caps,
+                    &mut n,
+                );
+                self.push_skel(
+                    avatar,
+                    HumanBone::RightLowerLeg,
+                    HumanBone::RightFoot,
+                    foot_r,
+                    &mut caps,
+                    &mut n,
+                );
             }
             MoveKind::Bair => {
                 // Back aerial: trailing leg/foot (still skeleton-exact).
-                self.push_skel(avatar, HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, shin_r, &mut caps, &mut n);
-                self.push_skel(avatar, HumanBone::LeftLowerLeg, HumanBone::LeftFoot, foot_r, &mut caps, &mut n);
+                self.push_skel(
+                    avatar,
+                    HumanBone::LeftUpperLeg,
+                    HumanBone::LeftLowerLeg,
+                    shin_r,
+                    &mut caps,
+                    &mut n,
+                );
+                self.push_skel(
+                    avatar,
+                    HumanBone::LeftLowerLeg,
+                    HumanBone::LeftFoot,
+                    foot_r,
+                    &mut caps,
+                    &mut n,
+                );
             }
             MoveKind::DownSweep | MoveKind::DownSmash | MoveKind::Nair | MoveKind::Slide => {
                 for (u, l, f) in [
-                    (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
-                    (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
+                    (
+                        HumanBone::RightUpperLeg,
+                        HumanBone::RightLowerLeg,
+                        HumanBone::RightFoot,
+                    ),
+                    (
+                        HumanBone::LeftUpperLeg,
+                        HumanBone::LeftLowerLeg,
+                        HumanBone::LeftFoot,
+                    ),
                 ] {
                     self.push_skel(avatar, u, l, shin_r, &mut caps, &mut n);
                     self.push_skel(avatar, l, f, foot_r, &mut caps, &mut n);
@@ -3646,26 +3780,76 @@ impl Fighter {
             }
             MoveKind::Dair | MoveKind::Dive => {
                 for (u, l, f) in [
-                    (HumanBone::RightUpperLeg, HumanBone::RightLowerLeg, HumanBone::RightFoot),
-                    (HumanBone::LeftUpperLeg, HumanBone::LeftLowerLeg, HumanBone::LeftFoot),
+                    (
+                        HumanBone::RightUpperLeg,
+                        HumanBone::RightLowerLeg,
+                        HumanBone::RightFoot,
+                    ),
+                    (
+                        HumanBone::LeftUpperLeg,
+                        HumanBone::LeftLowerLeg,
+                        HumanBone::LeftFoot,
+                    ),
                 ] {
                     self.push_skel(avatar, l, f, foot_r, &mut caps, &mut n);
                     self.push_skel(avatar, u, l, shin_r * 0.9, &mut caps, &mut n);
                 }
             }
             MoveKind::Grab => {
-                self.push_skel(avatar, HumanBone::RightLowerArm, HumanBone::RightHand, fist_r * 1.05, &mut caps, &mut n);
-                self.push_skel(avatar, HumanBone::LeftLowerArm, HumanBone::LeftHand, fist_r * 1.05, &mut caps, &mut n);
+                self.push_skel(
+                    avatar,
+                    HumanBone::RightLowerArm,
+                    HumanBone::RightHand,
+                    fist_r * 1.05,
+                    &mut caps,
+                    &mut n,
+                );
+                self.push_skel(
+                    avatar,
+                    HumanBone::LeftLowerArm,
+                    HumanBone::LeftHand,
+                    fist_r * 1.05,
+                    &mut caps,
+                    &mut n,
+                );
             }
             MoveKind::SpecialN => {}
             MoveKind::SpecialU => {
-                self.push_skel(avatar, HumanBone::Hips, HumanBone::Chest, 0.14, &mut caps, &mut n);
-                self.push_skel(avatar, HumanBone::Chest, HumanBone::Head, 0.12, &mut caps, &mut n);
+                self.push_skel(
+                    avatar,
+                    HumanBone::Hips,
+                    HumanBone::Chest,
+                    0.14,
+                    &mut caps,
+                    &mut n,
+                );
+                self.push_skel(
+                    avatar,
+                    HumanBone::Chest,
+                    HumanBone::Head,
+                    0.12,
+                    &mut caps,
+                    &mut n,
+                );
             }
             MoveKind::SpecialD => {
                 if !self.spec.kit.counters() {
-                    self.push_skel(avatar, HumanBone::LeftFoot, HumanBone::RightFoot, 0.16, &mut caps, &mut n);
-                    self.push_skel(avatar, HumanBone::Hips, HumanBone::Chest, 0.14, &mut caps, &mut n);
+                    self.push_skel(
+                        avatar,
+                        HumanBone::LeftFoot,
+                        HumanBone::RightFoot,
+                        0.16,
+                        &mut caps,
+                        &mut n,
+                    );
+                    self.push_skel(
+                        avatar,
+                        HumanBone::Hips,
+                        HumanBone::Chest,
+                        0.14,
+                        &mut caps,
+                        &mut n,
+                    );
                 }
             }
         }
@@ -3675,7 +3859,6 @@ impl Fighter {
         }
         Some((kind, swing_id, caps))
     }
-
 }
 
 #[cfg(test)]
@@ -4560,7 +4743,11 @@ mod tests {
                 break;
             }
         }
-        assert!(grabbed, "rising recovery should sweetspot the lip, got {:?}", f.action);
+        assert!(
+            grabbed,
+            "rising recovery should sweetspot the lip, got {:?}",
+            f.action
+        );
     }
 
     #[test]
@@ -5040,12 +5227,15 @@ mod tests {
             }
         }
         assert!(grabbed, "never grabbed the island ledge");
-        assert!(climb_started, "never started Mixamo climb, action {:?}", f.action);
+        assert!(
+            climb_started,
+            "never started Mixamo climb, action {:?}",
+            f.action
+        );
         assert!(
             f.body.grounded,
             "should end up standing, pos {:?} action {:?}",
-            f.body.position,
-            f.action
+            f.body.position, f.action
         );
         let top = solid.top_at(f.body.position.x).unwrap_or(0.0);
         assert!(
@@ -6914,7 +7104,7 @@ mod tests {
             &[&avatar, &avatar],
             STEP,
             &mut bursts,
-                None,
+            None,
         );
         assert_eq!(report.parries.len(), 1);
         assert!(report.hits.is_empty());

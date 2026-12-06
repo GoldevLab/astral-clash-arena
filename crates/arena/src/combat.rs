@@ -367,15 +367,14 @@ pub fn resolve_combat(
         }
         if fighters[def].is_shielding() {
             // Push away from the attacker (handles cross-ups), not by facing alone.
-            let push = if (fighters[def].body.position.x - fighters[att].body.position.x).abs()
-                > 0.02
-            {
-                (fighters[def].body.position.x - fighters[att].body.position.x).signum()
-            } else if fighters[att].body.face_right {
-                1.0
-            } else {
-                -1.0
-            };
+            let push =
+                if (fighters[def].body.position.x - fighters[att].body.position.x).abs() > 0.02 {
+                    (fighters[def].body.position.x - fighters[att].body.position.x).signum()
+                } else if fighters[att].body.face_right {
+                    1.0
+                } else {
+                    -1.0
+                };
             let shield_damage =
                 kind.data_ex(fighters[att].is_dash_attack).damage * fighters[att].spec.power;
             // The same swing overlaps the shield for several frames; only its first

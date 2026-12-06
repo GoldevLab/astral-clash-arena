@@ -72,7 +72,11 @@ fn ultimate_hit_layers(
     } else {
         0.85 + power * 0.35
     };
-    let bolt_n = if heavy { 28 + (power * 14.0) as u32 } else { 16 + (power * 10.0) as u32 };
+    let bolt_n = if heavy {
+        28 + (power * 14.0) as u32
+    } else {
+        16 + (power * 10.0) as u32
+    };
     let mut out = Vec::with_capacity(8);
 
     // 1. White multi-point star at the contact epicenter.
@@ -148,7 +152,12 @@ fn ultimate_hit_layers(
     });
 
     // 4. Chromatic aberration shards (electric blue + red) for violence/contrast.
-    for (ang, col) in [(62.0, ULT_BLUE), (-58.0, ULT_RED), (118.0, ULT_BLUE), (-125.0, ULT_RED)] {
+    for (ang, col) in [
+        (62.0, ULT_BLUE),
+        (-58.0, ULT_RED),
+        (118.0, ULT_BLUE),
+        (-125.0, ULT_RED),
+    ] {
         out.push(Burst {
             radius: 0.03,
             velocity: rot(dir, ang) * (9.0 + power * 4.0),
@@ -190,7 +199,11 @@ fn ultimate_hit_layers(
 
     if heavy {
         // Extra secondary yellow blast for smash/lethal weight.
-        out.push(flash(contact, ULT_YELLOW.lerp(accent, 0.25), 1.7 + power * 0.35));
+        out.push(flash(
+            contact,
+            ULT_YELLOW.lerp(accent, 0.25),
+            1.7 + power * 0.35,
+        ));
     }
     out
 }
@@ -887,7 +900,11 @@ fn shield_raw(kit: Kit, center: Vec3, fraction: f32, tick: u32, hit: f32) -> Vec
         let a = spin + i as f32 / rim_n as f32 * std::f32::consts::TAU;
         let wobble = 1.0 + ((i as f32 * 2.1 + spin).sin() * 0.012);
         let p = center
-            + Vec3::new(a.cos() * r * wobble, a.sin() * r * wobble, (a * 2.0).sin() * 0.03);
+            + Vec3::new(
+                a.cos() * r * wobble,
+                a.sin() * r * wobble,
+                (a * 2.0).sin() * 0.03,
+            );
         out.push(Burst {
             radius: 0.01,
             life: 0.1,
@@ -1000,13 +1017,7 @@ pub fn shield_impact(
     append_toned(out, shield_impact_raw(kit, contact, dir, power, broke));
 }
 
-fn shield_impact_raw(
-    kit: Kit,
-    contact: Vec3,
-    dir: Vec3,
-    power: f32,
-    broke: bool,
-) -> Vec<Burst> {
+fn shield_impact_raw(kit: Kit, contact: Vec3, dir: Vec3, power: f32, broke: bool) -> Vec<Burst> {
     let (hot, _cool, accent) = palette(kit);
     let dir = Vec3::new(dir.x, dir.y * 0.35, 0.0).normalize_or_zero();
     let scale = if broke { 1.55 } else { 0.85 + power * 0.04 };

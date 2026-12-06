@@ -961,7 +961,13 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         let bar_a = (1.0 - ((boot - 1.6) / 0.55).clamp(0.0, 1.0)) * 0.92;
         list.rect(0.0, 0.0, w, bar, [0.0, 0.0, 0.0, bar_a]);
         list.rect(0.0, h - bar, w, bar, [0.0, 0.0, 0.0, bar_a]);
-        list.rect(0.0, bar - 2.0 * s, w, 2.0 * s, with_alpha(GOLD, 0.55 * bar_a));
+        list.rect(
+            0.0,
+            bar - 2.0 * s,
+            w,
+            2.0 * s,
+            with_alpha(GOLD, 0.55 * bar_a),
+        );
         list.rect(0.0, h - bar, w, 2.0 * s, with_alpha(P1_COL, 0.5 * bar_a));
 
         // Center brand slam over the live WebGPU stage.
@@ -1140,14 +1146,7 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
             UiAction::ToggleOnlineMenu,
         )];
         if model.title_online_open {
-            items.push((
-                "1V1 MATCH",
-                sub_h,
-                15.0 * s,
-                true,
-                GOLD,
-                UiAction::Queue1v1,
-            ));
+            items.push(("1V1 MATCH", sub_h, 15.0 * s, true, GOLD, UiAction::Queue1v1));
             items.push((
                 "2V2 MATCH",
                 sub_h,
@@ -1182,10 +1181,7 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
             UiAction::OpenSelect,
         ));
 
-        let content_h: f32 = items
-            .iter()
-            .map(|(_, h, _, _, _, _)| *h)
-            .sum::<f32>()
+        let content_h: f32 = items.iter().map(|(_, h, _, _, _, _)| *h).sum::<f32>()
             + gap * (items.len().saturating_sub(1) as f32);
         let scroll_max = (content_h - viewport_h).max(0.0);
         let scroll = model.title_menu_scroll.clamp(0.0, scroll_max);
