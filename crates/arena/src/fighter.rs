@@ -740,6 +740,8 @@ pub struct Fighter {
     pub holding_timer: f32,
     /// Seconds left being held (victim side).
     pub grabbed_timer: f32,
+    /// World pin for the clinched victim (midpoint of grabber hands, pulled to chest).
+    pub clinch_anchor: Vec3,
     pub grab_throw: Option<ThrowDir>,
     pub grab_pummel: bool,
     /// Brief visual pulse on the grabber's arm after a pummel.
@@ -856,6 +858,7 @@ impl Fighter {
             pummel_cd: 0.0,
             holding_timer: 0.0,
             grabbed_timer: 0.0,
+            clinch_anchor: Vec3::ZERO,
             grab_throw: None,
             grab_pummel: false,
             pummel_anim: 0.0,
@@ -936,6 +939,7 @@ impl Fighter {
         self.crouching
             || self.shielding
             || self.holding_timer > 0.0
+            || self.grabbed_timer > 0.0
             || matches!(
                 self.action,
                 Action::Idle
@@ -1006,6 +1010,7 @@ impl Fighter {
         self.pummel_cd = 0.0;
         self.holding_timer = 0.0;
         self.grabbed_timer = 0.0;
+        self.clinch_anchor = Vec3::ZERO;
         self.grab_throw = None;
         self.grab_pummel = false;
         self.pummel_anim = 0.0;
@@ -1232,7 +1237,8 @@ impl Fighter {
                 self.mash_cut = cut;
             }
             ctrl = Input::default();
-            self.action = Action::Hitstun { timer: 0.3 };
+            // Stay Idle so animate can show the clinch-victim overlay (not hitstun flinch).
+            self.action = Action::Idle;
             self.body.velocity = Vec3::ZERO;
             self.shielding = false;
         }
@@ -2857,6 +2863,9 @@ impl Fighter {
         self.action = Action::Idle;
         self.anim_time = 0.0;
         self.hitlag = 0.05;
+        // Fallback pin until animate refreshes from hand bones.
+        let dir = if self.body.face_right { 1.0 } else { -1.0 };
+        self.clinch_anchor = self.body.position + Vec3::new(dir * 0.55, 0.0, 0.0);
     }
 
     /// Becomes the held fighter: no control, no shield, pinned by the grabber.
@@ -2868,13 +2877,28 @@ impl Fighter {
         self.shielding = false;
         self.attack_charge = 0.0;
         self.body.velocity = Vec3::ZERO;
-        self.action = Action::Hitstun { timer: 0.3 };
+        self.action = Action::Idle;
         self.anim_time = 0.0;
     }
 
     /// Ends being held (thrown, broken out, or the grabber is gone).
     pub fn release_grab(&mut self) {
         self.grabbed_timer = 0.0;
+    }
+
+    /// World pin used to hold the victim between the grabber's hands.
+    pub fn clinch_pin(&self) -> Vec3 {
+        let dir = if self.body.face_right { 1.0 } else { -1.0 };
+        if self.clinch_anchor.length_squared() > 1.0e-4 {
+            self.clinch_anchor
+        } else {
+            self.body.position + Vec3::new(dir * 0.55, 0.0, 0.0)
+        }
+    }
+
+    /// Rebuild pose/world after a clinch snap without advancing gameplay time.
+    pub fn refresh_pose(&mut self, avatar: &Avatar, clips: &Clips) {
+        self.animate(avatar, clips, 0.0);
     }
 
     /// Dust kicked up behind the feet: a puff when a run starts, a skid when reversing at speed,
@@ -3109,6 +3133,28 @@ impl Fighter {
         }
     }
 
+    /// Victim clinch: arms raised against the grabber, torso leaning back, soft struggle.
+    fn apply_grabbed_victim(pose: &mut HumanoidPose, time: f32, mash_boost: f32) {
+        let struggle = (time * (7.0 + mash_boost * 10.0)).sin() * (0.06 + mash_boost * 0.08);
+        pose.rotations[HumanBone::Spine.index()] =
+            Quat::from_rotation_x(-0.18 + struggle) * Quat::from_rotation_y(struggle * 0.5);
+        pose.rotations[HumanBone::Chest.index()] =
+            Quat::from_rotation_x(-0.12) * Quat::from_rotation_z(struggle * 0.35);
+        pose.rotations[HumanBone::Head.index()] =
+            Quat::from_rotation_x(-0.2) * Quat::from_rotation_y(struggle * 0.4);
+        // Arms push up toward the grabber's hold.
+        pose.rotations[HumanBone::RightUpperArm.index()] = Quat::from_rotation_z(0.35)
+            * Quat::from_rotation_y(-0.55)
+            * Quat::from_rotation_x(-1.15 + struggle);
+        pose.rotations[HumanBone::RightLowerArm.index()] =
+            Quat::from_rotation_y(-0.35) * Quat::from_rotation_x(-0.55);
+        pose.rotations[HumanBone::LeftUpperArm.index()] = Quat::from_rotation_z(-0.35)
+            * Quat::from_rotation_y(0.55)
+            * Quat::from_rotation_x(-1.15 - struggle);
+        pose.rotations[HumanBone::LeftLowerArm.index()] =
+            Quat::from_rotation_y(0.35) * Quat::from_rotation_x(-0.55);
+    }
+
     /// Maps move timer onto the full clip so the punch / kick finishes visually.
     fn attack_anim_t(timer: f32, move_dur: f32, clip: &HumanoidClip) -> f32 {
         let clip_dur = clip.duration().max(0.001);
@@ -3174,11 +3220,16 @@ impl Fighter {
             };
             clip.sample(progress * clip.duration(), &mut target);
         } else if self.holding_timer > 0.0 {
+            // Clinch frame of Grab And Slam reach (not the slam itself).
             clips.grab.sample(
-                (clips.grab.duration() * 0.55).min(clips.grab.duration()),
+                (clips.grab.duration() * 0.72).min(clips.grab.duration()),
                 &mut target,
             );
             Self::apply_grab_hold(&mut target, self.anim_time, self.pummel_anim);
+        } else if self.grabbed_timer > 0.0 {
+            clips.idle.sample(self.anim_time * 0.35, &mut target);
+            let mash_boost = (self.mash_cut * 8.0).clamp(0.0, 1.0);
+            Self::apply_grabbed_victim(&mut target, self.anim_time, mash_boost);
         } else if self.shielding {
             // Mixamo guard-up idle — avatar protects while the shield bubble VFX stays up.
             clips.shield.sample(self.anim_time, &mut target);
@@ -3467,9 +3518,50 @@ impl Fighter {
                     .world_matrices(&self.locals, root, &mut self.world);
             }
         }
+        // Clinch: publish hand midpoint so resolve_grabs can pin the victim between arms.
+        if self.holding_timer > 0.0
+            || matches!(
+                self.action,
+                Action::Attack {
+                    kind: MoveKind::Grab,
+                    ..
+                }
+            )
+        {
+            self.update_clinch_anchor(avatar);
+        }
         self.springs
             .step(avatar, &self.locals, root, &mut self.world, self.scale, dt);
         avatar.palette(&self.world, &mut self.palette);
+    }
+
+    /// Midpoint of both hands, pulled slightly toward the chest — victim clinch pin.
+    fn update_clinch_anchor(&mut self, avatar: &Avatar) {
+        let dir = if self.body.face_right { 1.0 } else { -1.0 };
+        let fallback = self.body.position + Vec3::new(dir * 0.55, 0.0, 0.0);
+        let lh = self.bone_pos(avatar, HumanBone::LeftHand);
+        let rh = self.bone_pos(avatar, HumanBone::RightHand);
+        let mut anchor = match (lh, rh) {
+            (Some(a), Some(b)) => {
+                let mid = (a + b) * 0.5;
+                // Hands sit in front; pull back toward the grabber's chest.
+                Vec3::new(mid.x - dir * 0.15, self.body.position.y, 0.0)
+            }
+            (Some(a), None) | (None, Some(a)) => {
+                Vec3::new(a.x - dir * 0.12, self.body.position.y, 0.0)
+            }
+            (None, None) => fallback,
+        };
+        let min_sep = 0.42;
+        if (anchor.x - self.body.position.x).abs() < min_sep {
+            anchor.x = self.body.position.x + dir * min_sep;
+        }
+        // Keep the victim roughly in arm's reach (Smash clinch spacing).
+        let max_sep = 0.72;
+        if (anchor.x - self.body.position.x).abs() > max_sep {
+            anchor.x = self.body.position.x + dir * max_sep;
+        }
+        self.clinch_anchor = anchor;
     }
 
     pub fn bone_world(&self, avatar: &Avatar, bone: HumanBone, fallback_offset: Vec3) -> Vec3 {
@@ -5819,6 +5911,13 @@ mod tests {
                 > 0.35,
             "grab hold should clinch both arms"
         );
+        let mut victim = HumanoidPose::rest();
+        Fighter::apply_grabbed_victim(&mut victim, 0.0, 0.5);
+        assert!(
+            victim.rotations[HumanBone::RightUpperArm.index()].angle_between(glam::Quat::IDENTITY)
+                > 0.4,
+            "grabbed victim should raise arms against the clinch"
+        );
     }
 
     #[test]
@@ -5927,7 +6026,14 @@ mod tests {
             resolve_grabs(&mut fighters, &mut bursts, STEP);
         }
         assert!(fighters[1].grabbed_timer > 0.0);
-        assert!((fighters[1].body.position.x - 0.85).abs() < 0.01);
+        // Clinch pin sits between the grabber's hands (~0.55m fallback without a real rig).
+        let pin = fighters[0].clinch_pin().x;
+        assert!(
+            (fighters[1].body.position.x - pin).abs() < 0.02,
+            "victim should snap to clinch pin {pin}, got {}",
+            fighters[1].body.position.x
+        );
+        assert!(!fighters[1].body.face_right, "victim faces the grabber");
     }
 
     #[test]

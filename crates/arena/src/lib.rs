@@ -1215,6 +1215,29 @@ impl ArenaWorld {
                         }
                         let proj = if run_auth {
                             resolve_grabs(&mut self.fighters, &mut self.bursts, STEP);
+                            // Grabber animate already ran in step; refresh hold pose → re-pin →
+                            // victim pose so the clinch sits in the hands this frame.
+                            let n = self.fighters.len();
+                            for att in 0..n {
+                                if self.fighters[att].holding_timer <= 0.0 {
+                                    continue;
+                                }
+                                let av_att = avs[att.min(avs.len() - 1)];
+                                self.fighters[att].refresh_pose(av_att, &self.clips);
+                                let Some(def) = (0..n)
+                                    .find(|&j| j != att && self.fighters[j].grabbed_timer > 0.0)
+                                else {
+                                    continue;
+                                };
+                                let pin = self.fighters[att].clinch_pin();
+                                self.fighters[def].body.position.x = pin.x;
+                                self.fighters[def].body.position.y =
+                                    self.fighters[att].body.position.y;
+                                self.fighters[def].body.face_right =
+                                    !self.fighters[att].body.face_right;
+                                let av_def = avs[def.min(avs.len() - 1)];
+                                self.fighters[def].refresh_pose(av_def, &self.clips);
+                            }
                             for f in &mut self.fighters {
                                 if std::mem::take(&mut f.sfx_throw) {
                                     self.sound.play_throw();

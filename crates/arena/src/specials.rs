@@ -377,9 +377,16 @@ pub fn resolve_grabs(fighters: &mut [Fighter], bursts: &mut Vec<Burst>, dt: f32)
         } else {
             -1.0
         };
-        let pin = fighters[att].body.position + Vec3::new(dir * 0.85, 0.0, 0.0);
-        fighters[def].body.position = pin;
+        // Snap victim chest into the grabber's hand clinch (falls back to ~0.55m).
+        let pin = fighters[att].clinch_pin();
+        fighters[def].body.position.x = pin.x;
+        fighters[def].body.position.y = fighters[att].body.position.y;
+        fighters[def].body.position.z = 0.0;
         fighters[def].body.velocity = Vec3::ZERO;
+        fighters[def].body.grounded = true;
+        fighters[def].body.on_platform = fighters[att].body.on_platform;
+        // Face the grabber so the struggle reads as a clinch.
+        fighters[def].body.face_right = !fighters[att].body.face_right;
         let mash = std::mem::take(&mut fighters[def].mash_cut);
         fighters[att].holding_timer = (fighters[att].holding_timer - dt - mash).max(0.0);
         fighters[def].grabbed_timer = (fighters[def].grabbed_timer - dt).max(0.0);

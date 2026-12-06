@@ -219,12 +219,12 @@ fn main() -> Result<()> {
             range: None,
         },
         ClipSpec {
-            // Grab reach / clinch from Mixamo grab-and-twist.
+            // Mixamo Grab And Slam — early reach→clinch (before the slam throw).
             out_name: "grab",
-            src: "vr:Grab Attacker Then Twist Arm And Kick Head.fbx",
+            src: "mu:throw_slam.fbx",
             looping: false,
             hold_height: true,
-            range: Some((0.35, 1.55)),
+            range: Some((0.0, 0.85)),
         },
         ClipSpec {
             // Grab-and-slam for directional throws after a clinch.
