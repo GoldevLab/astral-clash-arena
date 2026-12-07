@@ -192,6 +192,8 @@ pub struct ArenaWorld {
     pub popups: Vec<FloatingPopup>,
     pub status_toast: Option<(String, [f32; 4], f32)>,
 
+    /// When set, the chain pose is the body. Physics and the CPU do not move it.
+    pub chain_authority: bool,
     accum: f32,
     last_intro_stage: i32,
     events: Vec<CombatEvent>,
@@ -324,6 +326,7 @@ impl ArenaWorld {
             scores: [0, 0],
             popups: Vec::new(),
             status_toast: None,
+            chain_authority: false,
             accum: 0.0,
             last_intro_stage: -1,
             events: Vec::new(),
@@ -992,6 +995,10 @@ impl ArenaWorld {
                 }
             }
             Screen::Fight => {
+                if self.chain_authority {
+                    // A leftover KO cinematic must not end the chain match.
+                    self.finish_slowmo = None;
+                }
                 let mut sim_dt = dt;
                 if let Some((win, ref mut rem)) = self.finish_slowmo {
                     *rem -= dt;
@@ -1009,13 +1016,18 @@ impl ArenaWorld {
                     let (p1_raw, p2_raw) = self.read_human_inputs();
                     let mut p1_in = self.edge_latch[0].merge(p1_raw);
                     let mut p2_in = self.edge_latch[1].merge(p2_raw);
-                    if self.mode != MatchMode::Training
+                    if !self.chain_authority
+                        && self.mode != MatchMode::Training
                         && !self.sudden_death
                         && self.finish_slowmo.is_none()
                     {
                         self.match_clock = (self.match_clock - sim_dt).max(0.0);
                     }
-                    self.accum += sim_dt;
+                    if self.chain_authority {
+                        self.accum = 0.0;
+                    } else {
+                        self.accum += sim_dt;
+                    }
                     let mut first_substep = true;
                     while self.accum >= STEP {
                         self.accum -= STEP;
@@ -1430,7 +1442,8 @@ impl ArenaWorld {
                             break;
                         }
                     }
-                    if self.mode != MatchMode::Training
+                    if !self.chain_authority
+                        && self.mode != MatchMode::Training
                         && !self.sudden_death
                         && self.finish_slowmo.is_none()
                         && self.match_clock <= 0.0

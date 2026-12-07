@@ -46,6 +46,9 @@ pub struct SkyStyle {
     /// When true, directions below the horizon blend smoothly into `horizon * 0.8` (ground fog).
     /// When false, directions below the horizon blend into `abyss` (for floating sky arenas).
     pub floor_fog: bool,
+    /// Distance where scene fog begins, in world units. 0 keeps the historical curve
+    /// (start at 40, a very light density) so existing stages stay as they are.
+    pub fog_start: f32,
 }
 
 impl Default for SkyStyle {
@@ -56,6 +59,7 @@ impl Default for SkyStyle {
             abyss: Vec3::new(0.03, 0.035, 0.07),
             sun_glow: 1.0,
             floor_fog: true,
+            fog_start: 0.0,
         }
     }
 }

@@ -243,6 +243,7 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
             abyss: Vec3::new(0.36, 0.52, 0.72),
             sun_glow: 1.18,
             floor_fog: false,
+            fog_start: 0.0,
         },
         emitters,
         shadow_bounds: Some(Vec4::new(0.0, -2.0, -2.0, 13.5)),

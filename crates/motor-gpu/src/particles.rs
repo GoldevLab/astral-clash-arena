@@ -18,6 +18,9 @@ pub struct Particles {
     static_count: u32,
     total_count: u32,
     static_emitters: usize,
+    /// Particle count of each static emitter, in the same smoke-then-light order
+    /// used when the buffer was built. `sync_emitters` refuses a mismatch.
+    static_counts: Vec<u32>,
     total_emitters: usize,
     burst_particle_cursor: usize,
     burst_emitter_cursor: usize,
@@ -51,6 +54,7 @@ impl Particles {
         ordered.sort_by_key(|e| e.emissive > 0.0);
 
         let static_emitters = ordered.len();
+        let static_counts: Vec<u32> = ordered.iter().map(|e| e.count.max(1)).collect();
         let total_emitters = static_emitters + BURST_EMITTERS;
         let mut emitter_table = vec![<EmitterGpu as bytemuck::Zeroable>::zeroed(); total_emitters];
         let particle_cap: usize = ordered
@@ -221,6 +225,7 @@ impl Particles {
             static_count,
             total_count,
             static_emitters,
+            static_counts,
             total_emitters,
             burst_particle_cursor: 0,
             burst_emitter_cursor: 0,
@@ -244,6 +249,24 @@ impl Particles {
     /// Number of continuous particles (excluding the dynamic burst pool).
     pub fn static_count(&self) -> u32 {
         self.static_count
+    }
+
+    /// Write new emitter parameters without respawning particles.
+    /// Returns false when the emitter list no longer matches the buffer, so the
+    /// caller can rebuild. Counts and the smoke-then-light order must stay the same.
+    pub fn sync_emitters(&mut self, queue: &wgpu::Queue, emitters: &[Emitter]) -> bool {
+        let mut ordered: Vec<&Emitter> = emitters.iter().collect();
+        ordered.sort_by_key(|e| e.emissive > 0.0);
+        let counts: Vec<u32> = ordered.iter().map(|e| e.count.max(1)).collect();
+        if counts != self.static_counts {
+            return false;
+        }
+        let table: Vec<crate::layout::EmitterGpu> = ordered
+            .iter()
+            .map(|e| crate::layout::EmitterGpu::from_emitter(e))
+            .collect();
+        queue.write_buffer(&self.emitters, 0, bytemuck::cast_slice(&table));
+        true
     }
 
     /// `count()` particles of 48 bytes: position + age, velocity + lifetime, seed + emitter.

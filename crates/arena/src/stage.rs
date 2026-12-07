@@ -294,6 +294,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 abyss: Vec3::new(0.018, 0.020, 0.045),
                 sun_glow: 0.75,
                 floor_fog: false,
+                fog_start: 0.0,
             },
         ),
         StageKind::Sanctum => (
@@ -321,6 +322,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 abyss: Vec3::new(0.014, 0.024, 0.060),
                 sun_glow: 0.68,
                 floor_fog: false,
+                fog_start: 0.0,
             },
         ),
         StageKind::Forge | StageKind::Island => (
@@ -348,6 +350,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 abyss: Vec3::new(0.030, 0.014, 0.018),
                 sun_glow: 0.88,
                 floor_fog: false,
+                fog_start: 0.0,
             },
         ),
     };

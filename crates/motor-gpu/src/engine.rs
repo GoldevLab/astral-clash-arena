@@ -454,7 +454,36 @@ impl Engine {
 
     /// Replace the static stage geometry, lighting, sky, and particle emitters in place
     /// while preserving uploaded characters, portraits, UI state, and GPU pipelines.
+    /// Recreates the particle system, so in-flight bursts die. Prefer `set_stage`
+    /// when only the meshes moved.
     pub fn set_scene(&mut self, device: &wgpu::Device, scene: &Scene) {
+        self.upload_stage(device, scene);
+        self.particles = Particles::new(
+            device,
+            &scene.emitters,
+            &self.frame_buf,
+            &self.frame_layout,
+            &self.targets.depth,
+        );
+    }
+
+    /// Same geometry and lighting upload as `set_scene`, but living particles stay.
+    /// Emitter parameters (wind drift, colors) are written through. If the emitter
+    /// list changed size, the particle system is rebuilt.
+    pub fn set_stage(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) {
+        self.upload_stage(device, scene);
+        if !self.particles.sync_emitters(queue, &scene.emitters) {
+            self.particles = Particles::new(
+                device,
+                &scene.emitters,
+                &self.frame_buf,
+                &self.frame_layout,
+                &self.targets.depth,
+            );
+        }
+    }
+
+    fn upload_stage(&mut self, device: &wgpu::Device, scene: &Scene) {
         let (ground_vb, ground_ib) = build_ground_buffers(device, &scene.ground);
         let (batches, total_instances) =
             build_scene_batches(device, &self.cull_layout, &self.frame_buf, scene);
@@ -466,13 +495,6 @@ impl Engine {
         self.ground_ib = ground_ib;
         self.batches = batches;
         self.total_instances = total_instances;
-        self.particles = Particles::new(
-            device,
-            &scene.emitters,
-            &self.frame_buf,
-            &self.frame_layout,
-            &self.targets.depth,
-        );
     }
 
     pub fn instance_count(&self) -> u32 {
@@ -672,7 +694,7 @@ impl Engine {
                 .extend(if self.sky.floor_fog { 1.0 } else { 0.0 })
                 .to_array(),
             sky_zenith: self.sky.zenith.extend(self.sky.sun_glow).to_array(),
-            sky_abyss: self.sky.abyss.extend(0.0).to_array(),
+            sky_abyss: self.sky.abyss.extend(self.sky.fog_start).to_array(),
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&uniforms));
         let post: PostGpu = [

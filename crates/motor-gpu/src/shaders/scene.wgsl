@@ -26,6 +26,8 @@ struct LitOut {
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) color: vec4f,
+    // Vertex alpha. Above 0.98 keeps the historical specular so older meshes are unchanged.
+    @location(3) gloss: f32,
 }
 
 struct SkyOut {
@@ -34,7 +36,9 @@ struct SkyOut {
 }
 
 // `occlusion` scales the ambient term only (1 = open sky).
-fn shade(world: vec3f, normal: vec3f, albedo: vec3f, occlusion: f32) -> vec3f {
+// `gloss` above 0.98 is the old single specular. Below that, low values are matte
+// (grass, soil) and high values are a tight highlight (water).
+fn shade(world: vec3f, normal: vec3f, albedo: vec3f, occlusion: f32, gloss: f32) -> vec3f {
     let n = normalize(normal);
     let light = normalize(frame.sun_dir.xyz);
     let ndotl = max(dot(n, light), 0.0);
@@ -42,14 +46,26 @@ fn shade(world: vec3f, normal: vec3f, albedo: vec3f, occlusion: f32) -> vec3f {
     if (ndotl > 0.0) {
         shadow = shadow_factor(world, n);
     }
+    let legacy = gloss > 0.98;
+    // Matte surfaces wrap a little light around the terminator so the form stays readable.
+    let diffuse_ndl = select(ndotl, clamp(ndotl * 0.68 + 0.32, 0.0, 1.0), !legacy && gloss < 0.22);
     let sky_fill = mix(frame.sky_abyss.rgb * 1.4 + vec3f(0.06), frame.sky_zenith.rgb * 0.75 + vec3f(0.08), n.y * 0.5 + 0.5);
-    let sun = frame.sun_color.rgb * frame.sun_dir.w * ndotl * shadow;
+    let sun = frame.sun_color.rgb * frame.sun_dir.w * diffuse_ndl * shadow;
     let view_dir = normalize(frame.camera_pos.xyz - world);
     let half_dir = normalize(light + view_dir);
-    let spec = pow(max(dot(n, half_dir), 0.0), 64.0) * shadow * ndotl;
-    let rgb = albedo * (sky_fill * occlusion + sun) + frame.sun_color.rgb * spec * 0.35;
+    let power = select(mix(14.0, 240.0, gloss), 64.0, legacy);
+    let gain = select(mix(0.02, 0.72, gloss * gloss), 0.35, legacy);
+    let spec = pow(max(dot(n, half_dir), 0.0), power) * shadow * ndotl;
+    let facing = 1.0 - max(dot(n, view_dir), 0.0);
+    let fresnel = select(0.0, pow(facing, 4.0), !legacy && gloss > 0.55);
+    var rgb = albedo * (sky_fill * occlusion + sun) + frame.sun_color.rgb * spec * (gain + fresnel * 0.85);
+    // A thin sky rim so the silhouette separates from the background.
+    rgb = rgb + sky_fill * pow(facing, 3.0) * 0.07;
     let dist = length(world - frame.camera_pos.xyz);
-    let fog = 1.0 - exp(-max(dist - 40.0, 0.0) * 0.006);
+    let custom_fog = frame.sky_abyss.w > 1.0;
+    let fog_start = select(40.0, frame.sky_abyss.w, custom_fog);
+    let fog_k = select(0.006, 0.02, custom_fog);
+    let fog = 1.0 - exp(-max(dist - fog_start, 0.0) * fog_k);
     let fog_color = select(frame.sky_abyss.rgb, frame.sky_horizon.rgb * 0.8, frame.sky_horizon.w > 0.5);
     return mix(rgb, fog_color, fog);
 }
@@ -73,6 +89,7 @@ fn vs_mesh(in: MeshIn) -> LitOut {
     out.world = world.xyz;
     out.normal = normal_matrix * in.normal;
     out.color = vec4f(in.color.rgb * in.vcolor.rgb, in.color.a);
+    out.gloss = in.vcolor.a;
     return out;
 }
 
@@ -88,6 +105,7 @@ fn vs_ground(in: GroundIn) -> LitOut {
     out.world = in.position;
     out.normal = in.normal;
     out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+    out.gloss = 1.0;
     return out;
 }
 
@@ -101,7 +119,7 @@ fn fs_mesh(in: LitOut) -> @location(0) vec4f {
         occlusion = mix(1.0, mix(0.45, 1.0, smoothstep(0.0, frame.shadow.w, in.world.y)), wall);
     }
     let emissive = max(in.color.a - 1.0, 0.0);
-    let lit = shade(in.world, in.normal, in.color.rgb, occlusion);
+    let lit = shade(in.world, in.normal, in.color.rgb, occlusion, in.gloss);
     return vec4f(lit + in.color.rgb * emissive, 1.0);
 }
 
@@ -114,7 +132,7 @@ fn fs_ground(in: LitOut) -> @location(0) vec4f {
     let fade = 1.0 - smoothstep(0.2, 0.6, max(width.x, width.y));
     let line = (1.0 - min(min(nearest.x, nearest.y), 1.0)) * fade;
     let albedo = mix(vec3f(0.115, 0.118, 0.125), vec3f(0.30, 0.29, 0.27), line * 0.5);
-    return vec4f(shade(in.world, in.normal, albedo, 1.0), 1.0);
+    return vec4f(shade(in.world, in.normal, albedo, 1.0, in.gloss), 1.0);
 }
 
 // Fullscreen triangle on the far plane. Drawn last: the depth test rejects it behind geometry.
