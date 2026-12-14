@@ -2950,6 +2950,26 @@ impl Fighter {
         (self.shield_hp / SHIELD_MAX).clamp(0.0, 1.0)
     }
 
+    /// Raw shield points for an online snapshot. Zero while the guard is down.
+    pub fn shield_points(&self) -> f32 {
+        if self.shielding {
+            self.shield_hp
+        } else {
+            0.0
+        }
+    }
+
+    /// Guest pose: show the host's shield without running the local guard rules.
+    pub fn apply_net_shield(&mut self, points: f32) {
+        if points > 0.0 {
+            self.shielding = true;
+            self.shield_broken = false;
+            self.shield_hp = points.clamp(1.0, SHIELD_MAX);
+        } else {
+            self.shielding = false;
+        }
+    }
+
     /// Seconds of remaining hit-flash / ripple after a blocked strike.
     pub fn shield_hit_flash(&self) -> f32 {
         self.shield_pulse

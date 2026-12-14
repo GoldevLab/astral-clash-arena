@@ -3,6 +3,8 @@
 //! The same model drives the collision (`island_collision.json`), so the fighters stand on
 //! exactly the rock the camera sees.
 
+use std::collections::{HashMap, HashSet};
+
 use glam::{Mat4, Quat, Vec3, Vec4};
 use motor_core::{
     beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, Emitter, FillLight,
@@ -14,8 +16,10 @@ use crate::stage::StageGeometry;
 
 static ISLAND_MESH: &[u8] = include_bytes!("../../../assets/stages/island.mstage");
 static ISLAND_GLOW_MESH: &[u8] = include_bytes!("../../../assets/stages/island_glow.mstage");
-static ISLAND_LOD_MESH: &[u8] = include_bytes!("../../../assets/stages/island_lod.mstage");
 static ISLAND_COLLISION: &str = include_str!("../../../assets/stages/island_collision.json");
+
+/// Close hairline cracks left by the bake. Large silhouette openings stay open.
+const PLAY_CRACK_PERIMETER: f32 = 1.6;
 
 /// Collision profile of the island deck, hull and tips.
 pub fn solid_profile() -> SolidProfile {
@@ -77,12 +81,135 @@ pub fn parse_mstage(bytes: &[u8]) -> Result<Mesh, String> {
     Ok(Mesh { vertices, indices })
 }
 
+fn edge_key(a: u32, b: u32) -> (u32, u32) {
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+#[cfg(test)]
+fn boundary_edge_count(mesh: &Mesh) -> usize {
+    let mut counts: HashMap<(u32, u32), u32> = HashMap::new();
+    for tri in mesh.indices.chunks_exact(3) {
+        for i in 0..3 {
+            *counts
+                .entry(edge_key(tri[i], tri[(i + 1) % 3]))
+                .or_insert(0) += 1;
+        }
+    }
+    counts.values().filter(|&&n| n == 1).count()
+}
+
+/// Fan-fill boundary loops whose perimeter is at most `max_perimeter`.
+fn seal_cracks(mesh: &mut Mesh, max_perimeter: f32) {
+    let mut counts: HashMap<(u32, u32), u32> = HashMap::new();
+    for tri in mesh.indices.chunks_exact(3) {
+        for i in 0..3 {
+            *counts
+                .entry(edge_key(tri[i], tri[(i + 1) % 3]))
+                .or_insert(0) += 1;
+        }
+    }
+
+    let mut outgoing: HashMap<u32, Vec<u32>> = HashMap::new();
+    for tri in mesh.indices.chunks_exact(3) {
+        for i in 0..3 {
+            let a = tri[i];
+            let b = tri[(i + 1) % 3];
+            if counts.get(&edge_key(a, b)) == Some(&1) {
+                outgoing.entry(a).or_default().push(b);
+            }
+        }
+    }
+
+    let starts: Vec<(u32, u32)> = outgoing
+        .iter()
+        .flat_map(|(&a, ends)| ends.iter().map(move |&b| (a, b)))
+        .collect();
+    let mut used: HashSet<(u32, u32)> = HashSet::new();
+    let walk_limit = mesh.indices.len().max(3);
+    let mut loops = Vec::new();
+    for (start, next) in starts {
+        if !used.insert((start, next)) {
+            continue;
+        }
+        let mut loop_ids = vec![start];
+        let mut cur = next;
+        let mut closed = false;
+        for _ in 0..walk_limit {
+            if cur == start {
+                closed = true;
+                break;
+            }
+            loop_ids.push(cur);
+            let Some(cands) = outgoing.get(&cur) else {
+                break;
+            };
+            let Some(&nxt) = cands.iter().find(|n| !used.contains(&(cur, **n))) else {
+                break;
+            };
+            used.insert((cur, nxt));
+            cur = nxt;
+        }
+        if closed && loop_ids.len() >= 3 {
+            loops.push(loop_ids);
+        }
+    }
+
+    for loop_ids in loops {
+        let mut perimeter = 0.0;
+        for i in 0..loop_ids.len() {
+            let a = Vec3::from_array(mesh.vertices[loop_ids[i] as usize].position);
+            let b = Vec3::from_array(
+                mesh.vertices[loop_ids[(i + 1) % loop_ids.len()] as usize].position,
+            );
+            perimeter += a.distance(b);
+        }
+        if perimeter > max_perimeter {
+            continue;
+        }
+
+        let mut center = Vec3::ZERO;
+        let mut normal = Vec3::ZERO;
+        let mut color = [0.0; 4];
+        for &id in &loop_ids {
+            let v = mesh.vertices[id as usize];
+            center += Vec3::from_array(v.position);
+            normal += Vec3::from_array(v.normal);
+            for (dst, src) in color.iter_mut().zip(v.color) {
+                *dst += src;
+            }
+        }
+        let n = loop_ids.len() as f32;
+        center /= n;
+        normal = normal.normalize_or_zero();
+        for c in &mut color {
+            *c /= n;
+        }
+        let center_id = mesh.vertices.len() as u32;
+        mesh.vertices.push(Vertex {
+            position: center.to_array(),
+            normal: normal.to_array(),
+            uv: [0.0, 0.0],
+            color,
+        });
+        // Boundary walks follow the existing face, so the fill uses the opposite edge.
+        for i in 0..loop_ids.len() {
+            let a = loop_ids[i];
+            let b = loop_ids[(i + 1) % loop_ids.len()];
+            mesh.indices.extend_from_slice(&[b, a, center_id]);
+        }
+    }
+}
+
 /// Builds the island stage: the baked model, three floating platforms, distant islands,
 /// and a procedural atmospheric sky (no mesh cloud ovals).
 pub fn build_island_scene(geom: &StageGeometry) -> Scene {
-    let island = parse_mstage(ISLAND_MESH).expect("embedded island mesh");
+    let mut island = parse_mstage(ISLAND_MESH).expect("embedded island mesh");
+    seal_cracks(&mut island, PLAY_CRACK_PERIMETER);
     let glow = parse_mstage(ISLAND_GLOW_MESH).expect("embedded island glow mesh");
-    let lod = parse_mstage(ISLAND_LOD_MESH).expect("embedded island lod mesh");
     let slab = beveled_slab_mesh(0.06, 0.2);
     let crystal = crystal_mesh();
     let cube = cube_mesh();
@@ -147,8 +274,9 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
         ));
     }
 
-    // --- Distant floating islands (low-poly copies of the same model). ---
-    let mut lod_instances = Vec::new();
+    // --- Distant copies of the fight island. Unique floating islands come later. ---
+    let mut backdrop_instances = Vec::new();
+    let mut backdrop_glow = Vec::new();
     let far = [
         // x, y, z, scale, yaw, tint
         (-27.0, -3.0, -42.0, 0.85, 0.35, 0.92),
@@ -171,10 +299,15 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
             Quat::from_rotation_y(yaw),
             Vec3::new(x, y, z),
         );
-        lod_instances.push(mesh_instance(
-            &lod,
+        backdrop_instances.push(mesh_instance(
+            &island,
             model,
             Vec4::new(tint * 0.96, tint, tint * 1.08, 1.0),
+        ));
+        backdrop_glow.push(mesh_instance(
+            &glow,
+            model,
+            Vec4::new(1.1 * tint, 1.2 * tint, 1.5 * tint, 1.7),
         ));
     }
 
@@ -221,16 +354,20 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
         instances: cube_instances,
         batches: vec![
             MeshBatch {
-                mesh: island,
+                mesh: island.clone(),
                 instances: vec![island_instance],
             },
             MeshBatch {
-                mesh: glow,
-                instances: vec![glow_instance],
+                mesh: glow.clone(),
+                instances: {
+                    let mut instances = vec![glow_instance];
+                    instances.extend(backdrop_glow);
+                    instances
+                },
             },
             MeshBatch {
-                mesh: lod,
-                instances: lod_instances,
+                mesh: island.clone(),
+                instances: backdrop_instances,
             },
             MeshBatch {
                 mesh: slab,
@@ -304,10 +441,11 @@ mod tests {
 
     #[test]
     fn embedded_meshes_parse() {
+        let lod = include_bytes!("../../../assets/stages/island_lod.mstage");
         for (name, bytes) in [
             ("island", ISLAND_MESH),
             ("glow", ISLAND_GLOW_MESH),
-            ("lod", ISLAND_LOD_MESH),
+            ("lod", lod.as_slice()),
         ] {
             let mesh = parse_mstage(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(!mesh.indices.is_empty(), "{name} has triangles");
@@ -327,6 +465,23 @@ mod tests {
         );
         // The hull hangs well below the deck.
         assert!(solid.bottom_at(0.0).unwrap() < -4.0);
+    }
+
+    #[test]
+    fn sealing_closes_backdrop_cracks() {
+        let mut mesh = parse_mstage(ISLAND_MESH).expect("island");
+        let before = boundary_edge_count(&mesh);
+        seal_cracks(&mut mesh, PLAY_CRACK_PERIMETER);
+        let after = boundary_edge_count(&mesh);
+        assert!(
+            after < before,
+            "sealing should close cracks: {before} -> {after}"
+        );
+        assert_eq!(mesh.indices.len() % 3, 0);
+        assert!(mesh
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < mesh.vertices.len()));
     }
 
     #[test]

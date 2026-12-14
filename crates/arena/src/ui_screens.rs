@@ -56,6 +56,7 @@ pub enum UiAction {
     Queue2v2,
     CancelQueue,
     OpenSelect,
+    PlayTraining,
     ToggleControls,
     ToggleDifficulty,
     CycleMode,
@@ -1172,7 +1173,15 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
             UiAction::Play2P,
         ));
         items.push((
-            "SELECT / CONTROLS",
+            "TRAINING",
+            btn_h * 0.9,
+            14.0 * s,
+            false,
+            [0.35, 0.94, 1.0, 1.0],
+            UiAction::PlayTraining,
+        ));
+        items.push((
+            "SELECT FIGHTER",
             btn_h * 0.9,
             14.0 * s,
             false,
@@ -3285,6 +3294,28 @@ fn draw_pause(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
     }
 }
 
+fn victory_title(model: &UiModel<'_>, winner_idx: usize) -> &'static str {
+    if model.mode.is_online() {
+        let you = match model.mode {
+            MatchMode::Online2v2 => model.online_slot < 2,
+            _ => model.online_slot == 0,
+        };
+        let local_side = if you { 0 } else { 1 };
+        return if winner_idx == local_side {
+            "YOU WIN"
+        } else {
+            "RIVAL WINS"
+        };
+    }
+    if winner_idx == 0 {
+        "PLAYER 1 WINS"
+    } else if model.p2_is_cpu() {
+        "CPU WINS"
+    } else {
+        "PLAYER 2 WINS"
+    }
+}
+
 fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<HitRegion>) {
     let w = model.width;
     let h = model.height;
@@ -3319,13 +3350,7 @@ fn draw_victory(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Ve
         win_col,
         [0.0, 0.0, 0.0, 0.95],
         Align::Center,
-        if winner_idx == 0 {
-            "PLAYER 1 WINS"
-        } else if model.p2_is_cpu() {
-            "CPU WINS"
-        } else {
-            "PLAYER 2 WINS"
-        },
+        victory_title(model, winner_idx),
     );
     arcade_text(
         list,

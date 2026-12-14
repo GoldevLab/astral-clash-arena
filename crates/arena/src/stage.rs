@@ -40,6 +40,24 @@ impl StageKind {
         }
     }
 
+    pub fn index(self) -> u8 {
+        match self {
+            StageKind::Colosseum => 0,
+            StageKind::Sanctum => 1,
+            StageKind::Forge => 2,
+            StageKind::Island => 3,
+        }
+    }
+
+    pub fn from_index(index: u8) -> Self {
+        match index {
+            1 => StageKind::Sanctum,
+            2 => StageKind::Forge,
+            3 => StageKind::Island,
+            _ => StageKind::Colosseum,
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             StageKind::Colosseum => StageKind::Sanctum,

@@ -7,7 +7,12 @@ use std::rc::Rc;
 use crate::fighter::Input;
 #[cfg(target_arch = "wasm32")]
 use arena_net::decode_server;
-use arena_net::{encode_json, ClientMsg, FighterSnap, InputBits, PeerInfo, QueueMode, ServerMsg};
+use arena_net::{
+    encode_json, ClientMsg, FighterSnap, InputBits, PeerInfo, QueueMode, ServerMsg, ShotSnap,
+};
+
+/// Latest host snapshot kept by a guest: frame, fighters, clock, shots, stage, stocks.
+pub type HostState = (u32, Vec<FighterSnap>, f32, Vec<ShotSnap>, u8, u8);
 
 #[derive(Clone, Debug, Default)]
 pub struct OnlineSession {
@@ -23,11 +28,16 @@ pub struct OnlineSession {
     /// Latest remote inputs by slot (for host).
     pub remote_input: [Option<(u16, f32)>; 4],
     /// Latest host snapshot (for guests). Kept until a newer frame arrives.
-    pub last_state: Option<(u32, Vec<FighterSnap>, f32)>,
+    pub last_state: Option<HostState>,
+    /// Stage and stocks the host queued. Guests copy them when the match boots.
+    pub stage: u8,
+    pub stocks: u8,
     pub peer_left: Option<u8>,
     pub status: String,
     /// True while actively searching (Welcome must not clobber this).
     pub searching: bool,
+    /// Set when this client is promoted to host. The fight loop toasts it once.
+    pub host_notice: bool,
 }
 
 pub struct NetClient {
@@ -89,11 +99,20 @@ impl NetClient {
         }
     }
 
-    pub fn connect_and_queue(&mut self, mode: QueueMode, name: &str, pick: u8) {
+    pub fn connect_and_queue(
+        &mut self,
+        mode: QueueMode,
+        name: &str,
+        pick: u8,
+        stage: u8,
+        stocks: u8,
+    ) {
         self.session = OnlineSession {
             mode,
             need: mode.need(),
             searching: true,
+            stage,
+            stocks,
             status: format!("Connecting for {}…", mode.label()),
             ..OnlineSession::default()
         };
@@ -104,6 +123,8 @@ impl NetClient {
             mode,
             name: name.into(),
             pick,
+            stage,
+            stocks,
         });
     }
 
@@ -159,12 +180,18 @@ impl NetClient {
                     host,
                     mode,
                     players,
+                    stage,
+                    stocks,
                 } => {
                     self.session.mode = mode;
                     self.session.room = room;
                     self.session.slot = slot;
                     self.session.host = host;
                     self.session.players = players;
+                    self.session.stage = stage;
+                    if stocks > 0 {
+                        self.session.stocks = stocks;
+                    }
                     self.session.matched = true;
                     self.session.searching = false;
                     self.session.status = if host {
@@ -182,20 +209,36 @@ impl NetClient {
                     frame,
                     fighters,
                     clock,
+                    shots,
+                    stage,
+                    stocks,
                 } => {
                     let newer = self
                         .session
                         .last_state
                         .as_ref()
-                        .map(|(f, _, _)| frame >= *f)
+                        .map(|(f, _, _, _, _, _)| frame >= *f)
                         .unwrap_or(true);
                     if newer {
-                        self.session.last_state = Some((frame, fighters, clock));
+                        self.session.last_state =
+                            Some((frame, fighters, clock, shots, stage, stocks));
                     }
                 }
                 ServerMsg::PeerLeft { slot } => {
                     self.session.peer_left = Some(slot);
                     self.session.status = format!("Player {slot} left");
+                }
+                ServerMsg::Host { slot } => {
+                    let now_host = self.session.slot == slot;
+                    if now_host && !self.session.host {
+                        self.session.host_notice = true;
+                    }
+                    self.session.host = now_host;
+                    self.session.status = if now_host {
+                        "You are HOST".into()
+                    } else {
+                        format!("Host is player {slot}")
+                    };
                 }
                 ServerMsg::Error { message } => {
                     self.session.status = message;
@@ -215,11 +258,22 @@ impl NetClient {
         });
     }
 
-    pub fn send_state(&self, frame: u32, fighters: &[FighterSnap], clock: f32) {
+    pub fn send_state(
+        &self,
+        frame: u32,
+        fighters: &[FighterSnap],
+        clock: f32,
+        shots: Vec<ShotSnap>,
+        stage: u8,
+        stocks: u8,
+    ) {
         self.send(&ClientMsg::State {
             frame,
             fighters: fighters.to_vec(),
             clock,
+            shots,
+            stage,
+            stocks,
         });
     }
 

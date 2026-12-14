@@ -45,7 +45,7 @@ use crate::ui_screens::{
     build_ui, is_phone_viewport, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton,
     TouchControl, UiAction, UiModel,
 };
-use arena_net::{FighterSnap, QueueMode};
+use arena_net::{FighterSnap, QueueMode, ShotSnap};
 
 #[cfg(target_arch = "wasm32")]
 fn report_web_progress(progress: f32, message: &str) {
@@ -141,6 +141,10 @@ pub struct ArenaWorld {
     pub screen: Screen,
     pub show_controls: bool,
     pub show_touch_pad: bool,
+    /// Last phone/desktop class. A class change drops the manual touch override.
+    phone_pad: bool,
+    /// Player override from the touch toggle. `None` follows the viewport.
+    touch_override: Option<bool>,
 
     pub intro_elapsed: f32,
     /// Title boot cinematic over the live WebGPU stage (seconds since engine ready).
@@ -285,6 +289,8 @@ impl ArenaWorld {
             screen: Screen::Title,
             show_controls: false,
             show_touch_pad: false,
+            phone_pad: false,
+            touch_override: None,
             intro_elapsed: 0.0,
             boot_reveal: 0.0,
             title_online_open: false,
@@ -463,6 +469,17 @@ impl ArenaWorld {
             QueueMode::Ones => MatchMode::Online1v1,
             QueueMode::Twos => MatchMode::Online2v2,
         };
+        self.scores = [0, 0];
+        if matches!(self.net.session.stocks, 1 | 3 | 5) {
+            self.stock_count = self.net.session.stocks;
+        }
+        let kind = StageKind::from_index(self.net.session.stage);
+        if self.stage.kind != kind {
+            self.stage = StageGeometry::for_kind(kind);
+            let scene = build_epic_stage(&self.stage);
+            engine.set_scene(device, &scene);
+            engine.post = post_for_stage(kind);
+        }
         self.set_toast(
             format!("MATCH FOUND · {}", self.net.session.mode.label()),
             [0.35, 0.94, 1.0, 1.0],
@@ -815,7 +832,12 @@ impl ArenaWorld {
         self.sync_stick_from_touches();
         // Touch cluster only on phones (portrait + landscape). Never on large screens.
         if matches!(self.screen, Screen::Fight | Screen::Intro) {
-            self.show_touch_pad = is_phone_viewport(width as f32, height as f32);
+            let phone = is_phone_viewport(width as f32, height as f32);
+            if phone != self.phone_pad {
+                self.phone_pad = phone;
+                self.touch_override = None;
+            }
+            self.show_touch_pad = self.touch_override.unwrap_or(phone);
         }
         if self.screen == Screen::Fight {
             self.tick_touch_attack_autofire(dt);
@@ -836,6 +858,10 @@ impl ArenaWorld {
         self.popups.retain(|p| p.age < p.ttl);
 
         self.net.poll();
+        if self.net.session.host_notice {
+            self.net.session.host_notice = false;
+            self.set_toast("YOU ARE HOST", [0.35, 0.94, 1.0, 1.0], 2.4);
+        }
         if matches!(
             self.screen,
             Screen::Queue | Screen::Intro | Screen::Fight | Screen::Pause
@@ -1069,15 +1095,77 @@ impl ArenaWorld {
                                     STEP,
                                     ctrl_ok,
                                 );
-                            } else if let Some((_, snaps, clock)) =
+                            } else if let Some((_, snaps, clock, shots, stage, stocks)) =
                                 self.net.session.last_state.clone()
                             {
                                 self.match_clock = clock;
-                                for s in snaps {
+                                if matches!(stocks, 1 | 3 | 5) {
+                                    self.stock_count = stocks;
+                                }
+                                let kind = StageKind::from_index(stage);
+                                if self.stage.kind != kind {
+                                    self.stage = StageGeometry::for_kind(kind);
+                                    let scene = build_epic_stage(&self.stage);
+                                    engine.set_scene(device, &scene);
+                                    engine.post = post_for_stage(kind);
+                                }
+                                for s in &snaps {
                                     let idx = s.slot as usize;
-                                    if idx < 2 {
-                                        apply_fighter_snap(&mut self.fighters[idx], &s);
+                                    if idx >= 2 {
+                                        continue;
                                     }
+                                    let prev_pct = self.fighters[idx].percent;
+                                    let prev_stocks = self.fighters[idx].stocks;
+                                    apply_fighter_snap(&mut self.fighters[idx], s);
+                                    let avatar = &self.avatars
+                                        [if idx == 0 { self.p1_pick } else { self.p2_pick }];
+                                    self.fighters[idx].refresh_pose(avatar, &self.clips);
+                                    let gained = s.percent - prev_pct;
+                                    if gained > 0.4 {
+                                        let heavy = gained > 12.0;
+                                        let contact = self.fighters[idx].body.position + Vec3::Y;
+                                        fx::hit(
+                                            self.fighters[idx].spec.kit,
+                                            contact,
+                                            Vec3::X,
+                                            (gained / 18.0).clamp(0.2, 1.4),
+                                            heavy,
+                                            &mut self.bursts,
+                                        );
+                                        self.sound.play_hit(heavy, false);
+                                        self.camera.add_trauma(if heavy { 0.28 } else { 0.12 });
+                                    }
+                                    if s.stocks < prev_stocks {
+                                        self.ko_banner_timer = 1.2;
+                                        self.ko_banner_text = "K.O.!".into();
+                                        self.sound.play_ko();
+                                    }
+                                }
+                                self.projectiles = shots
+                                    .iter()
+                                    .map(|shot| Projectile {
+                                        owner: shot.owner as usize,
+                                        pos: Vec3::new(shot.x, shot.y, 0.0),
+                                        vel: Vec3::new(shot.vx, shot.vy, 0.0),
+                                        radius: shot.radius,
+                                        damage: 0.0,
+                                        base_kb: 0.0,
+                                        life: 1.0,
+                                        age: shot.age,
+                                        color: Vec3::ONE,
+                                        swing_id: 0,
+                                    })
+                                    .collect();
+                                for shot in &self.projectiles {
+                                    let owner = shot.owner.min(1);
+                                    fx::projectile(
+                                        self.fighters[owner].spec.kit,
+                                        shot.pos,
+                                        shot.vel,
+                                        shot.radius,
+                                        (shot.age * 60.0) as u32,
+                                        &mut self.bursts,
+                                    );
                                 }
                             }
                         } else {
@@ -1313,8 +1401,27 @@ impl ArenaWorld {
                                 fighter_to_snap(0, &self.fighters[0]),
                                 fighter_to_snap(1, &self.fighters[1]),
                             ];
-                            self.net
-                                .send_state(self.net.session.frame, &snaps, self.match_clock);
+                            let shots: Vec<ShotSnap> = self
+                                .projectiles
+                                .iter()
+                                .map(|shot| ShotSnap {
+                                    owner: shot.owner as u8,
+                                    x: shot.pos.x,
+                                    y: shot.pos.y,
+                                    vx: shot.vel.x,
+                                    vy: shot.vel.y,
+                                    radius: shot.radius,
+                                    age: shot.age,
+                                })
+                                .collect();
+                            self.net.send_state(
+                                self.net.session.frame,
+                                &snaps,
+                                self.match_clock,
+                                shots,
+                                self.stage.kind.index(),
+                                self.stock_count,
+                            );
                         }
                         for hit in &proj.hits {
                             self.camera.add_trauma(0.18);
@@ -1464,8 +1571,11 @@ impl ArenaWorld {
                                         self.ko_banner_text = "GAME!".into();
                                     } else {
                                         self.ko_banner_timer = 1.45;
-                                        self.ko_banner_text =
-                                            format!("K.O.!  {}", self.fighters[*killer].spec.name);
+                                        self.ko_banner_text = if killer == victim {
+                                            "K.O.!  SELF-DESTRUCT".into()
+                                        } else {
+                                            format!("K.O.!  {}", self.fighters[*killer].spec.name)
+                                        };
                                     }
                                 }
                             }
@@ -1759,6 +1869,7 @@ impl ArenaWorld {
     ) {
         if self.just_pressed_keys.contains(&KeyCode::KeyT) {
             self.show_touch_pad = !self.show_touch_pad;
+            self.touch_override = Some(self.show_touch_pad);
         }
         if self.just_pressed_keys.contains(&KeyCode::KeyM) {
             self.sound.toggle_mute();
@@ -1921,6 +2032,7 @@ impl ArenaWorld {
             action,
             UiAction::PlayVsCpu
                 | UiAction::Play2P
+                | UiAction::PlayTraining
                 | UiAction::ToggleOnlineMenu
                 | UiAction::Queue1v1
                 | UiAction::Queue2v2
@@ -1936,6 +2048,11 @@ impl ArenaWorld {
             }
             UiAction::Play2P => {
                 self.mode = MatchMode::Local2P;
+                self.active_slot = 0;
+                self.screen = Screen::Select;
+            }
+            UiAction::PlayTraining => {
+                self.mode = MatchMode::Training;
                 self.active_slot = 0;
                 self.screen = Screen::Select;
             }
@@ -1978,6 +2095,19 @@ impl ArenaWorld {
                 self.screen = Screen::Title;
             }
             UiAction::OpenSelect => {
+                if self.mode.is_online()
+                    && (self.net.session.matched
+                        || matches!(
+                            self.screen,
+                            Screen::Queue
+                                | Screen::Intro
+                                | Screen::Fight
+                                | Screen::Pause
+                                | Screen::Victory
+                        ))
+                {
+                    self.net.cancel();
+                }
                 self.screen = Screen::Select;
                 let _ = self.sync_active_fighters(engine, device, queue);
                 self.pose_for_menu(queue, engine);
@@ -2096,22 +2226,36 @@ impl ArenaWorld {
                         _ => QueueMode::Ones,
                     };
                     self.screen = Screen::Queue;
-                    self.net
-                        .connect_and_queue(mode, "Pilot", self.p1_pick as u8);
+                    self.scores = [0, 0];
+                    self.net.connect_and_queue(
+                        mode,
+                        "Pilot",
+                        self.p1_pick as u8,
+                        self.stage.kind.index(),
+                        self.stock_count,
+                    );
                 } else {
                     self.begin_match(engine, device, queue, false);
                 }
             }
             UiAction::Rematch | UiAction::RestartMatch => {
                 if self.mode.is_online() {
-                    // Rematch = back into the same mode queue.
+                    // Leave the finished room before the next queue, or the server
+                    // still treats this pilot as already in a match.
+                    self.net.cancel();
                     let mode = match self.mode {
                         MatchMode::Online2v2 => QueueMode::Twos,
                         _ => QueueMode::Ones,
                     };
                     self.screen = Screen::Queue;
-                    self.net
-                        .connect_and_queue(mode, "Pilot", self.p1_pick as u8);
+                    self.scores = [0, 0];
+                    self.net.connect_and_queue(
+                        mode,
+                        "Pilot",
+                        self.p1_pick as u8,
+                        self.stage.kind.index(),
+                        self.stock_count,
+                    );
                 } else {
                     self.begin_match(engine, device, queue, false);
                 }
@@ -2120,6 +2264,7 @@ impl ArenaWorld {
                 if self.mode.is_online() {
                     self.net.cancel();
                 }
+                self.scores = [0, 0];
                 self.show_controls = false;
                 self.boot_reveal = 3.0;
                 self.screen = Screen::Title;
@@ -2134,6 +2279,7 @@ impl ArenaWorld {
             UiAction::TogglePause => self.toggle_pause(),
             UiAction::ToggleTouchPad => {
                 self.show_touch_pad = !self.show_touch_pad;
+                self.touch_override = Some(self.show_touch_pad);
             }
             UiAction::ToggleMute => {
                 self.sound.toggle_mute();
@@ -2163,6 +2309,11 @@ fn fighter_to_snap(slot: u8, f: &Fighter) -> FighterSnap {
         alive: f.is_alive(),
         action: action_to_u8(f.action),
         anim,
+        kind: match f.action {
+            Action::Attack { kind, .. } => move_to_u8(kind),
+            _ => 0,
+        },
+        shield: f.shield_points(),
     }
 }
 
@@ -2174,16 +2325,9 @@ fn apply_fighter_snap(f: &mut Fighter, s: &FighterSnap) {
     f.percent = s.percent;
     f.stocks = s.stocks;
     f.body.face_right = s.face >= 0;
-    // Always apply ledge/hang so guests don't look like they fell off.
-    let force = matches!(s.action, 13 | 14)
-        || !matches!(
-            f.action,
-            Action::Attack { .. } | Action::Hitstun { .. } | Action::Tumble { .. }
-        );
-    if force {
-        f.action = action_from_snap(s);
-        f.set_anim_time_from_net(s.anim);
-    }
+    f.action = action_from_snap(s);
+    f.set_anim_time_from_net(s.anim);
+    f.apply_net_shield(s.shield);
 }
 
 fn action_to_u8(a: Action) -> u8 {
@@ -2220,7 +2364,7 @@ fn action_from_snap(s: &FighterSnap) -> Action {
             timer: s.anim.max(0.08),
         },
         6 => Action::Attack {
-            kind: crate::fighter::MoveKind::Jab,
+            kind: move_from_u8(s.kind),
             timer: s.anim.max(0.05),
             swing_id: 0,
         },
@@ -2249,6 +2393,56 @@ fn action_from_snap(s: &FighterSnap) -> Action {
             top,
         },
         _ => Action::Idle,
+    }
+}
+
+fn move_to_u8(kind: crate::fighter::MoveKind) -> u8 {
+    use crate::fighter::MoveKind::*;
+    match kind {
+        Jab => 0,
+        Smash => 1,
+        FTilt => 2,
+        UpTilt => 3,
+        UpSmash => 4,
+        DownSweep => 5,
+        DownSmash => 6,
+        Nair => 7,
+        Fair => 8,
+        Bair => 9,
+        Uair => 10,
+        Dair => 11,
+        Slide => 12,
+        Dive => 13,
+        Grab => 14,
+        SpecialN => 15,
+        SpecialS => 16,
+        SpecialU => 17,
+        SpecialD => 18,
+    }
+}
+
+fn move_from_u8(kind: u8) -> crate::fighter::MoveKind {
+    use crate::fighter::MoveKind::*;
+    match kind {
+        1 => Smash,
+        2 => FTilt,
+        3 => UpTilt,
+        4 => UpSmash,
+        5 => DownSweep,
+        6 => DownSmash,
+        7 => Nair,
+        8 => Fair,
+        9 => Bair,
+        10 => Uair,
+        11 => Dair,
+        12 => Slide,
+        13 => Dive,
+        14 => Grab,
+        15 => SpecialN,
+        16 => SpecialS,
+        17 => SpecialU,
+        18 => SpecialD,
+        _ => Jab,
     }
 }
 

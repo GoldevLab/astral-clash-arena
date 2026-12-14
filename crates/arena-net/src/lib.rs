@@ -24,8 +24,8 @@ impl QueueMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            QueueMode::Ones => "1V1 RANKED",
-            QueueMode::Twos => "2V2 RANKED",
+            QueueMode::Ones => "1V1 ONLINE",
+            QueueMode::Twos => "2V2 ONLINE",
         }
     }
 }
@@ -39,6 +39,11 @@ pub enum ClientMsg {
         name: String,
         #[serde(default)]
         pick: u8,
+        /// Host stage index. Guests read it back on `Matched`.
+        #[serde(default)]
+        stage: u8,
+        #[serde(default)]
+        stocks: u8,
     },
     Cancel,
     /// Guest → host (via server): this slot's input for the next sim step.
@@ -52,6 +57,12 @@ pub enum ClientMsg {
         frame: u32,
         fighters: Vec<FighterSnap>,
         clock: f32,
+        #[serde(default)]
+        shots: Vec<ShotSnap>,
+        #[serde(default)]
+        stage: u8,
+        #[serde(default)]
+        stocks: u8,
     },
     Ping {
         ts: f64,
@@ -75,6 +86,10 @@ pub enum ServerMsg {
         host: bool,
         mode: QueueMode,
         players: Vec<PeerInfo>,
+        #[serde(default)]
+        stage: u8,
+        #[serde(default)]
+        stocks: u8,
     },
     PeerInput {
         slot: u8,
@@ -86,8 +101,18 @@ pub enum ServerMsg {
         frame: u32,
         fighters: Vec<FighterSnap>,
         clock: f32,
+        #[serde(default)]
+        shots: Vec<ShotSnap>,
+        #[serde(default)]
+        stage: u8,
+        #[serde(default)]
+        stocks: u8,
     },
     PeerLeft {
+        slot: u8,
+    },
+    /// The room host changed. `slot` is the new host.
+    Host {
         slot: u8,
     },
     Error {
@@ -119,6 +144,23 @@ pub struct FighterSnap {
     pub alive: bool,
     pub action: u8,
     pub anim: f32,
+    /// `MoveKind` while attacking. Older hosts omit it and guests keep jab.
+    #[serde(default)]
+    pub kind: u8,
+    /// Shield durability while the guard is up. 0 means the shield is down.
+    #[serde(default)]
+    pub shield: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ShotSnap {
+    pub owner: u8,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub radius: f32,
+    pub age: f32,
 }
 
 /// Pack / unpack `arena::fighter::Input` edge+held flags into 16 bits.

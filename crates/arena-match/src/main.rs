@@ -35,6 +35,8 @@ struct Client {
     id: Uuid,
     name: String,
     pick: u8,
+    stage: u8,
+    stocks: u8,
     tx: Tx,
     room: Option<String>,
     slot: Option<u8>,
@@ -101,6 +103,8 @@ async fn client_session(app: App, socket: WebSocket) {
                 id,
                 name: format!("Pilot-{}", &id.to_string()[..8]),
                 pick: 0,
+                stage: 0,
+                stocks: 3,
                 tx: tx.clone(),
                 room: None,
                 slot: None,
@@ -157,7 +161,13 @@ async fn send(app: &App, id: Uuid, msg: &ServerMsg) {
 
 async fn handle_msg(app: &App, id: Uuid, msg: ClientMsg) -> anyhow::Result<()> {
     match msg {
-        ClientMsg::Queue { mode, name, pick } => {
+        ClientMsg::Queue {
+            mode,
+            name,
+            pick,
+            stage,
+            stocks,
+        } => {
             {
                 let mut w = app.inner.write().await;
                 leave_queues(&mut w, id);
@@ -166,6 +176,11 @@ async fn handle_msg(app: &App, id: Uuid, msg: ClientMsg) -> anyhow::Result<()> {
                         c.name = name.chars().take(18).collect();
                     }
                     c.pick = pick.min(3);
+                    c.stage = stage.min(3);
+                    c.stocks = match stocks {
+                        1 | 3 | 5 => stocks,
+                        _ => 3,
+                    };
                     if c.room.is_some() {
                         anyhow::bail!("already in a match");
                     }
@@ -198,8 +213,7 @@ async fn handle_msg(app: &App, id: Uuid, msg: ClientMsg) -> anyhow::Result<()> {
             broadcast_queue_status(app, mode).await;
         }
         ClientMsg::Cancel => {
-            let mut w = app.inner.write().await;
-            leave_queues(&mut w, id);
+            depart(app, id, false).await;
         }
         ClientMsg::Input { frame, bits, mx } => {
             let (room_id, slot, members) = {
@@ -238,6 +252,9 @@ async fn handle_msg(app: &App, id: Uuid, msg: ClientMsg) -> anyhow::Result<()> {
             frame,
             fighters,
             clock,
+            shots,
+            stage,
+            stocks,
         } => {
             let (room_id, members, is_host) = {
                 let w = app.inner.read().await;
@@ -259,6 +276,9 @@ async fn handle_msg(app: &App, id: Uuid, msg: ClientMsg) -> anyhow::Result<()> {
                 frame,
                 fighters,
                 clock,
+                shots,
+                stage,
+                stocks,
             });
             let w = app.inner.read().await;
             for mid in members {
@@ -342,9 +362,12 @@ async fn try_match(app: &App, mode: QueueMode) {
 
         let room_id = Uuid::new_v4().to_string();
         let host = group[0];
-        let players: Vec<PeerInfo> = {
+        let (players, stage, stocks): (Vec<PeerInfo>, u8, u8) = {
             let w = app.inner.read().await;
-            group
+            let host_client = w.clients.get(&host);
+            let stage = host_client.map(|c| c.stage).unwrap_or(0);
+            let stocks = host_client.map(|c| c.stocks).unwrap_or(3);
+            let players: Vec<PeerInfo> = group
                 .iter()
                 .enumerate()
                 .filter_map(|(i, id)| {
@@ -366,7 +389,8 @@ async fn try_match(app: &App, mode: QueueMode) {
                         team,
                     })
                 })
-                .collect()
+                .collect();
+            (players, stage, stocks)
         };
 
         {
@@ -407,6 +431,8 @@ async fn try_match(app: &App, mode: QueueMode) {
                     host: *id == host,
                     mode,
                     players: players.clone(),
+                    stage,
+                    stocks,
                 },
             )
             .await;
@@ -415,37 +441,60 @@ async fn try_match(app: &App, mode: QueueMode) {
 }
 
 async fn cleanup(app: &App, id: Uuid) {
-    let (room_id, slot, members) = {
+    depart(app, id, true).await;
+}
+
+/// Leave the queue and any room. `drop_client` is set when the socket closes.
+async fn depart(app: &App, id: Uuid, drop_client: bool) {
+    let (slot, members, host_slot) = {
         let mut w = app.inner.write().await;
         leave_queues(&mut w, id);
-        let Some(c) = w.clients.remove(&id) else {
+        let Some(c) = w.clients.get(&id) else {
             return;
         };
         let room_id = c.room.clone();
         let slot = c.slot;
-        let members = if let Some(ref rid) = room_id {
-            if let Some(room) = w.rooms.get_mut(rid) {
+        if drop_client {
+            w.clients.remove(&id);
+        } else if let Some(c) = w.clients.get_mut(&id) {
+            c.room = None;
+            c.slot = None;
+        }
+        let mut host_slot = None;
+        let members = if let Some(rid) = room_id {
+            if let Some(room) = w.rooms.get_mut(&rid) {
                 room.members.retain(|m| *m != id);
                 let leftover = room.members.clone();
                 if leftover.is_empty() {
-                    w.rooms.remove(rid);
-                } else if room.host == id {
-                    room.host = leftover[0];
+                    w.rooms.remove(&rid);
+                    Vec::new()
+                } else {
+                    if room.host == id {
+                        room.host = leftover[0];
+                        let new_host = room.host;
+                        host_slot = w.clients.get(&new_host).and_then(|c| c.slot);
+                    }
+                    leftover
                 }
-                leftover
             } else {
                 Vec::new()
             }
         } else {
             Vec::new()
         };
-        (room_id, slot, members)
+        (slot, members, host_slot)
     };
 
-    if let (Some(_rid), Some(slot)) = (room_id, slot) {
+    if let Some(slot) = slot {
         let msg = ServerMsg::PeerLeft { slot };
-        for mid in members {
-            send(app, mid, &msg).await;
+        for mid in &members {
+            send(app, *mid, &msg).await;
+        }
+        if let Some(host) = host_slot {
+            let msg = ServerMsg::Host { slot: host };
+            for mid in members {
+                send(app, mid, &msg).await;
+            }
         }
     }
 }
