@@ -17,7 +17,7 @@ pub use math::{
 };
 pub use scene::{
     beveled_slab_mesh, crystal_mesh, cube_mesh, demo_city, empty_mesh, flat_stage, mesh_instance,
-    prism_mesh, FrameView, Instance, Mesh, MeshBatch, Scene, SkyStyle, Sun, Vertex,
+    prism_mesh, FillLight, FrameView, Instance, Mesh, MeshBatch, Scene, SkyStyle, Sun, Vertex,
 };
 pub use skin::{
     AlphaMode, Avatar, Image, SkinMaterial, SkinPart, SkinVertex, SpringCollider, SpringGroup,

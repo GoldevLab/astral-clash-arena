@@ -1,4 +1,4 @@
-// Skinned characters with toon shading + dynamic hit flash & player rim aura.
+// Skinned characters with toon shading + outline + dynamic hit flash & player rim aura.
 // Comes after frame.wgsl and lighting.wgsl.
 
 struct SkinIn {
@@ -26,12 +26,15 @@ struct CharStyle {
     flash: vec4f,
     // rgb: fighter team rim aura color, a: strength (0 = default sun rim only)
     rim: vec4f,
+    // rgb: outline color, a: world-space extrusion width (0 disables)
+    outline: vec4f,
 }
 
 // Matches `MaterialGpu` in characters.rs.
 struct Material {
     base_color: vec4f,
     shade_color: vec4f,
+    // x: alpha mode, y: cutoff, z: shade shift (-1..1), w: unused
     params: vec4f,
 }
 
@@ -61,6 +64,25 @@ fn vs_character(in: SkinIn) -> CharacterOut {
     out.normal = (skin * vec4f(in.normal, 0.0)).xyz;
     out.uv = in.uv;
     return out;
+}
+
+@vertex
+fn vs_character_outline(in: SkinIn) -> @builtin(position) vec4f {
+    let skin = skin_matrix(in);
+    let width = max(char_style.outline.a, 0.0);
+    let world_pos = (skin * vec4f(in.position, 1.0)).xyz;
+    let world_n = normalize((skin * vec4f(in.normal, 0.0)).xyz);
+    // Inflate along the normal; a tiny view-space bias keeps thin limbs readable.
+    let view = normalize(frame.camera_pos.xyz - world_pos);
+    let extruded = world_pos + world_n * width + view * (width * 0.15);
+    return frame.view_proj * vec4f(extruded, 1.0);
+}
+
+@fragment
+fn fs_character_outline() -> @location(0) vec4f {
+    // Near-black outline in HDR so bloom does not wash it out.
+    let rgb = char_style.outline.rgb * 0.045;
+    return vec4f(rgb, 1.0);
 }
 
 @vertex
@@ -108,13 +130,21 @@ fn fs_character(in: CharacterOut, @builtin(front_facing) front: bool) -> @locati
     let light = normalize(frame.sun_dir.xyz);
     let view_dir = normalize(frame.camera_pos.xyz - in.world);
 
-    let facing = dot(normal, light);
-    var lit = smoothstep(-0.05, 0.12, facing);
+    let shade_shift = material.params.z;
+    let facing = dot(normal, light) + shade_shift;
+    // Three-band MToon-style ramp: deep shade → mid → lit.
+    let deep = smoothstep(-0.22, -0.02, facing);
+    let mid = smoothstep(0.02, 0.18, facing);
+    var lit = mix(0.0, 0.55, deep);
+    lit = mix(lit, 1.0, mid);
     if (lit > 0.0) {
-        lit = lit * shadow_factor(in.world, normal);
+        lit = lit * mix(0.55, 1.0, shadow_factor(in.world, normal));
     }
 
-    var color = mix(texel.rgb * material.shade_color.rgb, texel.rgb, lit);
+    let shade = texel.rgb * material.shade_color.rgb;
+    var color = mix(shade, texel.rgb, lit);
+    let local = point_fill(in.world, normal);
+    color = color + texel.rgb * local * 0.35;
     let sun_tint = frame.sun_color.rgb / max(max(frame.sun_color.r, frame.sun_color.g), frame.sun_color.b);
     let sky_tint = vec3f(0.80, 0.86, 1.0);
     color = color * mix(sky_tint, mix(vec3f(1.0), sun_tint, 0.35), lit);

@@ -38,8 +38,43 @@ struct SkyOut {
 // `occlusion` scales the ambient term only (1 = open sky).
 // `gloss` above 0.98 is the old single specular. Below that, low values are matte
 // (grass, soil) and high values are a tight highlight (water).
-fn shade(world: vec3f, normal: vec3f, albedo: vec3f, occlusion: f32, gloss: f32) -> vec3f {
+fn detail_hash(p: vec3f) -> f32 {
+    return fract(sin(dot(p, vec3f(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+fn detail_noise(p: vec3f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let n000 = detail_hash(i);
+    let n100 = detail_hash(i + vec3f(1.0, 0.0, 0.0));
+    let n010 = detail_hash(i + vec3f(0.0, 1.0, 0.0));
+    let n110 = detail_hash(i + vec3f(1.0, 1.0, 0.0));
+    let n001 = detail_hash(i + vec3f(0.0, 0.0, 1.0));
+    let n101 = detail_hash(i + vec3f(1.0, 0.0, 1.0));
+    let n011 = detail_hash(i + vec3f(0.0, 1.0, 1.0));
+    let n111 = detail_hash(i + vec3f(1.0, 1.0, 1.0));
+    let x00 = mix(n000, n100, u.x);
+    let x10 = mix(n010, n110, u.x);
+    let x01 = mix(n001, n101, u.x);
+    let x11 = mix(n011, n111, u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
+// Cheap cavity AO + albedo grain so procedural / vertex-colored stone reads less flat.
+fn surface_detail(world: vec3f, normal: vec3f, albedo: vec3f, gloss: f32) -> vec3f {
     let n = normalize(normal);
+    let grain = detail_noise(world * 2.4) * 0.55 + detail_noise(world * 7.1) * 0.45;
+    let mottled = mix(0.86, 1.12, grain);
+    // Contact darkening in crevices (down-facing / concave-ish normals).
+    let cavity = mix(0.78, 1.0, smoothstep(-0.15, 0.55, n.y));
+    let matte = select(1.0, mottled * cavity, gloss < 0.96);
+    return albedo * matte;
+}
+
+fn shade(world: vec3f, normal: vec3f, albedo_in: vec3f, occlusion: f32, gloss: f32) -> vec3f {
+    let n = normalize(normal);
+    let albedo = surface_detail(world, n, albedo_in, gloss);
     let light = normalize(frame.sun_dir.xyz);
     let ndotl = max(dot(n, light), 0.0);
     var shadow = 0.0;
@@ -51,6 +86,7 @@ fn shade(world: vec3f, normal: vec3f, albedo: vec3f, occlusion: f32, gloss: f32)
     let diffuse_ndl = select(ndotl, clamp(ndotl * 0.68 + 0.32, 0.0, 1.0), !legacy && gloss < 0.22);
     let sky_fill = mix(frame.sky_abyss.rgb * 1.4 + vec3f(0.06), frame.sky_zenith.rgb * 0.75 + vec3f(0.08), n.y * 0.5 + 0.5);
     let sun = frame.sun_color.rgb * frame.sun_dir.w * diffuse_ndl * shadow;
+    let local = point_fill(world, n);
     let view_dir = normalize(frame.camera_pos.xyz - world);
     let half_dir = normalize(light + view_dir);
     let power = select(mix(14.0, 240.0, gloss), 64.0, legacy);
@@ -58,7 +94,7 @@ fn shade(world: vec3f, normal: vec3f, albedo: vec3f, occlusion: f32, gloss: f32)
     let spec = pow(max(dot(n, half_dir), 0.0), power) * shadow * ndotl;
     let facing = 1.0 - max(dot(n, view_dir), 0.0);
     let fresnel = select(0.0, pow(facing, 4.0), !legacy && gloss > 0.55);
-    var rgb = albedo * (sky_fill * occlusion + sun) + frame.sun_color.rgb * spec * (gain + fresnel * 0.85);
+    var rgb = albedo * (sky_fill * occlusion + sun + local) + frame.sun_color.rgb * spec * (gain + fresnel * 0.85);
     // A thin sky rim so the silhouette separates from the background.
     rgb = rgb + sky_fill * pow(facing, 3.0) * 0.07;
     let dist = length(world - frame.camera_pos.xyz);

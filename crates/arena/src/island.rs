@@ -5,8 +5,8 @@
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 use motor_core::{
-    beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, Emitter, Mesh,
-    MeshBatch, Scene, SkyStyle, Sun, Vertex,
+    beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, Emitter, FillLight,
+    Mesh, MeshBatch, Scene, SkyStyle, Sun, Vertex,
 };
 
 use crate::solid::SolidProfile;
@@ -91,48 +91,59 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
     let mut crystal_instances = Vec::new();
     let mut cube_instances = Vec::new();
 
-    // --- Soft platforms: pale stone with a gold rim and a glowing underside. ---
-    let stone = Vec4::new(0.46, 0.50, 0.56, 1.0);
-    let gold = Vec4::new(0.95, 0.72, 0.28, 1.0);
-    let glow_blue = Vec4::new(0.30, 0.80, 1.0, 3.2);
+    // --- Soft platforms: rock/moss matching the island bake (no blown-out white slabs). ---
+    let rock = Vec4::new(0.34, 0.36, 0.40, 0.55); // matte gloss via vertex alpha
+    let moss = Vec4::new(0.28, 0.42, 0.26, 0.45);
+    let rim = Vec4::new(0.72, 0.62, 0.38, 0.72);
+    let underglow = Vec4::new(0.22, 0.62, 0.85, 2.6);
     for plat in &geom.platforms {
         let width = plat.max_x - plat.min_x;
         let cx = (plat.min_x + plat.max_x) * 0.5;
+        // Layered rock deck with a mossy top strip so they sit in the same palette as the mesh.
         slab_instances.push(mesh_instance(
             &slab,
             Mat4::from_scale_rotation_translation(
-                Vec3::new(width, 0.3, 2.4),
+                Vec3::new(width, 0.34, 2.35),
                 Quat::IDENTITY,
-                Vec3::new(cx, plat.y - 0.15, 0.0),
+                Vec3::new(cx, plat.y - 0.17, 0.0),
             ),
-            stone,
+            rock,
+        ));
+        slab_instances.push(mesh_instance(
+            &slab,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(width - 0.35, 0.08, 2.05),
+                Quat::IDENTITY,
+                Vec3::new(cx, plat.y - 0.02, 0.0),
+            ),
+            moss,
         ));
         cube_instances.push(mesh_instance(
             &cube,
             Mat4::from_scale_rotation_translation(
-                Vec3::new(width + 0.06, 0.06, 2.46),
+                Vec3::new(width + 0.04, 0.05, 2.40),
                 Quat::IDENTITY,
-                Vec3::new(cx, plat.y - 0.06, 0.0),
+                Vec3::new(cx, plat.y - 0.05, 0.0),
             ),
-            gold,
+            rim,
         ));
         cube_instances.push(mesh_instance(
             &cube,
             Mat4::from_scale_rotation_translation(
-                Vec3::new(width - 0.5, 0.06, 2.0),
+                Vec3::new(width - 0.55, 0.05, 1.95),
                 Quat::IDENTITY,
-                Vec3::new(cx, plat.y - 0.33, 0.0),
+                Vec3::new(cx, plat.y - 0.36, 0.0),
             ),
-            glow_blue,
+            underglow,
         ));
         crystal_instances.push(mesh_instance(
             &crystal,
             Mat4::from_scale_rotation_translation(
-                Vec3::new(0.5, 0.85, 0.5),
+                Vec3::new(0.42, 0.72, 0.42),
                 Quat::from_rotation_y(cx),
-                Vec3::new(cx, plat.y - 0.8, 0.0),
+                Vec3::new(cx, plat.y - 0.78, 0.0),
             ),
-            glow_blue,
+            underglow,
         ));
     }
 
@@ -234,19 +245,32 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
             // Mid-morning sun: clear aureole, warm rim light on the island.
             direction: Vec3::new(-0.32, 0.58, 0.74).normalize(),
             color: Vec3::new(1.0, 0.97, 0.90),
-            intensity: 3.45,
+            intensity: 2.85,
         },
         sky: SkyStyle {
-            // Clear-day Earth palette tuned for Rayleigh+Mie + volumetric clouds.
-            horizon: Vec3::new(0.78, 0.88, 0.98),
-            zenith: Vec3::new(0.09, 0.34, 0.78),
-            abyss: Vec3::new(0.36, 0.52, 0.72),
-            sun_glow: 1.18,
+            // Clear-day Earth palette; slightly deeper zenith so fighters read against it.
+            horizon: Vec3::new(0.70, 0.82, 0.94),
+            zenith: Vec3::new(0.07, 0.28, 0.68),
+            abyss: Vec3::new(0.30, 0.46, 0.66),
+            sun_glow: 0.95,
             floor_fog: false,
-            fog_start: 0.0,
+            // Soften distant LOD islands so they stop fighting the playfield.
+            fog_start: 28.0,
         },
         emitters,
         shadow_bounds: Some(Vec4::new(0.0, -2.0, -2.0, 13.5)),
+        fill_lights: [
+            FillLight {
+                position: Vec3::new(4.8, 1.6, -3.4),
+                color: Vec3::new(0.35, 0.85, 1.0),
+                intensity: 3.6,
+            },
+            FillLight {
+                position: Vec3::new(-5.2, 1.2, 1.8),
+                color: Vec3::new(0.95, 0.88, 0.55),
+                intensity: 2.4,
+            },
+        ],
     }
 }
 

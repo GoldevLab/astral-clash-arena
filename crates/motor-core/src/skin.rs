@@ -38,6 +38,12 @@ pub struct SkinMaterial {
     pub double_sided: bool,
     /// Draw order among blended materials, lowest first.
     pub order: i32,
+    /// MToon shade shift (-1..1). Positive grows the lit area.
+    pub shade_shift: f32,
+    /// World-space outline extrusion from MToon `outlineWidthFactor` (0 = use renderer default).
+    pub outline_width: f32,
+    /// Linear RGB outline color from MToon (black when unset).
+    pub outline_color: [f32; 3],
 }
 
 /// A run of triangles drawn with one material.

@@ -1533,7 +1533,7 @@ impl Fighter {
                             if !self.body.grounded {
                                 self.body.velocity.x *= 0.96;
                             }
-                            if (self.fx_tick % 3) == 0 {
+                            if self.fx_tick.is_multiple_of(3) {
                                 self.burst_dust = Some((self.body.position, -dir, 5));
                             }
                         }
@@ -1542,7 +1542,7 @@ impl Fighter {
                         // Commit downward like a Smash meteor / Ultimate stomp.
                         self.body.velocity.y = self.body.velocity.y.min(-DIVE_SPEED);
                         self.body.velocity.x *= 0.92;
-                        if (self.fx_tick % 4) == 0 {
+                        if self.fx_tick.is_multiple_of(4) {
                             self.burst_dust = Some((self.body.position + Vec3::Y * 0.3, 0.0, 4));
                         }
                     }
@@ -2126,9 +2126,7 @@ impl Fighter {
             } else if self.body.velocity.x.abs() > 2.2 && input.attack {
                 // Dash attack: run + A press (even when the key is also "held" that frame).
                 MoveKind::Smash
-            } else if wish.abs() > 0.72 {
-                MoveKind::Smash
-            } else if wish.abs() > 0.35 && smash_charge {
+            } else if wish.abs() > 0.72 || (wish.abs() > 0.35 && smash_charge) {
                 MoveKind::Smash
             } else if wish.abs() > 0.28 {
                 MoveKind::FTilt
@@ -2692,8 +2690,8 @@ impl Fighter {
             let dx = (pos.x - edge_x).abs();
             let dy = pos.y - top;
             // Walk-offs at deck height must fall; grabs are from below, or a rising sweetspot.
-            let from_below = dy <= -0.12 && dy >= -LEDGE_GRAB_BELOW;
-            let sweetspot = rising && dy <= LEDGE_GRAB_ABOVE && dy >= -0.85;
+            let from_below = (-LEDGE_GRAB_BELOW..=-0.12).contains(&dy);
+            let sweetspot = rising && (-0.85..=LEDGE_GRAB_ABOVE).contains(&dy);
             if dx <= LEDGE_GRAB_X && (from_below || sweetspot) {
                 self.grab_ledge(edge_x, inward, top);
                 return;
@@ -3097,6 +3095,7 @@ impl Fighter {
     }
 
     /// Forward clinch reach for the grab attack (no dedicated grab clip).
+    #[cfg(test)]
     fn apply_grab_reach(pose: &mut HumanoidPose, wind: f32) {
         let wind = wind.clamp(0.0, 1.0);
         // Ease out to full reach mid-move, then slight settle.
@@ -3625,7 +3624,7 @@ impl Fighter {
         for bone in [HumanBone::RightHand, HumanBone::LeftHand] {
             if let Some(p) = self.bone_pos(avatar, bone) {
                 let d = (p - lip).length();
-                if best.map_or(true, |(bd, _)| d < bd) {
+                if best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, p));
                 }
             }

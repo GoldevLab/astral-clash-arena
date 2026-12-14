@@ -5,8 +5,9 @@ use crate::solid::SolidProfile;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use motor_core::{
     beveled_slab_mesh, crystal_mesh, cube_mesh, empty_mesh, mesh_instance, prism_mesh, Emitter,
-    Instance, MeshBatch, Scene, SkyStyle, Sun,
+    FillLight, Instance, MeshBatch, Scene, SkyStyle, Sun,
 };
+use motor_gpu::PostSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StageKind {
@@ -294,7 +295,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 abyss: Vec3::new(0.018, 0.020, 0.045),
                 sun_glow: 0.75,
                 floor_fog: false,
-                fog_start: 0.0,
+                fog_start: 36.0,
             },
         ),
         StageKind::Sanctum => (
@@ -322,7 +323,7 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 abyss: Vec3::new(0.014, 0.024, 0.060),
                 sun_glow: 0.68,
                 floor_fog: false,
-                fog_start: 0.0,
+                fog_start: 34.0,
             },
         ),
         StageKind::Forge | StageKind::Island => (
@@ -349,8 +350,8 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
                 zenith: Vec3::new(0.07, 0.04, 0.12),
                 abyss: Vec3::new(0.030, 0.014, 0.018),
                 sun_glow: 0.88,
-                floor_fog: false,
-                fog_start: 0.0,
+                floor_fog: true,
+                fog_start: 32.0,
             },
         ),
     };
@@ -688,6 +689,30 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
         70,
     ));
 
+    // Deck surface grain: inlaid runes / seams so procedural slabs read less flat.
+    for &x in &[-4.8_f32, -2.4, 0.0, 2.4, 4.8] {
+        cube_instances.push(mesh_instance(
+            &cube,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(0.55, 0.018, 0.55),
+                Quat::from_rotation_y(x * 0.2),
+                Vec3::new(x, 0.01, 0.0),
+            ),
+            Vec4::new(secondary_glow.x, secondary_glow.y, secondary_glow.z, 2.0),
+        ));
+    }
+    for z in [-1.6_f32, 1.6] {
+        cube_instances.push(mesh_instance(
+            &cube,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(deck_w - 1.2, 0.015, 0.08),
+                Quat::IDENTITY,
+                Vec3::new(0.0, 0.008, z),
+            ),
+            Vec4::new(edge_trim.x, edge_trim.y, edge_trim.z, 0.85),
+        ));
+    }
+
     Scene {
         cube,
         ground: empty_mesh(),
@@ -714,5 +739,68 @@ pub fn build_epic_stage(geom: &StageGeometry) -> Scene {
         sky,
         emitters,
         shadow_bounds: None,
+        fill_lights: epic_fill_lights(geom.kind, bx, flame_inner, flame_outer),
     }
+}
+
+/// Per-stage post so Island stops washing out and Forge/Colosseum keep their mood.
+pub fn post_for_stage(kind: StageKind) -> PostSettings {
+    match kind {
+        StageKind::Colosseum => PostSettings {
+            exposure: 0.64,
+            bloom: 0.16,
+            grade: [1.05, 0.96, 1.08],
+            grade_mix: 0.28,
+            fxaa: 1.0,
+        },
+        StageKind::Sanctum => PostSettings {
+            exposure: 0.62,
+            bloom: 0.14,
+            grade: [0.92, 1.02, 1.12],
+            grade_mix: 0.32,
+            fxaa: 1.0,
+        },
+        StageKind::Forge => PostSettings {
+            exposure: 0.60,
+            bloom: 0.18,
+            grade: [1.14, 0.94, 0.86],
+            grade_mix: 0.36,
+            fxaa: 1.0,
+        },
+        StageKind::Island => PostSettings {
+            // Bright sky + white slabs were blowing out; pull exposure and warm slightly.
+            exposure: 0.52,
+            bloom: 0.10,
+            grade: [1.02, 1.00, 0.96],
+            grade_mix: 0.22,
+            fxaa: 1.0,
+        },
+    }
+}
+
+fn epic_fill_lights(
+    kind: StageKind,
+    bx: f32,
+    flame_inner: Vec3,
+    flame_outer: Vec3,
+) -> [FillLight; 2] {
+    let left = Vec3::new(-bx, 1.35, -2.25);
+    let right = Vec3::new(bx, 1.35, -2.25);
+    let (c0, c1, i0, i1) = match kind {
+        StageKind::Colosseum => (flame_inner, flame_outer, 3.4, 3.1),
+        StageKind::Sanctum => (flame_inner, flame_outer, 3.8, 3.2),
+        StageKind::Forge | StageKind::Island => (flame_outer, flame_inner, 4.2, 3.6),
+    };
+    [
+        FillLight {
+            position: left,
+            color: c0,
+            intensity: i0,
+        },
+        FillLight {
+            position: right,
+            color: c1,
+            intensity: i1,
+        },
+    ]
 }

@@ -370,6 +370,98 @@ fn hit_raw(kit: Kit, contact: Vec3, dir: Vec3, power: f32, heavy: bool) -> Vec<B
     out
 }
 
+fn afterimage_raw(kit: Kit, pos: Vec3, facing: f32) -> Vec<Burst> {
+    let (hot, cool, accent) = palette(kit);
+    let face = if facing.abs() > 0.01 {
+        facing.signum()
+    } else {
+        1.0
+    };
+    vec![
+        Burst {
+            origin: pos + Vec3::new(-face * 0.15, 0.85, 0.0),
+            radius: 0.12,
+            velocity: Vec3::new(-face * 0.4, 0.2, 0.0),
+            speed_jitter: 0.15,
+            drag: 3.5,
+            life: 0.28,
+            size_start: 0.55,
+            size_end: 0.08,
+            stretch: 0.04,
+            emissive: 6.5,
+            opacity: 0.42,
+            breakup: 0.35,
+            color_start: accent.lerp(WHITE, 0.35),
+            color_end: cool,
+            count: 5,
+            ..base(pos)
+        },
+        Burst {
+            origin: pos + Vec3::new(-face * 0.05, 0.55, 0.0),
+            radius: 0.08,
+            velocity: Vec3::new(-face * 0.8, 0.1, 0.0),
+            speed_jitter: 0.2,
+            drag: 2.8,
+            life: 0.22,
+            size_start: 0.12,
+            size_end: 0.02,
+            stretch: 0.12,
+            emissive: 28.0,
+            color_start: hot,
+            color_end: accent,
+            count: 6,
+            ..base(pos)
+        },
+    ]
+}
+
+fn swing_arc_raw(kit: Kit, pos: Vec3, facing: f32, heavy: bool) -> Vec<Burst> {
+    let (hot, cool, accent) = palette(kit);
+    let face = if facing.abs() > 0.01 {
+        facing.signum()
+    } else {
+        1.0
+    };
+    let scale = if heavy { 1.35 } else { 1.0 };
+    let mut out = Vec::with_capacity(3);
+    out.push(Burst {
+        origin: pos + Vec3::new(face * 0.35, 1.05, 0.0),
+        radius: 0.08,
+        velocity: Vec3::new(face * (10.0 + if heavy { 4.0 } else { 0.0 }), 1.5, 0.0),
+        speed_jitter: 1.2,
+        drag: 3.4,
+        life: 0.14 + if heavy { 0.05 } else { 0.0 },
+        size_start: 0.08 * scale,
+        size_end: 0.015,
+        stretch: 0.18 * scale,
+        emissive: 55.0,
+        color_start: WHITE,
+        color_end: hot,
+        count: if heavy { 18 } else { 12 },
+        ..base(pos)
+    });
+    out.push(Burst {
+        origin: pos + Vec3::new(face * 0.2, 0.85, 0.0),
+        radius: 0.05,
+        velocity: rot(Vec3::new(face, 0.0, 0.0), -35.0 * face) * 8.0,
+        speed_jitter: 0.8,
+        drag: 3.8,
+        life: 0.12,
+        size_start: 0.05 * scale,
+        size_end: 0.01,
+        stretch: 0.14,
+        emissive: 40.0,
+        color_start: accent,
+        color_end: cool,
+        count: if heavy { 10 } else { 7 },
+        ..base(pos)
+    });
+    if heavy {
+        out.push(flash(pos + Vec3::new(face * 0.5, 1.0, 0.0), accent, 1.1));
+    }
+    out
+}
+
 /// Movement trail shed while dashing, tumbling or using a mobility special.
 fn trail_raw(kit: Kit, pos: Vec3) -> Vec<Burst> {
     let (hot, cool, accent) = palette(kit);
@@ -985,6 +1077,16 @@ pub fn trail(kit: Kit, pos: Vec3, out: &mut Vec<Burst>) {
     append_toned(out, trail_raw(kit, pos));
 }
 
+/// Ghost silhouette left behind during dodge / special mobility (kit-colored afterimage).
+pub fn afterimage(kit: Kit, pos: Vec3, facing: f32, out: &mut Vec<Burst>) {
+    append_toned(out, afterimage_raw(kit, pos, facing));
+}
+
+/// Arc streak along a melee swing so the hit reads before contact particles land.
+pub fn swing_arc(kit: Kit, pos: Vec3, facing: f32, heavy: bool, out: &mut Vec<Burst>) {
+    append_toned(out, swing_arc_raw(kit, pos, facing, heavy));
+}
+
 /// Ring / pillar effect for double jumps, respawns and shield pulses.
 pub fn ring(kit: Kit, pos: Vec3, out: &mut Vec<Burst>) {
     append_toned(out, ring_raw(kit, pos));
@@ -1122,6 +1224,8 @@ mod tests {
         for kit in KITS {
             let mut all = Vec::new();
             hit(kit, Vec3::ZERO, Vec3::X, 1.0, true, &mut all);
+            afterimage(kit, Vec3::ZERO, 1.0, &mut all);
+            swing_arc(kit, Vec3::ZERO, 1.0, true, &mut all);
             trail(kit, Vec3::ZERO, &mut all);
             ring(kit, Vec3::ZERO, &mut all);
             ko(kit, Vec3::ZERO, Vec3::Y, &mut all);

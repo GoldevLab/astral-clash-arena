@@ -1,8 +1,9 @@
 //! VRM avatars (0.x and 1.0) into [`Avatar`]: skeleton, humanoid bones, skinned mesh,
-//! toon materials and base color textures.
+//! toon materials (shade, outline width/color, shade shift) and base color textures,
+//! plus spring bones.
 //!
-//! Not read yet: blend shapes (expressions, blinking), spring bones, outlines,
-//! and every texture other than the base color.
+//! Not read yet: blend shapes (expressions, blinking) and every texture other than
+//! the base color.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -459,6 +460,9 @@ fn read_materials(
             alpha: AlphaMode::Opaque,
             double_sided: false,
             order: 0,
+            shade_shift: 0.0,
+            outline_width: 0.0,
+            outline_color: [0.02, 0.02, 0.04],
         };
         if let Some(source) = sources.get(source_index) {
             material.name = source["name"].as_str().unwrap_or("").to_owned();
@@ -489,12 +493,40 @@ fn read_materials(
                     {
                         material.shade_color = [shade[0], shade[1], shade[2]].map(srgb_to_linear);
                     }
+                    if let Some(outline) =
+                        floats::<4>(&properties["vectorProperties"]["_OutlineColor"])
+                    {
+                        material.outline_color =
+                            [outline[0], outline[1], outline[2]].map(srgb_to_linear);
+                    }
+                    if let Some(width) = properties["floatProperties"]["_OutlineWidth"]
+                        .as_f64()
+                        .map(|v| v as f32)
+                    {
+                        // Unity outline width is roughly world cm; keep a usable game scale.
+                        material.outline_width = (width * 0.01).clamp(0.0, 0.05);
+                    }
+                    if let Some(shift) = properties["floatProperties"]["_ShadeShift"]
+                        .as_f64()
+                        .map(|v| v as f32)
+                    {
+                        material.shade_shift = shift.clamp(-1.0, 1.0);
+                    }
                     material.order = properties["renderQueue"].as_i64().unwrap_or(0) as i32;
                 }
             } else {
                 let mtoon = &source["extensions"]["VRMC_materials_mtoon"];
                 if let Some(shade) = floats::<3>(&mtoon["shadeColorFactor"]) {
                     material.shade_color = shade;
+                }
+                if let Some(outline) = floats::<3>(&mtoon["outlineColorFactor"]) {
+                    material.outline_color = outline;
+                }
+                if let Some(width) = mtoon["outlineWidthFactor"].as_f64().map(|v| v as f32) {
+                    material.outline_width = width.clamp(0.0, 0.05);
+                }
+                if let Some(shift) = mtoon["shadingShiftFactor"].as_f64().map(|v| v as f32) {
+                    material.shade_shift = shift.clamp(-1.0, 1.0);
                 }
                 material.order = mtoon["renderQueueOffsetNumber"].as_i64().unwrap_or(0) as i32;
             }

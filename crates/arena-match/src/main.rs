@@ -150,6 +150,7 @@ async fn send(app: &App, id: Uuid, msg: &ServerMsg) {
     let json = arena_net::encode_json(msg);
     let w = app.inner.read().await;
     if let Some(c) = w.clients.get(&id) {
+        debug_assert_eq!(c.id, id);
         let _ = c.tx.send(json);
     }
 }
@@ -387,7 +388,14 @@ async fn try_match(app: &App, mode: QueueMode) {
             );
         }
 
-        tracing::info!("matched {:?} room={room_id} players={}", mode, group.len());
+        if let Some(room) = app.inner.read().await.rooms.get(&room_id) {
+            tracing::info!(
+                "matched {:?} room={} players={}",
+                room.mode,
+                room.id,
+                group.len()
+            );
+        }
 
         for (i, id) in group.iter().enumerate() {
             send(

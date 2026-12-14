@@ -84,6 +84,14 @@ pub struct FrameView {
     pub dt: f32,
 }
 
+/// Local fill light for braziers / crystals. Intensity 0 disables the slot.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FillLight {
+    pub position: Vec3,
+    pub color: Vec3,
+    pub intensity: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Scene {
     pub cube: Mesh,
@@ -96,6 +104,8 @@ pub struct Scene {
     /// Sphere `(center.xyz, radius)` the shadow map should cover. `None` covers every
     /// instance; stages with far scenery set it so the shadow stays sharp around the fight.
     pub shadow_bounds: Option<Vec4>,
+    /// Up to two local lights uploaded into the frame uniform.
+    pub fill_lights: [FillLight; 2],
 }
 
 impl Scene {
@@ -173,6 +183,7 @@ pub fn flat_stage() -> Scene {
         sky: SkyStyle::default(),
         emitters: Vec::new(),
         shadow_bounds: None,
+        fill_lights: [FillLight::default(); 2],
     }
 }
 
@@ -430,6 +441,7 @@ pub fn demo_city() -> Scene {
         sky: SkyStyle::default(),
         emitters,
         shadow_bounds: None,
+        fill_lights: [FillLight::default(); 2],
     }
 }
 

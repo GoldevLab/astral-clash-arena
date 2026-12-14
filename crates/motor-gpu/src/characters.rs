@@ -25,10 +25,11 @@ struct MaterialGpu {
 struct CharStyleGpu {
     flash: [f32; 4],
     rim: [f32; 4],
+    outline: [f32; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<MaterialGpu>() == 48);
-const _: () = assert!(std::mem::size_of::<CharStyleGpu>() == 32);
+const _: () = assert!(std::mem::size_of::<CharStyleGpu>() == 48);
 const _: () = assert!(std::mem::size_of::<Mat4>() == 64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,11 +58,14 @@ struct Character {
     indices: wgpu::Buffer,
     materials: Vec<wgpu::BindGroup>,
     parts: Vec<Part>,
+    /// Default outline from MToon (rgb + width). Updated each frame with combat style.
+    outline: [f32; 4],
 }
 
 pub struct Characters {
     /// `[phase][sided]`.
     color: [[wgpu::RenderPipeline; 2]; 3],
+    outline: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     palette_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
@@ -93,7 +97,8 @@ impl Characters {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    // Vertex needs outline width; fragment needs flash/rim/outline color.
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -273,6 +278,45 @@ impl Characters {
             multiview_mask: None,
             cache: None,
         });
+        let outline_targets = [Some(wgpu::ColorTargetState {
+            format: HDR_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let outline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("character outline"),
+            layout: Some(&color_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_character_outline"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            // Draw back faces of the inflated hull so the silhouette rings the character.
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Front),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_character_outline"),
+                compilation_options: Default::default(),
+                targets: &outline_targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         Self {
             color: [
@@ -280,6 +324,7 @@ impl Characters {
                 pair("character cutout", None, true),
                 pair("character blend", Some(over), false),
             ],
+            outline,
             shadow,
             palette_layout,
             material_layout,
@@ -351,11 +396,23 @@ impl Characters {
         let rest = vec![Mat4::IDENTITY; joints];
         queue.write_buffer(&palette, 0, bytemuck::cast_slice(&rest));
 
+        let mut outline = [0.02f32, 0.02, 0.04, 0.014];
+        for material in &avatar.materials {
+            if material.outline_width > outline[3] {
+                outline[3] = material.outline_width;
+            }
+            if material.outline_color != [0.0, 0.0, 0.0] {
+                outline[0] = material.outline_color[0];
+                outline[1] = material.outline_color[1];
+                outline[2] = material.outline_color[2];
+            }
+        }
         let style = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("character style"),
             contents: bytemuck::bytes_of(&CharStyleGpu {
                 flash: [1.0, 1.0, 1.0, 0.0],
                 rim: [1.0, 1.0, 1.0, 0.0],
+                outline,
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -413,7 +470,7 @@ impl Characters {
                         material.shade_color[2],
                         1.0,
                     ],
-                    params: [mode, cutoff, 0.0, 0.0],
+                    params: [mode, cutoff, material.shade_shift, 0.0],
                 };
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("character material"),
@@ -476,6 +533,7 @@ impl Characters {
             indices,
             materials,
             parts,
+            outline,
         });
         Ok(self.list.len() - 1)
     }
@@ -500,7 +558,11 @@ impl Characters {
         let Some(character) = self.list.get(index) else {
             return;
         };
-        let gpu = CharStyleGpu { flash, rim };
+        let gpu = CharStyleGpu {
+            flash,
+            rim,
+            outline: character.outline,
+        };
         queue.write_buffer(&character.style, 0, bytemuck::bytes_of(&gpu));
     }
 
@@ -520,8 +582,37 @@ impl Characters {
         frame: &'a wgpu::BindGroup,
         shadow_map: &'a wgpu::BindGroup,
     ) {
+        self.draw_outline(pass, frame, shadow_map);
         for phase in [Phase::Solid, Phase::Cutout, Phase::Blend] {
             self.draw(pass, frame, shadow_map, Some(phase));
+        }
+    }
+
+    fn draw_outline<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        frame: &'a wgpu::BindGroup,
+        shadow_map: &'a wgpu::BindGroup,
+    ) {
+        pass.set_pipeline(&self.outline);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(1, shadow_map, &[]);
+        for character in &self.list {
+            if !character.visible || character.outline[3] <= 1.0e-4 {
+                continue;
+            }
+            pass.set_bind_group(2, &character.palette_bind, &[]);
+            pass.set_vertex_buffer(0, character.vertices.slice(..));
+            pass.set_index_buffer(character.indices.slice(..), wgpu::IndexFormat::Uint32);
+            for part in &character.parts {
+                // Skip translucent parts so hair alpha does not stamp a solid shell.
+                if part.phase == Phase::Blend {
+                    continue;
+                }
+                pass.set_bind_group(3, &character.materials[part.material], &[]);
+                let end = part.first_index + part.index_count;
+                pass.draw_indexed(part.first_index..end, 0, 0..1);
+            }
         }
     }
 

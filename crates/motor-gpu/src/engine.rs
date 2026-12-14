@@ -14,8 +14,8 @@
 use anyhow::{anyhow, Result};
 use glam::{Mat4, Vec3, Vec4};
 use motor_core::{
-    directional_light_matrix, frustum_planes, Avatar, Burst, FrameView, Instance, Mesh, Scene,
-    SkyStyle, Sun, Vertex,
+    directional_light_matrix, frustum_planes, Avatar, Burst, FillLight, FrameView, Instance, Mesh,
+    Scene, SkyStyle, Sun, Vertex,
 };
 use wgpu::util::{DeviceExt, DrawIndexedIndirectArgs};
 
@@ -39,6 +39,12 @@ pub struct PostSettings {
     pub exposure: f32,
     /// How much of the image is replaced by its blurred copy. 0 turns the glow off.
     pub bloom: f32,
+    /// Linear RGB tint multiplied into the scene after bloom (before ACES).
+    pub grade: [f32; 3],
+    /// 0 keeps the original look; 1 fully applies `grade`.
+    pub grade_mix: f32,
+    /// Edge soften span in pixels (0 = off). ~1.0 is a light FXAA stand-in.
+    pub fxaa: f32,
 }
 
 impl Default for PostSettings {
@@ -46,6 +52,9 @@ impl Default for PostSettings {
         Self {
             exposure: 0.6,
             bloom: 0.1,
+            grade: [1.0, 1.0, 1.0],
+            grade_mix: 0.0,
+            fxaa: 1.0,
         }
     }
 }
@@ -64,6 +73,7 @@ struct CullBatch {
 pub struct Engine {
     pub sun: Sun,
     pub sky: SkyStyle,
+    pub fill_lights: [FillLight; 2],
     pub post: PostSettings,
     pub wall_occlusion_height: f32,
     bounds: Vec4,
@@ -417,6 +427,7 @@ impl Engine {
         Self {
             sun: scene.sun,
             sky: scene.sky,
+            fill_lights: scene.fill_lights,
             post: PostSettings::default(),
             wall_occlusion_height: 0.0,
             bounds: scene.shadow_bounds.unwrap_or_else(|| scene.bounds()),
@@ -489,6 +500,7 @@ impl Engine {
             build_scene_batches(device, &self.cull_layout, &self.frame_buf, scene);
         self.sun = scene.sun;
         self.sky = scene.sky;
+        self.fill_lights = scene.fill_lights;
         self.bounds = scene.shadow_bounds.unwrap_or_else(|| scene.bounds());
         self.ground_index_count = scene.ground.indices.len() as u32;
         self.ground_vb = ground_vb;
@@ -695,14 +707,33 @@ impl Engine {
                 .to_array(),
             sky_zenith: self.sky.zenith.extend(self.sky.sun_glow).to_array(),
             sky_abyss: self.sky.abyss.extend(self.sky.fog_start).to_array(),
+            // Fill lights stay off until a stage asks for them. Intensity 0 skips the slot.
+            point0: self.fill_lights[0]
+                .position
+                .extend(self.fill_lights[0].intensity)
+                .to_array(),
+            point0_color: self.fill_lights[0].color.extend(1.0).to_array(),
+            point1: self.fill_lights[1]
+                .position
+                .extend(self.fill_lights[1].intensity)
+                .to_array(),
+            point1_color: self.fill_lights[1].color.extend(1.0).to_array(),
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&uniforms));
-        let post: PostGpu = [
-            self.post.exposure.max(0.0),
-            self.post.bloom.clamp(0.0, 1.0),
-            0.0,
-            0.0,
-        ];
+        let post = PostGpu {
+            params: [
+                self.post.exposure.max(0.0),
+                self.post.bloom.clamp(0.0, 1.0),
+                self.post.grade_mix.clamp(0.0, 1.0),
+                self.post.fxaa.max(0.0),
+            ],
+            grade: [
+                self.post.grade[0],
+                self.post.grade[1],
+                self.post.grade[2],
+                0.0,
+            ],
+        };
         queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post));
 
         if include_stage {

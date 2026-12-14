@@ -9,7 +9,7 @@
 // 304 counts      (instances in this cull batch, particles, unused x2),
 // 320 planes[6]   (camera frustum), 416 light_planes[6] (shadow frustum),
 // 512 sky_horizon (rgb, w = floor_fog), 528 sky_zenith (rgb, w = sun_glow),
-// 544 sky_abyss   (rgb, w unused). Size 560.
+// 544 sky_abyss   (rgb, w = fog_start), 560/576 point0, 592/608 point1. Size 624.
 struct Frame {
     view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
@@ -27,4 +27,8 @@ struct Frame {
     sky_horizon: vec4<f32>,
     sky_zenith: vec4<f32>,
     sky_abyss: vec4<f32>,
+    point0: vec4<f32>,
+    point0_color: vec4<f32>,
+    point1: vec4<f32>,
+    point1_color: vec4<f32>,
 }

@@ -273,16 +273,19 @@ fn render_all_arena_screens() {
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_fight.png"));
 
-    // 3a. Touch pad over the fight HUD: every move has a button.
+    // 3a. Desktop fight HUD keeps the phone touch cluster off.
     world.show_touch_pad = true;
     for _ in 0..2 {
         let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
         engine.render(&device, &queue, &frame, &view);
     }
-    assert_eq!(world.touch_buttons.len(), 8);
     assert!(
-        world.touch_stick_zone.is_some(),
-        "Free Fire move stick must be laid out with the battle HUD"
+        world.touch_buttons.is_empty(),
+        "desktop fight HUD must not layout phone touch buttons"
+    );
+    assert!(
+        world.touch_stick_zone.is_none(),
+        "desktop fight HUD must not layout the phone move stick"
     );
     save_png(&device, &queue, &tex, &out_dir.join("arena_touch.png"));
     world.show_touch_pad = false;

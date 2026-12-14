@@ -23,7 +23,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use glam::{Mat4, Vec3};
 use motor_core::{perspective_webgpu, Avatar, Burst, Clock, FrameView, HumanBone};
-use motor_gpu::{wgpu, Engine, PostSettings, UiList, UiTextureId};
+use motor_gpu::{wgpu, Engine, UiList, UiTextureId};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -40,7 +40,7 @@ use crate::gamepad::{GamepadManager, PadActions};
 use crate::net::{merge_inputs, unpack_input, NetClient};
 use crate::session::Session;
 use crate::specials::{resolve_grabs, step_projectiles, Kit, Projectile};
-use crate::stage::{build_epic_stage, StageGeometry, StageKind};
+use crate::stage::{build_epic_stage, post_for_stage, StageGeometry, StageKind};
 use crate::ui_screens::{
     build_ui, is_phone_viewport, FloatingPopup, HitRegion, MatchMode, Screen, TouchButton,
     TouchControl, UiAction, UiModel,
@@ -258,10 +258,7 @@ impl ArenaWorld {
             .expect("P2 valid humanoid");
 
         engine.set_shadow_focus(Vec3::new(0.0, 2.0, 0.0), 12.0);
-        engine.post = PostSettings {
-            exposure: 0.72,
-            bloom: 0.14,
-        };
+        engine.post = post_for_stage(stage.kind);
 
         let mut world = Self {
             stage,
@@ -1160,6 +1157,51 @@ impl ArenaWorld {
                             }
                             if let Some(heavy) = f.sfx_swing {
                                 self.sound.play_swing(heavy);
+                                let facing = if f.body.face_right { 1.0 } else { -1.0 };
+                                let mut swing_bursts = Vec::new();
+                                fx::swing_arc(
+                                    f.spec.kit,
+                                    f.body.position,
+                                    facing,
+                                    heavy,
+                                    &mut swing_bursts,
+                                );
+                                for burst in &swing_bursts {
+                                    engine.spawn_burst(queue, burst);
+                                }
+                            }
+                            if f.sfx_dodge {
+                                let facing = if f.body.face_right { 1.0 } else { -1.0 };
+                                let mut ghost = Vec::new();
+                                fx::afterimage(f.spec.kit, f.body.position, facing, &mut ghost);
+                                // A second ghost slightly behind for a readable smear.
+                                fx::afterimage(
+                                    f.spec.kit,
+                                    f.body.position
+                                        + Vec3::new(
+                                            if f.body.face_right { -0.35 } else { 0.35 },
+                                            0.1,
+                                            0.0,
+                                        ),
+                                    facing,
+                                    &mut ghost,
+                                );
+                                for burst in &ghost {
+                                    engine.spawn_burst(queue, burst);
+                                }
+                            }
+                            // Kit aura + dash trails keep fighters readable in motion.
+                            let tick = (self.time * 60.0) as u32;
+                            if let Some(aura) = fx::aura(f.spec.kit, f.body.position, tick) {
+                                engine.spawn_burst(queue, &aura);
+                            }
+                            let speed = f.body.velocity.x.abs();
+                            if speed > 5.5 && tick.is_multiple_of(3) {
+                                let mut trails = Vec::new();
+                                fx::trail(f.spec.kit, f.body.position + Vec3::Y * 0.6, &mut trails);
+                                for burst in &trails {
+                                    engine.spawn_burst(queue, burst);
+                                }
                             }
                             if f.sfx_ledge {
                                 self.sound.play_ledge();
@@ -1954,6 +1996,7 @@ impl ArenaWorld {
                 self.stage = StageGeometry::for_kind(next_kind);
                 let scene = build_epic_stage(&self.stage);
                 engine.set_scene(device, &scene);
+                engine.post = post_for_stage(next_kind);
                 self.set_toast(
                     format!("STAGE: {}", next_kind.name().to_uppercase()),
                     [0.68, 0.58, 1.0, 1.0],

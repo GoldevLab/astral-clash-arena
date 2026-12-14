@@ -190,11 +190,11 @@ const P2_COL: [f32; 4] = [1.0, 0.22, 0.48, 1.0];
 /// Callouts, timers under pressure, primary CTAs.
 const GOLD: [f32; 4] = [1.0, 0.78, 0.18, 1.0];
 const WHITE: [f32; 4] = [0.98, 0.99, 1.0, 1.0];
-const MUTED: [f32; 4] = [0.70, 0.82, 0.96, 1.0];
-/// Frosted cyber panels (glassmorphism stand-in: translucent cool fills + neon edge).
-const PANEL_BG: [f32; 4] = [0.07, 0.11, 0.20, 0.52];
-const PANEL_DARK: [f32; 4] = [0.015, 0.03, 0.08, 0.78];
-const SHADOW: [f32; 4] = [0.0, 0.04, 0.12, 0.75];
+const MUTED: [f32; 4] = [0.82, 0.90, 0.98, 1.0];
+/// Frosted cyber panels — denser fills so labels stay readable over bright stages.
+const PANEL_BG: [f32; 4] = [0.05, 0.08, 0.14, 0.78];
+const PANEL_DARK: [f32; 4] = [0.01, 0.02, 0.06, 0.90];
+const SHADOW: [f32; 4] = [0.0, 0.02, 0.08, 0.88];
 const PANEL_R: f32 = 14.0;
 const BTN_R: f32 = 11.0;
 const MAGENTA: [f32; 4] = [1.0, 0.28, 0.72, 1.0];
@@ -216,7 +216,11 @@ fn mix_rgb(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     ]
 }
 
-/// Impact type with cool neon halo (reads through busy 3D stages).
+/// Impact type with a tight dark outline (readable over bright sky / bloom).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "call sites already pass fill, outline, align and text separately"
+)]
 fn arcade_text(
     list: &mut UiList,
     x: f32,
@@ -227,16 +231,11 @@ fn arcade_text(
     align: Align,
     text: &str,
 ) {
-    let o = (px * 0.078).clamp(1.4, 6.5);
-    let halo = with_alpha(mix_rgb(outline, P1_COL, 0.35), outline[3] * 0.55);
-    for (dx, dy) in [
-        (-o * 1.15, 0.0),
-        (o * 1.15, 0.0),
-        (0.0, -o * 1.05),
-        (0.0, o * 1.05),
-    ] {
-        list.text(x + dx, y + dy, px, halo, align, text);
-    }
+    let o = (px * 0.065).clamp(1.2, 5.0);
+    let ink = with_alpha(
+        mix_rgb(outline, [0.0, 0.0, 0.0, 1.0], 0.55),
+        outline[3].max(0.85),
+    );
     for (dx, dy) in [
         (-o, 0.0),
         (o, 0.0),
@@ -247,16 +246,8 @@ fn arcade_text(
         (-o, o),
         (o, o),
     ] {
-        list.text(x + dx, y + dy, px, outline, align, text);
+        list.text(x + dx, y + dy, px, ink, align, text);
     }
-    list.text(
-        x + o * 0.28,
-        y + o * 0.48,
-        px,
-        with_alpha(outline, 0.45),
-        align,
-        text,
-    );
     list.text(x, y, px, fill, align, text);
 }
 
@@ -285,6 +276,10 @@ fn energy_slash(list: &mut UiList, x: f32, y: f32, w: f32, h: f32, col: [f32; 4]
 }
 
 /// Tech L-brackets at panel / button corners.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bracket geometry is x/y/w/h plus color, length and thickness"
+)]
 fn corner_brackets(
     list: &mut UiList,
     x: f32,
@@ -334,14 +329,14 @@ fn arena_panel(list: &mut UiList, x: f32, y: f32, w: f32, h: f32, border: [f32; 
         1.4,
         with_alpha(border, border[3].max(0.58)),
     );
-    // Top glass reflection.
+    // Top glass reflection (kept subtle so text contrast wins).
     list.rounded_rect(
         x + 5.0 * s,
         y + 3.5 * s,
         (w - 10.0 * s).max(0.0),
-        (h * 0.26).min(34.0 * s),
+        (h * 0.22).min(28.0 * s),
         PANEL_R - 3.0,
-        [0.88, 0.94, 1.0, 0.11],
+        [0.88, 0.94, 1.0, 0.06],
         0.0,
         [0.0; 4],
     );
@@ -585,9 +580,9 @@ fn button(
             )
         }
     } else if over {
-        ([0.20, 0.30, 0.46, 0.72], [0.06, 0.10, 0.20, 0.84], 0.95)
+        ([0.16, 0.24, 0.38, 0.88], [0.04, 0.07, 0.14, 0.94], 0.98)
     } else {
-        ([0.12, 0.18, 0.30, 0.40], PANEL_DARK, 0.42)
+        ([0.08, 0.12, 0.20, 0.78], PANEL_DARK, 0.72)
     };
 
     list.gradient_rect(
@@ -694,6 +689,10 @@ fn button(
     regions.push(HitRegion { rect: r, action });
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "touch chrome needs position, size, label, accent, scale and press state"
+)]
 fn glass_touch(
     list: &mut UiList,
     x: f32,
@@ -851,15 +850,14 @@ pub fn build_ui(
         );
         let tx = (model.width - tw) * 0.5;
         let ty = if model.screen == Screen::Fight {
-            let base = chrome.inset_top
+            chrome.inset_top
                 + if model.show_touch_pad || chrome.phone {
                     150.0 * s
                 } else if model.mode == MatchMode::Training {
                     88.0 * s
                 } else {
                     56.0 * s
-                };
-            base
+                }
         } else {
             chrome.inset_top.max(16.0 * s)
         };
@@ -1137,7 +1135,8 @@ fn draw_title(model: &UiModel<'_>, s: f32, list: &mut UiList, regions: &mut Vec<
         } else {
             "ONLINE PVP  ▸"
         };
-        let mut items: Vec<(&str, f32, f32, bool, [f32; 4], UiAction)> = vec![(
+        type TitleMenuItem = (&'static str, f32, f32, bool, [f32; 4], UiAction);
+        let mut items: Vec<TitleMenuItem> = vec![(
             online_label,
             btn_h,
             17.0 * s,
