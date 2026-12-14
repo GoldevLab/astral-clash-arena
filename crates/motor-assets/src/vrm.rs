@@ -2,8 +2,8 @@
 //! toon materials (shade, outline width/color, shade shift) and base color textures,
 //! plus spring bones.
 //!
-//! Not read yet: blend shapes (expressions, blinking) and every texture other than
-//! the base color.
+//! Blend shapes are read for the blink expression and the open-mouth `a` expression.
+//! Other expressions and every texture other than the base color are still skipped.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -61,6 +61,8 @@ pub fn parse_vrm(bytes: &[u8], fallback_name: &str) -> Result<Avatar> {
     ensure!(!geometry.indices.is_empty(), "the avatar has no triangles");
 
     let (materials, images) = read_materials(&glb, is_vrm0, &mut geometry.parts)?;
+    let blink = read_expression(&glb, is_vrm0, &geometry, "blink")?;
+    let mouth = read_expression(&glb, is_vrm0, &geometry, "a")?;
     let (springs, collider_groups) = if is_vrm0 {
         read_springs_vrm0(vrm0, skeleton.len())
     } else {
@@ -92,6 +94,8 @@ pub fn parse_vrm(bytes: &[u8], fallback_name: &str) -> Result<Avatar> {
         bounds_max: geometry.bounds_max,
         springs,
         collider_groups,
+        blink,
+        mouth,
     })
 }
 
@@ -197,6 +201,8 @@ struct Geometry {
     skin_range: HashMap<usize, (usize, usize)>,
     /// Vertex blocks already added: primitives of a VRM mesh share their vertices.
     blocks: HashMap<VertexKey, u32>,
+    /// glTF mesh, primitive, first vertex, and vertex count of each drawn primitive.
+    spans: Vec<(usize, usize, u32, u32)>,
     bounds_min: Vec3,
     bounds_max: Vec3,
 }
@@ -212,14 +218,14 @@ impl Geometry {
     fn add_mesh(
         &mut self,
         glb: &Glb,
-        mesh: usize,
+        mesh_index: usize,
         skin: Option<usize>,
         node: usize,
         rest_world: &[Mat4],
     ) -> Result<()> {
         let mesh = glb
             .array("meshes")
-            .get(mesh)
+            .get(mesh_index)
             .ok_or_else(|| anyhow!("does not exist"))?;
         // A mesh without a skin rides on its node: one palette entry, full weight.
         let ((palette_base, palette_size), to_model) = match skin {
@@ -236,7 +242,12 @@ impl Geometry {
             u16::MAX
         );
 
-        for primitive in mesh["primitives"].as_array().into_iter().flatten() {
+        for (primitive_index, primitive) in mesh["primitives"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             if primitive["mode"].as_u64().unwrap_or(4) != 4 {
                 continue; // Points and lines.
             }
@@ -263,6 +274,8 @@ impl Geometry {
                 }
             };
             let vertex_count = self.vertices.len() as u32 - base;
+            self.spans
+                .push((mesh_index, primitive_index, base, vertex_count));
 
             let first_index = self.indices.len() as u32;
             match primitive["indices"].as_u64() {
@@ -427,6 +440,110 @@ impl Geometry {
             self.vertices.push(vertex);
         }
         Ok(())
+    }
+}
+
+/// Morph deltas for one VRM preset, one entry per avatar vertex. A missing preset stays empty.
+/// VRM 0 names the open mouth `a`. VRM 1 names it `aa`.
+fn read_expression(
+    glb: &Glb,
+    is_vrm0: bool,
+    geometry: &Geometry,
+    preset: &str,
+) -> Result<Vec<[f32; 6]>> {
+    let mut binds = Vec::new();
+    if is_vrm0 {
+        let groups = glb.json["extensions"]["VRM"]["blendShapeMaster"]["blendShapeGroups"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for group in groups {
+            let name = group["presetName"].as_str().unwrap_or("").to_ascii_lowercase();
+            if name != preset {
+                continue;
+            }
+            for bind in group["binds"].as_array().into_iter().flatten() {
+                let mesh = bind["mesh"].as_u64().unwrap_or(u64::MAX) as usize;
+                let index = bind["index"].as_u64().unwrap_or(u64::MAX) as usize;
+                let weight = bind["weight"].as_f64().unwrap_or(100.0) as f32 / 100.0;
+                binds.push((mesh, index, weight));
+            }
+        }
+    } else {
+        let key = if preset == "a" { "aa" } else { preset };
+        let expression = &glb.json["extensions"]["VRMC_vrm"]["expressions"]["preset"][key];
+        for bind in expression["morphTargetBinds"].as_array().into_iter().flatten() {
+            let node = bind["node"].as_u64().unwrap_or(u64::MAX) as usize;
+            let mesh = glb
+                .array("nodes")
+                .get(node)
+                .and_then(|node| node["mesh"].as_u64())
+                .unwrap_or(u64::MAX) as usize;
+            let index = bind["index"].as_u64().unwrap_or(u64::MAX) as usize;
+            let weight = bind["weight"].as_f64().unwrap_or(1.0) as f32;
+            binds.push((mesh, index, weight));
+        }
+    }
+    if binds.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut blink = vec![[0.0; 6]; geometry.vertices.len()];
+    let mut touched = false;
+    for (mesh, index, weight) in binds {
+        if weight == 0.0 {
+            continue;
+        }
+        let Some(model) = glb.array("meshes").get(mesh) else {
+            continue;
+        };
+        let Some(primitives) = model["primitives"].as_array() else {
+            continue;
+        };
+        for (primitive_index, primitive) in primitives.iter().enumerate() {
+            let Some(target) = primitive["targets"].as_array().and_then(|targets| targets.get(index))
+            else {
+                continue;
+            };
+            let Some(span) = geometry.spans.iter().find(|(span_mesh, span_prim, _, _)| {
+                *span_mesh == mesh && *span_prim == primitive_index
+            }) else {
+                continue;
+            };
+            let count = span.3 as usize;
+            if let Some(accessor) = target["POSITION"].as_u64() {
+                let values = glb.floats(accessor as usize, 3)?;
+                ensure!(
+                    values.len() == count * 3,
+                    "blink positions do not match the face vertices"
+                );
+                for vertex in 0..count {
+                    let slot = &mut blink[span.2 as usize + vertex];
+                    slot[0] = values[vertex * 3] * weight;
+                    slot[1] = values[vertex * 3 + 1] * weight;
+                    slot[2] = values[vertex * 3 + 2] * weight;
+                    touched = true;
+                }
+            }
+            if let Some(accessor) = target["NORMAL"].as_u64() {
+                let values = glb.floats(accessor as usize, 3)?;
+                ensure!(
+                    values.len() == count * 3,
+                    "blink normals do not match the face vertices"
+                );
+                for vertex in 0..count {
+                    let slot = &mut blink[span.2 as usize + vertex];
+                    slot[3] = values[vertex * 3] * weight;
+                    slot[4] = values[vertex * 3 + 1] * weight;
+                    slot[5] = values[vertex * 3 + 2] * weight;
+                }
+            }
+        }
+    }
+    if touched {
+        Ok(blink)
+    } else {
+        Ok(Vec::new())
     }
 }
 

@@ -104,6 +104,10 @@ pub struct Avatar {
     pub bounds_max: Vec3,
     pub springs: Vec<SpringGroup>,
     pub collider_groups: Vec<Vec<SpringCollider>>,
+    /// Per-vertex blink deltas, `position.xyz` then `normal.xyz`. Empty when the file has no blink.
+    pub blink: Vec<[f32; 6]>,
+    /// Per-vertex mouth deltas for the VRM `a` / `aa` expression. Empty when the file has no mouth.
+    pub mouth: Vec<[f32; 6]>,
 }
 
 impl Avatar {

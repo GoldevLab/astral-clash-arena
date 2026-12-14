@@ -3778,6 +3778,8 @@ mod tests {
             bounds_max: Vec3::new(0.5, 1.65, 0.5),
             springs: Vec::new(),
             collider_groups: Vec::new(),
+            blink: Vec::new(),
+            mouth: Vec::new(),
         }
     }
 

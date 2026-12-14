@@ -477,6 +477,8 @@ fn red_card() -> Avatar {
         bounds_max: Vec3::new(0.55, 1.25, 0.0),
         springs: Vec::new(),
         collider_groups: Vec::new(),
+        blink: Vec::new(),
+        mouth: Vec::new(),
     }
 }
 

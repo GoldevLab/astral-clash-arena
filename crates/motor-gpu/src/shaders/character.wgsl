@@ -7,6 +7,7 @@ struct SkinIn {
     @location(2) uv: vec2f,
     @location(3) joints: vec4u,
     @location(4) weights: vec4f,
+    @location(5) vertex: u32,
 }
 
 struct CharacterOut {
@@ -28,6 +29,8 @@ struct CharStyle {
     rim: vec4f,
     // rgb: outline color, a: world-space extrusion width (0 disables)
     outline: vec4f,
+    // x: blink weight 0..1. y: mouth weight 0..1, from the VRM a expression
+    morph: vec4f,
 }
 
 // Matches `MaterialGpu` in characters.rs.
@@ -38,9 +41,16 @@ struct Material {
     params: vec4f,
 }
 
+struct BlinkDelta {
+    position: vec4f,
+    normal: vec4f,
+}
+
 // Group 2: per-character bone palette + per-character combat style.
 @group(2) @binding(0) var<storage, read> palette: array<mat4x4f>;
 @group(2) @binding(1) var<uniform> char_style: CharStyle;
+@group(2) @binding(2) var<storage, read> blink: array<BlinkDelta>;
+@group(2) @binding(3) var<storage, read> mouth: array<BlinkDelta>;
 @group(3) @binding(0) var<uniform> material: Material;
 @group(3) @binding(1) var base_tex: texture_2d<f32>;
 @group(3) @binding(2) var base_samp: sampler;
@@ -54,14 +64,42 @@ fn skin_matrix(in: SkinIn) -> mat4x4f {
         + palette[in.joints.w] * in.weights.w;
 }
 
+fn morph_position(position: vec3f, vertex: u32) -> vec3f {
+    var moved = position;
+    let blink_weight = char_style.morph.x;
+    if (blink_weight > 0.0 && vertex < arrayLength(&blink)) {
+        moved += blink[vertex].position.xyz * blink_weight;
+    }
+    let mouth_weight = char_style.morph.y;
+    if (mouth_weight > 0.0 && vertex < arrayLength(&mouth)) {
+        moved += mouth[vertex].position.xyz * mouth_weight;
+    }
+    return moved;
+}
+
+fn morph_normal(normal: vec3f, vertex: u32) -> vec3f {
+    var moved = normal;
+    let blink_weight = char_style.morph.x;
+    if (blink_weight > 0.0 && vertex < arrayLength(&blink)) {
+        moved += blink[vertex].normal.xyz * blink_weight;
+    }
+    let mouth_weight = char_style.morph.y;
+    if (mouth_weight > 0.0 && vertex < arrayLength(&mouth)) {
+        moved += mouth[vertex].normal.xyz * mouth_weight;
+    }
+    return normalize(moved);
+}
+
 @vertex
 fn vs_character(in: SkinIn) -> CharacterOut {
     let skin = skin_matrix(in);
-    let world = skin * vec4f(in.position, 1.0);
+    let position = morph_position(in.position, in.vertex);
+    let normal = morph_normal(in.normal, in.vertex);
+    let world = skin * vec4f(position, 1.0);
     var out: CharacterOut;
     out.clip = frame.view_proj * world;
     out.world = world.xyz;
-    out.normal = (skin * vec4f(in.normal, 0.0)).xyz;
+    out.normal = (skin * vec4f(normal, 0.0)).xyz;
     out.uv = in.uv;
     return out;
 }
@@ -70,8 +108,10 @@ fn vs_character(in: SkinIn) -> CharacterOut {
 fn vs_character_outline(in: SkinIn) -> @builtin(position) vec4f {
     let skin = skin_matrix(in);
     let width = max(char_style.outline.a, 0.0);
-    let world_pos = (skin * vec4f(in.position, 1.0)).xyz;
-    let world_n = normalize((skin * vec4f(in.normal, 0.0)).xyz);
+    let position = morph_position(in.position, in.vertex);
+    let normal = morph_normal(in.normal, in.vertex);
+    let world_pos = (skin * vec4f(position, 1.0)).xyz;
+    let world_n = normalize((skin * vec4f(normal, 0.0)).xyz);
     // Inflate along the normal; a tiny view-space bias keeps thin limbs readable.
     let view = normalize(frame.camera_pos.xyz - world_pos);
     let extruded = world_pos + world_n * width + view * (width * 0.15);
@@ -88,7 +128,8 @@ fn fs_character_outline() -> @location(0) vec4f {
 @vertex
 fn vs_character_shadow(in: SkinIn) -> ShadowOut {
     var out: ShadowOut;
-    out.clip = frame.light_view_proj * (skin_matrix(in) * vec4f(in.position, 1.0));
+    let position = morph_position(in.position, in.vertex);
+    out.clip = frame.light_view_proj * (skin_matrix(in) * vec4f(position, 1.0));
     out.uv = in.uv;
     return out;
 }

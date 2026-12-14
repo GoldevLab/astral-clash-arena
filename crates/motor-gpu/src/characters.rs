@@ -26,10 +26,19 @@ struct CharStyleGpu {
     flash: [f32; 4],
     rim: [f32; 4],
     outline: [f32; 4],
+    morph: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BlinkGpu {
+    position: [f32; 4],
+    normal: [f32; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<MaterialGpu>() == 48);
-const _: () = assert!(std::mem::size_of::<CharStyleGpu>() == 48);
+const _: () = assert!(std::mem::size_of::<CharStyleGpu>() == 64);
+const _: () = assert!(std::mem::size_of::<BlinkGpu>() == 32);
 const _: () = assert!(std::mem::size_of::<Mat4>() == 64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,11 +64,16 @@ struct Character {
     style: wgpu::Buffer,
     palette_bind: wgpu::BindGroup,
     vertices: wgpu::Buffer,
+    ids: wgpu::Buffer,
     indices: wgpu::Buffer,
     materials: Vec<wgpu::BindGroup>,
     parts: Vec<Part>,
     /// Default outline from MToon (rgb + width). Updated each frame with combat style.
     outline: [f32; 4],
+    flash: [f32; 4],
+    rim: [f32; 4],
+    blink: f32,
+    mouth: f32,
 }
 
 pub struct Characters {
@@ -97,10 +111,30 @@ impl Characters {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    // Vertex needs outline width; fragment needs flash/rim/outline color.
+                    // Vertex needs outline width and blink; fragment needs flash/rim/outline color.
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -182,11 +216,19 @@ impl Characters {
         let attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Uint16x4, 4 => Float32x4
         ];
-        let buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<SkinVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &attributes,
-        })];
+        let id_attributes = wgpu::vertex_attr_array![5 => Uint32];
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SkinVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attributes,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 4,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &id_attributes,
+            }),
+        ];
 
         let color_pipe = |label: &str, cull, blend: Option<wgpu::BlendState>, coverage: bool| {
             let targets = [Some(wgpu::ColorTargetState {
@@ -413,8 +455,58 @@ impl Characters {
                 flash: [1.0, 1.0, 1.0, 0.0],
                 rim: [1.0, 1.0, 1.0, 0.0],
                 outline,
+                morph: [0.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let blink_data: Vec<BlinkGpu> = if avatar.blink.len() == avatar.vertices.len() {
+            avatar
+                .blink
+                .iter()
+                .map(|delta| BlinkGpu {
+                    position: [delta[0], delta[1], delta[2], 0.0],
+                    normal: [delta[3], delta[4], delta[5], 0.0],
+                })
+                .collect()
+        } else {
+            vec![BlinkGpu {
+                position: [0.0; 4],
+                normal: [0.0; 4],
+            }]
+        };
+        let blink = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("character blink"),
+            contents: bytemuck::cast_slice(&blink_data),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let mouth_data: Vec<BlinkGpu> = if avatar.mouth.len() == avatar.vertices.len() {
+            // The authored A shape is a few millimetres. At table distance that
+            // barely moves the lips, so the open mouth is scaled to read while talking.
+            const MOUTH_GAIN: f32 = 4.0;
+            avatar
+                .mouth
+                .iter()
+                .map(|delta| BlinkGpu {
+                    position: [
+                        delta[0] * MOUTH_GAIN,
+                        delta[1] * MOUTH_GAIN,
+                        delta[2] * MOUTH_GAIN,
+                        0.0,
+                    ],
+                    normal: [delta[3], delta[4], delta[5], 0.0],
+                })
+                .collect()
+        } else {
+            vec![BlinkGpu {
+                position: [0.0; 4],
+                normal: [0.0; 4],
+            }]
+        };
+        let mouth = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("character mouth"),
+            contents: bytemuck::cast_slice(&mouth_data),
+            usage: wgpu::BufferUsages::STORAGE,
         });
 
         let palette_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -429,12 +521,26 @@ impl Characters {
                     binding: 1,
                     resource: style.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: blink.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: mouth.as_entire_binding(),
+                },
             ],
         });
 
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("character vertices"),
             contents: bytemuck::cast_slice(&avatar.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let ids: Vec<u32> = (0..avatar.vertices.len() as u32).collect();
+        let ids = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("character vertex ids"),
+            contents: bytemuck::cast_slice(&ids),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -530,10 +636,15 @@ impl Characters {
             style,
             palette_bind,
             vertices,
+            ids,
             indices,
             materials,
             parts,
             outline,
+            flash: [1.0, 1.0, 1.0, 0.0],
+            rim: [1.0, 1.0, 1.0, 0.0],
+            blink: 0.0,
+            mouth: 0.0,
         });
         Ok(self.list.len() - 1)
     }
@@ -554,16 +665,29 @@ impl Characters {
         );
     }
 
-    pub fn set_style(&self, queue: &wgpu::Queue, index: usize, flash: [f32; 4], rim: [f32; 4]) {
-        let Some(character) = self.list.get(index) else {
+    pub fn set_style(&mut self, queue: &wgpu::Queue, index: usize, flash: [f32; 4], rim: [f32; 4]) {
+        let Some(character) = self.list.get_mut(index) else {
             return;
         };
-        let gpu = CharStyleGpu {
-            flash,
-            rim,
-            outline: character.outline,
+        character.flash = flash;
+        character.rim = rim;
+        write_style(queue, character);
+    }
+
+    pub fn set_blink(&mut self, queue: &wgpu::Queue, index: usize, weight: f32) {
+        let Some(character) = self.list.get_mut(index) else {
+            return;
         };
-        queue.write_buffer(&character.style, 0, bytemuck::bytes_of(&gpu));
+        character.blink = weight.clamp(0.0, 1.0);
+        write_style(queue, character);
+    }
+
+    pub fn set_mouth(&mut self, queue: &wgpu::Queue, index: usize, weight: f32) {
+        let Some(character) = self.list.get_mut(index) else {
+            return;
+        };
+        character.mouth = weight.clamp(0.0, 1.0);
+        write_style(queue, character);
     }
 
     pub fn draw_shadow<'a>(
@@ -603,6 +727,7 @@ impl Characters {
             }
             pass.set_bind_group(2, &character.palette_bind, &[]);
             pass.set_vertex_buffer(0, character.vertices.slice(..));
+            pass.set_vertex_buffer(1, character.ids.slice(..));
             pass.set_index_buffer(character.indices.slice(..), wgpu::IndexFormat::Uint32);
             for part in &character.parts {
                 // Skip translucent parts so hair alpha does not stamp a solid shell.
@@ -636,6 +761,7 @@ impl Characters {
             }
             pass.set_bind_group(2, &character.palette_bind, &[]);
             pass.set_vertex_buffer(0, character.vertices.slice(..));
+            pass.set_vertex_buffer(1, character.ids.slice(..));
             pass.set_index_buffer(character.indices.slice(..), wgpu::IndexFormat::Uint32);
             for part in &character.parts {
                 if let Some(phase) = phase {
@@ -653,6 +779,16 @@ impl Characters {
             }
         }
     }
+}
+
+fn write_style(queue: &wgpu::Queue, character: &Character) {
+    let gpu = CharStyleGpu {
+        flash: character.flash,
+        rim: character.rim,
+        outline: character.outline,
+        morph: [character.blink, character.mouth, 0.0, 0.0],
+    };
+    queue.write_buffer(&character.style, 0, bytemuck::bytes_of(&gpu));
 }
 
 impl Phase {

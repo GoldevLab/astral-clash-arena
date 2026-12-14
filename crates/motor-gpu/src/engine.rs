@@ -552,13 +552,23 @@ impl Engine {
     }
 
     pub fn set_character_style(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         index: usize,
         flash: [f32; 4],
         rim: [f32; 4],
     ) {
         self.characters.set_style(queue, index, flash, rim);
+    }
+
+    /// Close the VRM blink expression. 0 leaves the eyes open.
+    pub fn set_character_blink(&mut self, queue: &wgpu::Queue, index: usize, weight: f32) {
+        self.characters.set_blink(queue, index, weight);
+    }
+
+    /// Open the VRM `a` mouth expression. 0 leaves the mouth at rest.
+    pub fn set_character_mouth(&mut self, queue: &wgpu::Queue, index: usize, weight: f32) {
+        self.characters.set_mouth(queue, index, weight);
     }
 
     /// One matrix per joint, from [`Avatar::palette`].
