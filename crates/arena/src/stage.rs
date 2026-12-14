@@ -786,9 +786,9 @@ pub fn post_for_stage(kind: StageKind) -> PostSettings {
             fxaa: 1.0,
         },
         StageKind::Island => PostSettings {
-            // Bright sky + white slabs were blowing out; pull exposure and warm slightly.
+            // Clear day sky; keep the sun bloom readable without washing the deck.
             exposure: 0.52,
-            bloom: 0.10,
+            bloom: 0.12,
             grade: [1.02, 1.00, 0.96],
             grade_mix: 0.22,
             fxaa: 1.0,

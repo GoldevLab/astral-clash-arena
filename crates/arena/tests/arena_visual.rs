@@ -234,6 +234,31 @@ fn render_all_arena_screens() {
     }
     save_png(&device, &queue, &tex, &out_dir.join("arena_island.png"));
 
+    // Same fight later in the daytime arc, so the sun and light have moved.
+    world.time = 45.0;
+    for _ in 0..8 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(
+        &device,
+        &queue,
+        &tex,
+        &out_dir.join("arena_island_noon.png"),
+    );
+
+    world.time = 90.0;
+    for _ in 0..8 {
+        let frame = world.step_frame(&mut engine, &device, &queue, STEP, WIDTH, HEIGHT);
+        engine.render(&device, &queue, &frame, &view);
+    }
+    save_png(
+        &device,
+        &queue,
+        &tex,
+        &out_dir.join("arena_island_late.png"),
+    );
+
     world.apply_action(UiAction::CycleStage, &mut engine, &device, &queue);
     assert_eq!(world.stage.kind, StageKind::Colosseum);
     world.mode = MatchMode::VsCpu;

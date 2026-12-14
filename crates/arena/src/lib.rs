@@ -1735,6 +1735,11 @@ impl ArenaWorld {
         self.title_menu_scroll = self.title_menu_scroll.clamp(0.0, self.title_scroll_max);
         engine.set_ui(device, queue, &mut self.ui_list);
 
+        if self.stage.kind == StageKind::Island {
+            let (sun, sky, fills) = crate::island::daylight(self.time);
+            engine.set_lighting(sun, sky, fills);
+        }
+
         frame
     }
 

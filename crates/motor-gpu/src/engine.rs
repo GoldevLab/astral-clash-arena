@@ -530,6 +530,13 @@ impl Engine {
         self.bounds = center.extend(radius.max(0.5));
     }
 
+    /// Move the sun and sky without rebuilding the stage. Shadows follow on the next frame.
+    pub fn set_lighting(&mut self, sun: Sun, sky: SkyStyle, fill_lights: [FillLight; 2]) {
+        self.sun = sun;
+        self.sky = sky;
+        self.fill_lights = fill_lights;
+    }
+
     /// Upload `avatar` and return its character index.
     pub fn add_character(
         &mut self,

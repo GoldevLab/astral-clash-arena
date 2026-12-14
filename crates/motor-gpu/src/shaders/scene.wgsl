@@ -227,6 +227,12 @@ fn sky_cirrus_field(uv: vec2f) -> f32 {
     return smoothstep(0.62, 0.88, n) * 0.55;
 }
 
+// Low sun warms the cloud lining.
+fn sun_col_hint(sun_dir: vec3f) -> vec3f {
+    let low = clamp(1.0 - sun_dir.y, 0.0, 1.0);
+    return mix(vec3f(1.0, 0.98, 0.94), vec3f(1.0, 0.78, 0.48), low);
+}
+
 // Flat cloud slab with self-shadow; returns lit RGB + opacity for over-blend.
 fn sky_cloud_layer(
     dir: vec3f,
@@ -255,14 +261,14 @@ fn sky_cloud_layer(
 
     let sun_uv = (hit.xz + sun_dir.xz * 22.0) * scale + wind;
     let sun_d = sky_cloud_field(sun_uv);
-    let shadow = exp(-sun_d * 3.2);
+    let shadow = exp(-sun_d * 3.4);
     let toward = clamp(dot(dir, sun_dir), 0.0, 1.0);
     // Darker cloud bases, brighter sunlit tops — reads as volume, not fog.
-    let lit = mix(0.32, 1.08, shadow);
-    let silver = pow(toward, 5.5) * dens * (0.35 + shadow * 0.65);
+    let lit = mix(0.28, 1.12, shadow);
+    let silver = pow(toward, 6.0) * dens * (0.40 + shadow * 0.70);
 
-    let body = mix(vec3f(0.42, 0.50, 0.64), vec3f(0.97, 0.98, 0.99), lit);
-    let lining = vec3f(1.0, 0.94, 0.84) * silver * 0.48;
+    let body = mix(vec3f(0.34, 0.44, 0.62), vec3f(0.98, 0.99, 1.0), lit);
+    let lining = sun_col_hint(sun_dir) * silver * 0.58;
     let alpha = smoothstep(0.0, 1.0, dens * dens * 1.05);
     return vec4f(body + lining, alpha);
 }
@@ -277,9 +283,9 @@ fn sky_apply_clouds(dir: vec3f, sun_dir: vec3f, day: f32, sun_col: vec3f) -> vec
     let wind_b = vec2f(t * 0.013, -t * 0.0024);
     let wind_c = vec2f(-t * 0.0055, t * 0.0029);
 
-    let lo = sky_cloud_layer(dir, sun_dir, 150.0, 0.0105, wind_a, 0.50);
-    let mid = sky_cloud_layer(dir, sun_dir, 240.0, 0.0072, wind_b + 11.0, 0.56);
-    let hi = sky_cloud_layer(dir, sun_dir, 380.0, 0.0045, wind_c + 29.0, 0.64);
+    let lo = sky_cloud_layer(dir, sun_dir, 150.0, 0.0105, wind_a, 0.48);
+    let mid = sky_cloud_layer(dir, sun_dir, 240.0, 0.0072, wind_b + 11.0, 0.60);
+    let hi = sky_cloud_layer(dir, sun_dir, 380.0, 0.0045, wind_c + 29.0, 0.66);
 
     // Front-to-back over: low cumulus dominates, high sheets peek through.
     var rgb = lo.rgb;
@@ -313,33 +319,37 @@ fn sky_atmosphere(dir: vec3f, sun_dir: vec3f, horizon: vec3f, zenith: vec3f, sun
     let y = dir.y;
     let cos_theta = clamp(dot(dir, sun_dir), -1.0, 1.0);
 
-    let airmass = 1.0 / max(y + 0.18, 0.09);
-    // Stronger blue scatter overhead; warmer extinction toward the horizon.
-    let rayleigh = exp(-airmass * vec3f(0.28, 0.12, 0.045)) * (0.72 + 0.28 * cos_theta * cos_theta);
+    let airmass = 1.0 / max(y + 0.16, 0.08);
+    // Blue scatter overhead, longer warm path toward the horizon.
+    let rayleigh = exp(-airmass * vec3f(0.34, 0.14, 0.048)) * (0.62 + 0.38 * cos_theta * cos_theta);
 
-    let g = 0.78;
+    let g = 0.76;
     let g2 = g * g;
     let mie_phase = (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1.0e-3), 1.5);
-    let mie = exp(-airmass * 0.018) * mie_phase;
+    let mie = exp(-airmass * 0.022) * mie_phase;
 
-    let zenith_w = pow(clamp(y * 0.52 + 0.48, 0.0, 1.0), 0.92);
+    let zenith_w = pow(clamp(y * 0.62 + 0.38, 0.0, 1.0), 0.78);
     var color = mix(horizon, zenith, zenith_w);
     // Ozone-ish deep blue lift near zenith.
-    color = color + vec3f(0.02, 0.05, 0.14) * zenith_w * zenith_w;
-    color = color * (0.52 + rayleigh * 0.92);
-    color = color + vec3f(0.48, 0.58, 0.78) * rayleigh * 0.20;
-    color = color + sun_col * mie * 0.040 * glow;
+    color = color + vec3f(0.01, 0.06, 0.18) * zenith_w * zenith_w;
+    color = color * (0.42 + rayleigh * 1.05);
+    color = color + vec3f(0.36, 0.52, 0.82) * rayleigh * 0.28;
+    color = color + sun_col * mie * 0.055 * glow;
 
-    let rim = smoothstep(0.50, -0.08, y);
-    color = mix(color, horizon * vec3f(1.10, 1.04, 0.96) + vec3f(0.10, 0.07, 0.04), rim * 0.58);
+    let rim = smoothstep(0.42, -0.02, y);
+    let warm_horizon = horizon * vec3f(1.16, 1.02, 0.88) + sun_col * vec3f(0.10, 0.05, 0.01);
+    color = mix(color, warm_horizon, rim * 0.62);
 
     let toward = clamp(cos_theta, 0.0, 1.0);
-    // Soft sun disc + aureole (avoid ultra-sharp pow that sparkles on camera move).
+    // A small bright disc, a limb, and a wide aureole. Soft enough not to sparkle.
+    let disc = smoothstep(0.99942, 0.99990, toward);
+    let limb = smoothstep(0.9984, 0.99942, toward);
     color = color + sun_col * (
-        pow(toward, 900.0) * 28.0
-        + pow(toward, 48.0) * 1.05
-        + pow(toward, 10.0) * 0.28
-        + pow(toward, 2.8) * 0.07
+        disc * 22.0
+        + limb * 5.5
+        + pow(toward, 70.0) * 1.15
+        + pow(toward, 14.0) * 0.16
+        + pow(toward, 4.0) * 0.025
     ) * glow;
 
     return color;

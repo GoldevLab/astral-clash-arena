@@ -277,23 +277,7 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
     // --- Distant copies of the fight island. Unique floating islands come later. ---
     let mut backdrop_instances = Vec::new();
     let mut backdrop_glow = Vec::new();
-    let far = [
-        // x, y, z, scale, yaw, tint
-        (-27.0, -3.0, -42.0, 0.85, 0.35, 0.92),
-        (31.0, 5.0, -52.0, 1.15, -0.5, 0.88),
-        (-48.0, 13.0, -78.0, 1.5, 0.8, 0.8),
-        (14.0, -16.0, -66.0, 1.0, -0.2, 0.82),
-        (56.0, -6.0, -96.0, 1.9, 0.25, 0.74),
-        (-12.0, 21.0, -104.0, 1.4, -0.6, 0.72),
-        (-62.0, -14.0, -100.0, 1.7, 0.1, 0.72),
-        (-34.0, 6.0, -60.0, 0.55, 0.9, 0.86),
-        (44.0, 15.0, -84.0, 1.1, -0.9, 0.78),
-        (2.0, 11.0, -125.0, 2.4, 0.4, 0.66),
-        (74.0, 4.0, -128.0, 2.2, -0.3, 0.64),
-        (-84.0, 4.0, -122.0, 2.0, 0.7, 0.64),
-        (26.0, -9.0, -34.0, 0.45, 0.2, 0.94),
-    ];
-    for (x, y, z, scale, yaw, tint) in far {
+    for (x, y, z, scale, yaw, tint) in BACKDROP {
         let model = Mat4::from_scale_rotation_translation(
             Vec3::splat(scale),
             Quat::from_rotation_y(yaw),
@@ -378,37 +362,77 @@ pub fn build_island_scene(geom: &StageGeometry) -> Scene {
                 instances: crystal_instances,
             },
         ],
-        sun: Sun {
-            // Mid-morning sun: clear aureole, warm rim light on the island.
-            direction: Vec3::new(-0.32, 0.58, 0.74).normalize(),
-            color: Vec3::new(1.0, 0.97, 0.90),
-            intensity: 2.85,
-        },
-        sky: SkyStyle {
-            // Clear-day Earth palette; slightly deeper zenith so fighters read against it.
-            horizon: Vec3::new(0.70, 0.82, 0.94),
-            zenith: Vec3::new(0.07, 0.28, 0.68),
-            abyss: Vec3::new(0.30, 0.46, 0.66),
-            sun_glow: 0.95,
-            floor_fog: false,
-            // Soften distant LOD islands so they stop fighting the playfield.
-            fog_start: 28.0,
-        },
+        sun: daylight(0.0).0,
+        sky: daylight(0.0).1,
         emitters,
         shadow_bounds: Some(Vec4::new(0.0, -2.0, -2.0, 13.5)),
-        fill_lights: [
-            FillLight {
-                position: Vec3::new(4.8, 1.6, -3.4),
-                color: Vec3::new(0.35, 0.85, 1.0),
-                intensity: 3.6,
-            },
-            FillLight {
-                position: Vec3::new(-5.2, 1.2, 1.8),
-                color: Vec3::new(0.95, 0.88, 0.55),
-                intensity: 2.4,
-            },
-        ],
+        fill_lights: daylight(0.0).2,
     }
+}
+
+/// Distant copies of the fight island: x, y, z, scale, yaw, tint.
+/// Spaced so the fight camera sees separate silhouettes, with sky between them.
+const BACKDROP: [(f32, f32, f32, f32, f32, f32); 10] = [
+    (-40.0, 7.0, -58.0, 0.52, 0.35, 0.90),
+    (-52.0, 19.0, -84.0, 0.66, -0.55, 0.78),
+    (-66.0, -2.0, -78.0, 0.58, 0.15, 0.76),
+    (-16.0, 23.0, -98.0, 0.64, 0.45, 0.72),
+    (18.0, 21.0, -94.0, 0.62, -0.35, 0.74),
+    (38.0, 9.0, -64.0, 0.52, 0.5, 0.86),
+    (54.0, 3.0, -82.0, 0.60, -0.2, 0.76),
+    (64.0, -11.0, -68.0, 0.46, 0.7, 0.84),
+    (-32.0, -13.0, -68.0, 0.48, 0.25, 0.80),
+    (12.0, -19.0, -88.0, 0.46, -0.15, 0.74),
+];
+
+/// Daytime sun and sky for the island. The sun travels a morning-to-late-day arc and
+/// returns along the same path, staying above the horizon the whole time.
+pub fn daylight(time: f32) -> (Sun, SkyStyle, [FillLight; 2]) {
+    const CYCLE: f32 = 180.0;
+    let u = (time / CYCLE).rem_euclid(1.0);
+    // 0 at the ends of the arc, 1 in the middle. Ping-pong so the sun never jumps.
+    let day = if u < 0.5 { u * 2.0 } else { 2.0 - u * 2.0 };
+    let noon = (day * std::f32::consts::PI).sin();
+    let azimuth = -0.38 + day * 0.76;
+    // The fight camera only sees a shallow band of sky. Keep the sun in that band:
+    // about 6° at the ends of the day, about 11° at noon. Never night.
+    let elevation = 0.11 + noon * 0.08;
+    let direction = Vec3::new(
+        azimuth.sin() * elevation.cos(),
+        elevation.sin(),
+        -azimuth.cos() * elevation.cos(),
+    )
+    .normalize();
+
+    let warm = 1.0 - noon;
+    let sun = Sun {
+        direction,
+        color: Vec3::new(1.0, 0.97 - warm * 0.13, 0.92 - warm * 0.32),
+        intensity: 2.05 + noon * 1.15,
+    };
+    let sky = SkyStyle {
+        // The fight camera looks through the horizon band, so this has to stay blue.
+        horizon: Vec3::new(0.30 - noon * 0.04, 0.48, 0.78 + noon * 0.06),
+        zenith: Vec3::new(0.12 - noon * 0.04, 0.30 - noon * 0.02, 0.72 + noon * 0.06),
+        abyss: Vec3::new(0.28, 0.44, 0.68),
+        sun_glow: 0.82 + noon * 0.23,
+        floor_fog: false,
+        fog_start: 52.0,
+    };
+    let fills = [
+        FillLight {
+            position: Vec3::new(4.8, 1.6, -3.4),
+            color: Vec3::new(0.35, 0.85, 1.0),
+            intensity: 3.2,
+        },
+        // Camera-side fill so fighters stay readable while the sun crosses the sky behind them.
+        FillLight {
+            position: Vec3::new(-1.5, 2.6, 7.5),
+            color: Vec3::new(0.95, 0.93 + noon * 0.04, 0.82 + noon * 0.12),
+            intensity: 2.6 + warm * 0.5,
+        },
+    ];
+    (sun, sky, fills)
 }
 
 /// A falling sheet of water: streaks of pale light that fall off a rim and fade into the mist.
@@ -488,5 +512,103 @@ mod tests {
     fn bad_mstage_is_rejected() {
         assert!(parse_mstage(b"nope").is_err());
         assert!(parse_mstage(&ISLAND_MESH[..32]).is_err());
+    }
+
+    #[test]
+    fn daylight_moves_and_never_becomes_night() {
+        let (morning, sky_m, _) = daylight(0.0);
+        let (noon, sky_n, _) = daylight(45.0);
+        let (later, _, _) = daylight(90.0);
+        assert!(morning.direction.y > 0.08, "morning sun stays up");
+        assert!(noon.direction.y > morning.direction.y, "noon sun climbs");
+        assert!(morning.direction.y > 0.08 && noon.direction.y < 0.28);
+        assert!(
+            later.direction.distance(morning.direction) > 0.2,
+            "sun moves"
+        );
+        assert!(sky_m.zenith.z > 0.45 && sky_n.zenith.z > sky_m.zenith.z);
+        // Zenith stays bright enough that the sky shader keeps the daytime path.
+        let luma = sky_n.zenith.x * 0.333 + sky_n.zenith.y * 0.333 + sky_n.zenith.z * 0.333;
+        assert!(luma > 0.36, "day sky luma {luma}");
+    }
+
+    #[test]
+    fn backdrop_islands_stay_apart_in_the_fight_view() {
+        let mesh = parse_mstage(ISLAND_MESH).expect("island");
+        let mut min = Vec3::splat(f32::MAX);
+        let mut max = Vec3::splat(f32::MIN);
+        for v in &mesh.vertices {
+            let p = Vec3::from_array(v.position);
+            min = min.min(p);
+            max = max.max(p);
+        }
+        let corners = [
+            Vec3::new(min.x, min.y, min.z),
+            Vec3::new(min.x, min.y, max.z),
+            Vec3::new(min.x, max.y, min.z),
+            Vec3::new(min.x, max.y, max.z),
+            Vec3::new(max.x, min.y, min.z),
+            Vec3::new(max.x, min.y, max.z),
+            Vec3::new(max.x, max.y, min.z),
+            Vec3::new(max.x, max.y, max.z),
+        ];
+        let eye = Vec3::new(0.0, 2.3, 12.2);
+        let look = Vec3::new(0.0, 1.35, 0.0);
+        let forward = (look - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let ty = (34.0_f32.to_radians() * 0.5).tan();
+        let tx = ty * (16.0 / 9.0);
+
+        let mut rects = Vec::new();
+        let mut visible = 0;
+        for (x, y, z, scale, yaw, _) in BACKDROP {
+            let rot = Quat::from_rotation_y(yaw);
+            let mut xs = Vec::new();
+            let mut ys = Vec::new();
+            for corner in corners {
+                let world = Vec3::new(x, y, z) + rot * (corner * scale);
+                let rel = world - eye;
+                let depth = rel.dot(forward);
+                if depth <= 0.4 {
+                    continue;
+                }
+                xs.push(rel.dot(right) / (depth * tx));
+                ys.push(rel.dot(up) / (depth * ty));
+            }
+            let rect = (
+                xs.iter().copied().fold(f32::MAX, f32::min),
+                ys.iter().copied().fold(f32::MAX, f32::min),
+                xs.iter().copied().fold(f32::MIN, f32::max),
+                ys.iter().copied().fold(f32::MIN, f32::max),
+            );
+            let ix = (rect.2.min(1.05) - rect.0.max(-1.05)).max(0.0);
+            let iy = (rect.3.min(0.95) - rect.1.max(-0.85)).max(0.0);
+            let area = (rect.2 - rect.0).max(0.001) * (rect.3 - rect.1).max(0.001);
+            if ix * iy / area > 0.25 {
+                visible += 1;
+            }
+            rects.push(rect);
+        }
+        assert!(
+            visible >= 7,
+            "fight view should show a scattered skyline, saw {visible}"
+        );
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let a = rects[i];
+                let b = rects[j];
+                let ix = (a.2.min(b.2) - a.0.max(b.0)).max(0.0);
+                let iy = (a.3.min(b.3) - a.1.max(b.1)).max(0.0);
+                let inter = ix * iy;
+                let aa = (a.2 - a.0) * (a.3 - a.1);
+                let bb = (b.2 - b.0) * (b.3 - b.1);
+                let overlap = inter / aa.min(bb).max(0.001);
+                assert!(
+                    overlap < 0.08,
+                    "backdrop islands {i} and {j} overlap by {overlap}"
+                );
+            }
+        }
     }
 }
