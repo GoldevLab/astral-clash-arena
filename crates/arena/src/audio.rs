@@ -1077,10 +1077,10 @@ mod imp {
                 );
             }
             let hat = match track.kit {
-                DrumKit::Drive => pos % 2 == 1,
-                DrumKit::Gallop => pos % 2 == 0,
+                DrumKit::Drive => !pos.is_multiple_of(2),
+                DrumKit::Gallop => pos.is_multiple_of(2),
                 DrumKit::Stomp => pos == 2 || pos == 6 || pos == 10 || pos == 14,
-                DrumKit::March => pos % 2 == 1,
+                DrumKit::March => !pos.is_multiple_of(2),
             };
             if hat {
                 let open = matches!(track.kit, DrumKit::Stomp) && (pos == 6 || pos == 14);
