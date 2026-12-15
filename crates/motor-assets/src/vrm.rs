@@ -458,7 +458,10 @@ fn read_expression(
             .cloned()
             .unwrap_or_default();
         for group in groups {
-            let name = group["presetName"].as_str().unwrap_or("").to_ascii_lowercase();
+            let name = group["presetName"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_lowercase();
             if name != preset {
                 continue;
             }
@@ -472,7 +475,11 @@ fn read_expression(
     } else {
         let key = if preset == "a" { "aa" } else { preset };
         let expression = &glb.json["extensions"]["VRMC_vrm"]["expressions"]["preset"][key];
-        for bind in expression["morphTargetBinds"].as_array().into_iter().flatten() {
+        for bind in expression["morphTargetBinds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
             let node = bind["node"].as_u64().unwrap_or(u64::MAX) as usize;
             let mesh = glb
                 .array("nodes")
@@ -501,7 +508,9 @@ fn read_expression(
             continue;
         };
         for (primitive_index, primitive) in primitives.iter().enumerate() {
-            let Some(target) = primitive["targets"].as_array().and_then(|targets| targets.get(index))
+            let Some(target) = primitive["targets"]
+                .as_array()
+                .and_then(|targets| targets.get(index))
             else {
                 continue;
             };
