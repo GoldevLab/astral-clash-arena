@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 motor-core = { path = "../motor-core" }
 motor-gpu = { path = "../motor-gpu" }
+motor-runtime = { path = "../motor-runtime" }
 anyhow.workspace = true
 env_logger.workspace = true
 glam.workspace = true

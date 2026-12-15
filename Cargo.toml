@@ -4,6 +4,7 @@ members = [
     "crates/motor-core",
     "crates/motor-assets",
     "crates/motor-gpu",
+    "crates/motor-runtime",
     "crates/motor-app",
     "crates/arena",
     "crates/arena-net",

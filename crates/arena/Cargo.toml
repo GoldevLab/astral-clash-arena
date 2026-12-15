@@ -17,6 +17,7 @@ path = "src/main.rs"
 motor-core = { path = "../motor-core" }
 motor-assets = { path = "../motor-assets" }
 motor-gpu = { path = "../motor-gpu" }
+motor-runtime = { path = "../motor-runtime" }
 arena-net = { path = "../arena-net" }
 anyhow.workspace = true
 glam.workspace = true
@@ -28,6 +29,7 @@ winit.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger.workspace = true
 pollster.workspace = true
+gilrs = "0.11"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"

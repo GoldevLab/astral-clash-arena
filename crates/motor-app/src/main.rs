@@ -2,15 +2,13 @@
 //! hold the right mouse button to look around, Esc to quit.
 //! 1 and 2 lower and raise the exposure, B switches the bloom on and off.
 
-mod session;
-
 use std::sync::Arc;
 use std::time::Instant;
 
 use glam::Vec3;
 use motor_core::{demo_city, perspective_webgpu, Clock, FlyCamera, FrameView, Scene};
 use motor_gpu::PostSettings;
-use session::Session;
+use motor_runtime::GpuSession;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -95,7 +93,7 @@ impl FrameMeter {
 
 struct App {
     scene: Scene,
-    session: Option<Session>,
+    session: Option<GpuSession>,
     camera: FlyCamera,
     clock: Clock,
     keys: Keys,
@@ -201,7 +199,7 @@ impl ApplicationHandler for App {
             .create_window(attributes)
             .map_err(anyhow::Error::from)
             .and_then(|window| {
-                pollster::block_on(Session::open(
+                pollster::block_on(GpuSession::open(
                     event_loop.owned_display_handle(),
                     Arc::new(window),
                     &self.scene,

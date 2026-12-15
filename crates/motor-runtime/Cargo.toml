@@ -1,0 +1,13 @@
+[package]
+name = "motor-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared winit + wgpu window session for Motor games."
+
+[dependencies]
+motor-core = { path = "../motor-core" }
+motor-gpu = { path = "../motor-gpu" }
+anyhow.workspace = true
+winit.workspace = true

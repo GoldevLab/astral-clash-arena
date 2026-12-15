@@ -1,5 +1,5 @@
 //! Gamepad / Controller input polling with deadzones and per-frame edge detection.
-//! Uses `navigator.getGamepads()` via `web-sys` on `wasm32` and a clean stub on native.
+//! Uses `navigator.getGamepads()` via `web-sys` on `wasm32` and `gilrs` on native.
 
 use crate::fighter::Input;
 
@@ -172,7 +172,64 @@ fn read_raw_pads() -> [PadState; 2] {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_raw_pads() -> [PadState; 2] {
-    [PadState::default(); 2]
+    use std::sync::Mutex;
+
+    use gilrs::{Axis, Button, Gilrs};
+
+    // One gilrs context for the process. `poll` is called once per frame from
+    // the main thread; the mutex only guards against accidental re-entry.
+    static GILRS: Mutex<Option<Gilrs>> = Mutex::new(None);
+
+    let mut guard = match GILRS.lock() {
+        Ok(g) => g,
+        Err(_) => return [PadState::default(); 2],
+    };
+    if guard.is_none() {
+        *guard = Gilrs::new().ok();
+    }
+    let Some(gilrs) = guard.as_mut() else {
+        return [PadState::default(); 2];
+    };
+
+    // Drain so button/axis state is current before we sample.
+    while gilrs.next_event().is_some() {}
+
+    let mut out = [PadState::default(); 2];
+    let mut slot = 0usize;
+    for (_id, gamepad) in gilrs.gamepads() {
+        if slot >= 2 || !gamepad.is_connected() {
+            continue;
+        }
+        let axis = |ax: Axis| gamepad.axis_data(ax).map(|d| d.value()).unwrap_or(0.0);
+        let pressed = |btn: Button| gamepad.is_pressed(btn);
+        let mut st = PadState {
+            connected: true,
+            axis_x: axis(Axis::LeftStickX),
+            // gilrs Y is up-positive; arena expects browser-style down-positive.
+            axis_y: -axis(Axis::LeftStickY),
+            buttons: [false; 17],
+        };
+        // Map to the same indices as the Web Gamepad API layout used above.
+        st.buttons[0] = pressed(Button::South);
+        st.buttons[1] = pressed(Button::East);
+        st.buttons[2] = pressed(Button::West);
+        st.buttons[3] = pressed(Button::North);
+        st.buttons[4] = pressed(Button::LeftTrigger);
+        st.buttons[5] = pressed(Button::RightTrigger);
+        st.buttons[6] = pressed(Button::LeftTrigger2);
+        st.buttons[7] = pressed(Button::RightTrigger2);
+        st.buttons[8] = pressed(Button::Select);
+        st.buttons[9] = pressed(Button::Start);
+        st.buttons[10] = pressed(Button::LeftThumb);
+        st.buttons[11] = pressed(Button::RightThumb);
+        st.buttons[12] = pressed(Button::DPadUp);
+        st.buttons[13] = pressed(Button::DPadDown);
+        st.buttons[14] = pressed(Button::DPadLeft);
+        st.buttons[15] = pressed(Button::DPadRight);
+        out[slot] = st;
+        slot += 1;
+    }
+    out
 }
 
 #[cfg(test)]
